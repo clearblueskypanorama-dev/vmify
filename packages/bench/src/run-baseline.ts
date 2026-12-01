@@ -1,6 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
 import {
   createArrayScanInput,
   kernelArrayScan,
@@ -31,8 +29,8 @@ console.table(
   })),
 );
 
-const here = dirname(fileURLToPath(import.meta.url));
-const kernelsSource = readFileSync(join(here, 'kernels.ts'), 'utf8')
+// Resolve the same source file from both src/ and dist/ builds.
+const kernelsSource = readFileSync(new URL('../src/kernels.ts', import.meta.url), 'utf8')
   .replace(/:\s*number/g, '')
   .replace(/:\s*Int32Array/g, '')
   .replace(/data\[i\]!/g, 'data[i]');

@@ -245,6 +245,8 @@ D-1~D-5는 모두 Accepted로 종료되었다. 이후 재검토에서 발견된 
 
 > **N-3 재조정 (2026-12-01):** Phase 0 재측정 결과 V8 단순 재귀 최대값은 10,402(문서 측정 10,417)였고, `×0.8` 하향 마진은 폐기했다. [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.2-1의 기본값은 `12000`으로 갱신했다. 위 표의 `2048`/`12,483`은 등록 시점 기록이다.
 
+> **N-12 완료 (2026-12-01):** `oxc-parser@0.72.3`은 스코프/심볼 메타데이터를 노출하지 않아 `CUSTOM_SCOPE_PASS_REQUIRED`로 판정했다. Phase 1 첫 작업으로 `packages/core/src/ir/scope.ts`를 추가한다([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), [SPEC.md](./SPEC.md) Phase 1).
+
 ### 9.1 즉시 수정 (H)
 
 #### N-1. `for (let)` 반복 바인딩 디슈가링 오류

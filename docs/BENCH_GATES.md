@@ -76,10 +76,12 @@ IR Bytecode → Compact Varint 직렬화
 
 | 게이트 | 시점 | 축 ① 시맨틱 동등성 | 축 ② 성능·크기 | 축 ③ 정적 저항성 지표 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`G-0`** | Phase 0 종료 | `vitest` 파이프라인 동작 + **`oxc-parser` 스코프/TDZ/바인딩 해석 제공 여부 스파이크**(`N-12`) | 벤치 러너 + gzip 측정기 동작 | — |
-| **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크(`≤ 20×`) + 비용 분해표 완료**, 목표치 확정 | 단일 시드 정상 컴파일 |
+| **`G-0`** | Phase 0 종료 | `vitest` 파이프라인 동작 + **`G-0` 스파이크 완료(2026-12-01)**: `oxc-parser`는 스코프/심볼 메타데이터 미제공 → `CUSTOM_SCOPE_PASS_REQUIRED`([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`) | 벤치 러너 + gzip 측정기 동작 | — |
+| **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·스코프/TDZ/strict/`arguments` 기본 케이스·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크(`≤ 20×`) + 비용 분해표 완료**, 목표치 확정 | 단일 시드 정상 컴파일 |
 | **`G-2`** | Phase 2 종료 | 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 클로저 셀·`for(let)` 바인딩 통과 (**INV-C1 검증**) | Register×2 메쉬 + 트리셰이킹 + LZSS 임계치 크기 예산 통과 | 서로 다른 2시드 간 바이트코드 해밍 거리 & 노드 핸들러 비중복률 리포트 |
 | **`G-2.5`** | Phase 2.5 종료 | `StackBackend` Cold Path 편입 후 전체 시맨틱 스위트 100% 통과 | Register+Stack 이종 메쉬 크기/속도 회귀 없음 | 패러다임 이질성(레지스터 vs 스택 핸들러 구조 차이) 확인 |
 | **`G-3`** | Phase 3 종료 | 5개 랜덤 시드 × 슈퍼오퍼·MBA(`ADD_I32` 한정) 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN` 포함) | 슈퍼오퍼로 핫 루프 속도 개선 실증 + 크기 예산 통과 | 2시드 간 AST 구조 유사도, 섀넌 엔트로피, 노출 평문 문자열 0건 + **Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |
 | **`G-5`** | Phase 5 종료 | 대표 실전 알고리즘(SHA-256, RC4/AES, JSON 파서 등) 브라우저(Playwright/CSP strict) 검증 | Vite/Rollup 번들 통합 실측 통과 | Tier 1 회귀 코퍼스 최종 통과 + (선택) 자동 LLM 디옵퍼스케이터 평가 하네스 기준선 수립 |
+
+> **`G-0` 통과 (2026-12-01):** `vitest`·벤치 하네스·`oxc-parser` 스파이크가 모두 동작했다. 스파이크 결과는 `CUSTOM_SCOPE_PASS_REQUIRED`이며, Phase 1 첫 작업으로 `packages/core/src/ir/scope.ts`를 추가한다. `for (let)` 반복 바인딩 캡처 회귀는 `G-2`에서 검증한다.

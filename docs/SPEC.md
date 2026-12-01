@@ -13,6 +13,7 @@
 | [IR.md](./IR.md) | **코드 착수 전 필수** — `ModuleIR`/`FunctionIR`, opcode 의미표(`ADD_ANY`/`ADD_I32`), `for(let)`/TDZ, `VmBackend` 인터페이스 |
 | [THREAT_MODEL.md](./THREAT_MODEL.md) | 공격자 계층·가정(Kerckhoffs)·예산·비목표, Decoy 한계, 탐지/대응 분리 |
 | [BENCH_GATES.md](./BENCH_GATES.md) | `1.0×` 기준선, Phase 1 디스패처 스파이크 게이트(`G-1`), 동기 압축 및 함수당 팽창 예산(`G-2`), Phase별 게이트 |
+| [PHASE0_SPIKE.md](./PHASE0_SPIKE.md) | Phase 0 `G-0` 스파이크 결과(`oxc-parser` 스코프/TDZ 미제공), 기준선 측정, V8 스택 깊이 |
 | `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`) |
 
 ---
@@ -136,8 +137,9 @@ flowchart TD
 
 - **Phase 0 (`G-0`) — 모노레포 부트스트랩**
   - `pnpm` 워크스페이스(`core`, `cli`, `bench`), TypeScript, `vitest`, `oxc-parser`, 벤치마크/gzip 측정 하네스 구축.
-  - `G-0`에 **`oxc-parser` 스코프/TDZ/바인딩 해석 제공 여부 스파이크**를 포함한다. 미제공 시 스코프 패스 자체 구현을 일정에 반영한다(`N-12`).
+  - **`G-0` 통과(2026-12-01)**: `vitest`·벤치/gzip 하네스·`oxc-parser` 스코프 스파이크 완료. `oxc-parser@0.72.3`은 스코프/심볼 메타데이터를 노출하지 않아 **`CUSTOM_SCOPE_PASS_REQUIRED`**로 판정했다([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`).
 - **Phase 1 (`G-1` 공식 게이트) — 단일 고속 Register VM + 디스패처 스파이크 벤치**
+  - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
   - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치(`≤ 20×`) 및 `decode/dispatch/slot/key` 비용 분해표 산출 → 프리셋 목표치 확정.

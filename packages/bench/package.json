@@ -8,6 +8,7 @@
     "bench": "tsx src/run-baseline.ts",
     "measure:depth": "tsx src/measure-call-depth.ts",
     "spike:oxc": "tsx src/spike-oxc-scope.ts",
+    "spike:dispatcher": "tsx src/spike-dispatcher.ts",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },
   "dependencies": {

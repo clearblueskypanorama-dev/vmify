@@ -1,0 +1,117 @@
+import { Op } from './isa.js';
+
+export interface AssembledCode {
+  code: Uint16Array;
+  consts: unknown[];
+  slotCount: number;
+}
+
+export type BinaryOp =
+  | 'ADD_I32'
+  | 'SUB_I32'
+  | 'MUL_I32'
+  | 'IMUL32'
+  | 'BIT_AND'
+  | 'BIT_OR'
+  | 'BIT_XOR'
+  | 'SHL'
+  | 'SHR'
+  | 'USHR'
+  | 'LT'
+  | 'LTE'
+  | 'GT'
+  | 'GTE'
+  | 'SEQ';
+
+const MAX_WORDS = 0xffff;
+
+/**
+ * Emits the fixed-width word encoding consumed by `runVm`.
+ * Labels resolve at `finish()`; every label must be placed exactly once.
+ */
+export class Assembler {
+  private readonly words: number[] = [];
+  private readonly consts: unknown[] = [];
+  private readonly labels = new Map<number, number>();
+  private readonly fixups: { at: number; label: number }[] = [];
+  private nextLabelId = 0;
+
+  constructor(private readonly slotCount: number) {}
+
+  label(): number {
+    return this.nextLabelId++;
+  }
+
+  place(labelId: number): this {
+    this.labels.set(labelId, this.words.length);
+    return this;
+  }
+
+  loadConst(dst: number, value: number): this {
+    return this.emit(Op.CONST, dst, this.constantIndex(value));
+  }
+
+  move(dst: number, src: number): this {
+    return this.emit(Op.MOV, dst, src);
+  }
+
+  bin(op: BinaryOp, dst: number, a: number, b: number): this {
+    return this.emit(Op[op], dst, a, b);
+  }
+
+  len(dst: number, obj: number): this {
+    return this.emit(Op.LEN, dst, obj);
+  }
+
+  loadIdx(dst: number, obj: number, idx: number): this {
+    return this.emit(Op.LOAD_IDX, dst, obj, idx);
+  }
+
+  call(dst: number, fnId: number, argCount: number, argStart: number): this {
+    return this.emit(Op.CALL, dst, fnId, argCount, argStart);
+  }
+
+  ret(src: number): this {
+    return this.emit(Op.RET, src);
+  }
+
+  jump(labelId: number): this {
+    const at = this.words.length + 1;
+    this.words.push(Op.JMP, 0);
+    this.fixups.push({ at, label: labelId });
+    return this;
+  }
+
+  jumpIfFalse(cond: number, labelId: number): this {
+    const at = this.words.length + 2;
+    this.words.push(Op.JMP_IF_FALSE, cond, 0);
+    this.fixups.push({ at, label: labelId });
+    return this;
+  }
+
+  finish(): AssembledCode {
+    for (const fixup of this.fixups) {
+      const target = this.labels.get(fixup.label);
+      if (target === undefined) {
+        throw new Error(`Unresolved label ${String(fixup.label)}`);
+      }
+      this.words[fixup.at] = target;
+    }
+    if (this.words.length > MAX_WORDS) {
+      throw new RangeError(`Program exceeds ${String(MAX_WORDS)} words: ${String(this.words.length)}`);
+    }
+    return { code: Uint16Array.from(this.words), consts: this.consts, slotCount: this.slotCount };
+  }
+
+  private emit(op: number, ...operands: number[]): this {
+    this.words.push(op, ...operands);
+    return this;
+  }
+
+  private constantIndex(value: unknown): number {
+    const existing = this.consts.findIndex((entry) => Object.is(entry, value));
+    if (existing >= 0) return existing;
+    this.consts.push(value);
+    return this.consts.length - 1;
+  }
+}

@@ -11,6 +11,7 @@ export * from './options.js';
 export * from './ir/index.js';
 export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
+export * as runtime from './runtime/index.js';
 
 function normalizeSeed(seed: number | string | undefined): number {
   if (typeof seed === 'number' && Number.isFinite(seed)) {

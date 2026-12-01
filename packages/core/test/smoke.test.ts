@@ -1,0 +1,24 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_MAX_CALL_DEPTH, obfuscate } from '../src/index.js';
+
+describe('@vmify/core Phase 0 scaffold', () => {
+  it('parses valid JS and returns normalized metadata', () => {
+    const src = `export function add(a, b) { "use vmify"; return a + b; }`;
+    const res = obfuscate(src, { preset: 'fast', seed: 'phase0' });
+
+    expect(res.code).toBe(src);
+    expect(res.metadata.preset).toBe('fast');
+    expect(res.metadata.mode).toBe('selective');
+    expect(typeof res.metadata.seed).toBe('number');
+    expect(DEFAULT_MAX_CALL_DEPTH).toBe(9600);
+  });
+
+  it('throws SyntaxError on invalid JavaScript', () => {
+    expect(() => obfuscate('function broken( {')).toThrow(SyntaxError);
+  });
+
+  it('rejects non-positive maxCallDepth', () => {
+    expect(() => obfuscate('1 + 1;', { maxCallDepth: 0 })).toThrow(RangeError);
+    expect(() => obfuscate('1 + 1;', { maxCallDepth: -10 })).toThrow(RangeError);
+  });
+});

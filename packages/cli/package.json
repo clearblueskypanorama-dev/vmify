@@ -1,0 +1,15 @@
+{
+  "name": "@vmify/cli",
+  "version": "0.0.1",
+  "type": "module",
+  "bin": {
+    "vmify": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+  },
+  "dependencies": {
+    "@vmify/core": "workspace:*"
+  }
+}

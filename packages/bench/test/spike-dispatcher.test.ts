@@ -19,17 +19,30 @@ function decodedWordCount(code: Uint16Array): number {
 describe('@vmify/bench G-1 dispatcher spike', () => {
   it('executes every hand-assembled kernel with the native checksum', () => {
     for (const kernel of buildSpikeKernels()) {
-      const vmResult = runtime.runVm(kernel.program, 0, kernel.args);
-      expect(vmResult, kernel.name).toBe(kernel.native());
-      expect(vmResult, kernel.name).toBe(DOCUMENTED_CHECKSUMS[kernel.name]);
+      const expected = kernel.native();
+      expect(runtime.runVm(kernel.baseProgram, 0, kernel.args), kernel.name).toBe(expected);
+      expect(runtime.runVm(kernel.fusedProgram, 0, kernel.args), kernel.name).toBe(expected);
+      expect(expected, kernel.name).toBe(DOCUMENTED_CHECKSUMS[kernel.name]);
+    }
+  });
+
+  it('keeps fused superoperators semantically identical to plain lowering', () => {
+    for (const kernel of buildSpikeKernels()) {
+      const base = kernel.baseProgram.functions[0]!;
+      const fused = kernel.fusedProgram.functions[0]!;
+      expect(decodedWordCount(base.code), kernel.name).toBe(base.code.length);
+      expect(decodedWordCount(fused.code), kernel.name).toBe(fused.code.length);
+      expect(fused.code.length, kernel.name).toBeLessThan(base.code.length);
     }
   });
 
   it('encodes instruction streams that decode to an exact word boundary', () => {
     for (const kernel of buildSpikeKernels()) {
-      const fn = kernel.program.functions[0]!;
-      expect(decodedWordCount(fn.code), kernel.name).toBe(fn.code.length);
-      expect(fn.code.length, kernel.name).toBeGreaterThan(0);
+      for (const program of [kernel.baseProgram, kernel.fusedProgram]) {
+        const fn = program.functions[0]!;
+        expect(decodedWordCount(fn.code), kernel.name).toBe(fn.code.length);
+        expect(fn.code.length, kernel.name).toBeGreaterThan(0);
+      }
     }
   });
 

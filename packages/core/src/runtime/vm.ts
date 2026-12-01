@@ -212,6 +212,55 @@ export function runVm(
         pc = slots[code[pc + 1]!] ? pc + 3 : code[pc + 2]!;
         break;
       }
+      case Op.JLT: {
+        pc =
+          (slots[code[pc + 1]!] as number) < (slots[code[pc + 2]!] as number)
+            ? pc + 4
+            : code[pc + 3]!;
+        break;
+      }
+      case Op.JGT: {
+        pc =
+          (slots[code[pc + 1]!] as number) > (slots[code[pc + 2]!] as number)
+            ? pc + 4
+            : code[pc + 3]!;
+        break;
+      }
+      case Op.JSEQ: {
+        pc =
+          (slots[code[pc + 1]!] as number) === (slots[code[pc + 2]!] as number)
+            ? pc + 4
+            : code[pc + 3]!;
+        break;
+      }
+      case Op.JBITNZ: {
+        pc =
+          ((slots[code[pc + 1]!] as number) & (slots[code[pc + 2]!] as number)) !== 0
+            ? code[pc + 3]!
+            : pc + 4;
+        break;
+      }
+      case Op.XOR_USHR: {
+        const dst = code[pc + 1]!;
+        const value = slots[dst] as number;
+        slots[dst] = value ^ (value >>> (slots[code[pc + 2]!] as number));
+        pc += 3;
+        break;
+      }
+      case Op.ROTL: {
+        const dst = code[pc + 1]!;
+        const value = slots[dst] as number;
+        const k = (slots[code[pc + 2]!] as number) & 31;
+        slots[dst] = (value << k) | (value >>> ((32 - k) & 31));
+        pc += 3;
+        break;
+      }
+      case Op.ADD_JMP: {
+        const dst = code[pc + 1]!;
+        slots[dst] = ((slots[dst] as number) + (slots[code[pc + 2]!] as number)) | 0;
+        pc = code[pc + 3]!;
+        break;
+      }
       case Op.RET: {
         const value = slots[code[pc + 1]!] as number;
         frames.pop();

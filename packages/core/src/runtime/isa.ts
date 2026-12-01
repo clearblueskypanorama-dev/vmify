@@ -13,6 +13,15 @@
  *   JMP_IF_FALSE cond, target            (3)
  *   RET    src                           (2)
  *
+ * Fused ops (`G-1` superoperator prototype). Each replaces a sequence the
+ * lowering emits back to back, so the check is "same result, fewer dispatches":
+ *
+ *   JLT/JGT/JSEQ a, b, target   = compare, then branch when the comparison is false
+ *   JBITNZ      a, b, target    = branch when `(a & b) !== 0`
+ *   XOR_USHR    dst, shift      = dst ^= dst >>> shift
+ *   ROTL        dst, shift      = dst = (dst << k) | (dst >>> (32 - k))
+ *   ADD_JMP     dst, src, target= dst = (dst + src) | 0, then branch
+ *
  * The Int32 family is exact JS, not a reinterpretation: ADD_I32/SUB_I32/MUL_I32
  * include the `|0` truncation (`(a * b) | 0`, i.e. double multiply then ToInt32).
  * Bitwise ops need no truncation because JS bitwise operators already return int32.
@@ -47,6 +56,13 @@ export const Op = {
   JMP: 20,
   JMP_IF_FALSE: 21,
   RET: 22,
+  JLT: 23,
+  JGT: 24,
+  JSEQ: 25,
+  JBITNZ: 26,
+  XOR_USHR: 27,
+  ROTL: 28,
+  ADD_JMP: 29,
 } as const;
 
 export type Opcode = (typeof Op)[keyof typeof Op];
@@ -75,6 +91,13 @@ const INSTRUCTION_SIZE: Readonly<Record<Opcode, number>> = {
   [Op.JMP]: 2,
   [Op.JMP_IF_FALSE]: 3,
   [Op.RET]: 2,
+  [Op.JLT]: 4,
+  [Op.JGT]: 4,
+  [Op.JSEQ]: 4,
+  [Op.JBITNZ]: 4,
+  [Op.XOR_USHR]: 3,
+  [Op.ROTL]: 3,
+  [Op.ADD_JMP]: 4,
 };
 
 export function instructionSize(op: number): number {

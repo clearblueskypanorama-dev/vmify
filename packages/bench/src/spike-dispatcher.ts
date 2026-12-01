@@ -1,19 +1,22 @@
 import { pathToFileURL } from 'node:url';
+import { performance } from 'node:perf_hooks';
 import { runtime } from '@vmify/core';
 import { createArrayScanInput, kernelArrayScan, kernelBranchFsm, kernelIntHash } from './kernels.js';
-import { runBenchmark } from './runner.js';
+import { median, runBenchmark } from './runner.js';
 
 /**
  * G-1 dispatcher spike: hand-assembled bytecode for the official kernels.
- * The runtime core and encoding live in `@vmify/core/runtime` and carry over
- * into Phase 1; only these fixtures are replaced by the real compiler.
+ *
+ * Every kernel is emitted twice from one source: plain lowering, and the same
+ * lowering with fused superoperators, so the gate can compare before/after on
+ * identical semantics (`checksum` must match native for both).
  */
 
 const ITERATIONS = 100_000;
 const FSM_TRANSITIONS = 50_000;
 const COUNTER_SLOTS = 64;
 
-function buildIntHash(): runtime.VmFunction {
+function buildIntHash(fused: boolean): runtime.VmFunction {
   const ITER = 0;
   const SEED = 1;
   const H = 2;
@@ -42,25 +45,41 @@ function buildIntHash(): runtime.VmFunction {
   const loop = a.label();
   const exit = a.label();
   a.place(loop);
-  a.bin('LT', T0, I, ITER);
-  a.jumpIfFalse(T0, exit);
+  if (fused) {
+    a.jlt(I, ITER, exit);
+  } else {
+    a.bin('LT', T0, I, ITER);
+    a.jumpIfFalse(T0, exit);
+  }
   a.bin('MUL_I32', T0, I, MUL_C);
   a.bin('BIT_XOR', H, H, T0);
   a.bin('IMUL32', H, H, IMUL_C);
-  a.bin('USHR', T0, H, C16);
-  a.bin('BIT_XOR', H, H, T0);
-  a.bin('SHL', T0, H, C7);
-  a.bin('USHR', T1, H, C25);
-  a.bin('BIT_OR', H, T0, T1);
-  a.bin('ADD_I32', I, I, ONE);
-  a.jump(loop);
+  if (fused) {
+    a.xorUshr(H, C16);
+  } else {
+    a.bin('USHR', T0, H, C16);
+    a.bin('BIT_XOR', H, H, T0);
+  }
+  if (fused) {
+    a.rotl(H, C7);
+  } else {
+    a.bin('SHL', T0, H, C7);
+    a.bin('USHR', T1, H, C25);
+    a.bin('BIT_OR', H, T0, T1);
+  }
+  if (fused) {
+    a.addJmp(I, ONE, loop);
+  } else {
+    a.bin('ADD_I32', I, I, ONE);
+    a.jump(loop);
+  }
   a.place(exit);
   a.bin('USHR', T0, H, ZERO);
   a.ret(T0);
   return a.finish();
 }
 
-function buildArrayScan(): runtime.VmFunction {
+function buildArrayScan(fused: boolean): runtime.VmFunction {
   const DATA = 0;
   const SUM = 1;
   const COUNT = 2;
@@ -84,30 +103,46 @@ function buildArrayScan(): runtime.VmFunction {
 
   const loop = a.label();
   const exit = a.label();
-  const even = a.label();
-  const positive = a.label();
+  const odd = a.label();
+  const nonPositive = a.label();
   const next = a.label();
   a.place(loop);
-  a.bin('LT', T0, I, LEN);
-  a.jumpIfFalse(T0, exit);
+  if (fused) {
+    a.jlt(I, LEN, exit);
+  } else {
+    a.bin('LT', T0, I, LEN);
+    a.jumpIfFalse(T0, exit);
+  }
   a.loadIdx(V, DATA, I);
-  a.bin('BIT_AND', T0, V, ONE);
-  a.bin('SEQ', T1, T0, ZERO);
-  a.jumpIfFalse(T1, even);
+  if (fused) {
+    a.jbitnz(V, ONE, odd);
+  } else {
+    a.bin('BIT_AND', T0, V, ONE);
+    a.bin('SEQ', T1, T0, ZERO);
+    a.jumpIfFalse(T1, odd);
+  }
   a.bin('ADD_I32', SUM, SUM, V);
   a.bin('ADD_I32', COUNT, COUNT, ONE);
   a.jump(next);
-  a.place(even);
-  a.bin('GT', T1, V, ZERO);
-  a.jumpIfFalse(T1, positive);
+  a.place(odd);
+  if (fused) {
+    a.jgt(V, ZERO, nonPositive);
+  } else {
+    a.bin('GT', T1, V, ZERO);
+    a.jumpIfFalse(T1, nonPositive);
+  }
   a.bin('SHR', T0, V, TWO);
   a.bin('SUB_I32', SUM, SUM, T0);
   a.jump(next);
-  a.place(positive);
+  a.place(nonPositive);
   a.bin('BIT_XOR', SUM, SUM, V);
   a.place(next);
-  a.bin('ADD_I32', I, I, ONE);
-  a.jump(loop);
+  if (fused) {
+    a.addJmp(I, ONE, loop);
+  } else {
+    a.bin('ADD_I32', I, I, ONE);
+    a.jump(loop);
+  }
   a.place(exit);
   a.bin('BIT_XOR', T0, SUM, COUNT);
   a.bin('USHR', T1, T0, ZERO);
@@ -115,7 +150,7 @@ function buildArrayScan(): runtime.VmFunction {
   return a.finish();
 }
 
-function buildBranchFsm(): runtime.VmFunction {
+function buildBranchFsm(fused: boolean): runtime.VmFunction {
   const N = 0;
   const SEED = 1;
   const STATE = 2;
@@ -172,21 +207,37 @@ function buildBranchFsm(): runtime.VmFunction {
   const s3b = a.label();
 
   a.place(loop);
-  a.bin('LT', T0, I, N);
-  a.jumpIfFalse(T0, exit);
+  if (fused) {
+    a.jlt(I, N, exit);
+  } else {
+    a.bin('LT', T0, I, N);
+    a.jumpIfFalse(T0, exit);
+  }
   a.bin('BIT_XOR', TOKEN, ACC, I);
   a.bin('BIT_AND', TOKEN, TOKEN, C7);
 
-  a.bin('SEQ', T0, STATE, C0);
-  a.jumpIfFalse(T0, st1);
-  a.bin('LT', T0, TOKEN, C3);
-  a.jumpIfFalse(T0, s0a);
+  if (fused) {
+    a.jseq(STATE, C0, st1);
+  } else {
+    a.bin('SEQ', T0, STATE, C0);
+    a.jumpIfFalse(T0, st1);
+  }
+  if (fused) {
+    a.jlt(TOKEN, C3, s0a);
+  } else {
+    a.bin('LT', T0, TOKEN, C3);
+    a.jumpIfFalse(T0, s0a);
+  }
   a.bin('ADD_I32', ACC, ACC, C17);
   a.move(STATE, C1);
   a.jump(next);
   a.place(s0a);
-  a.bin('LT', T0, TOKEN, C6);
-  a.jumpIfFalse(T0, s0b);
+  if (fused) {
+    a.jlt(TOKEN, C6, s0b);
+  } else {
+    a.bin('LT', T0, TOKEN, C6);
+    a.jumpIfFalse(T0, s0b);
+  }
   a.bin('BIT_XOR', ACC, ACC, C55AA);
   a.move(STATE, C2);
   a.jump(next);
@@ -196,11 +247,19 @@ function buildBranchFsm(): runtime.VmFunction {
   a.jump(next);
 
   a.place(st1);
-  a.bin('SEQ', T0, STATE, C1);
-  a.jumpIfFalse(T0, st2);
-  a.bin('BIT_AND', T0, TOKEN, C1);
-  a.bin('SEQ', T0, T0, C0);
-  a.jumpIfFalse(T0, s1a);
+  if (fused) {
+    a.jseq(STATE, C1, st2);
+  } else {
+    a.bin('SEQ', T0, STATE, C1);
+    a.jumpIfFalse(T0, st2);
+  }
+  if (fused) {
+    a.jbitnz(TOKEN, C1, s1a);
+  } else {
+    a.bin('BIT_AND', T0, TOKEN, C1);
+    a.bin('SEQ', T0, T0, C0);
+    a.jumpIfFalse(T0, s1a);
+  }
   a.bin('SHL', T0, ACC, C3);
   a.bin('BIT_XOR', ACC, T0, TOKEN);
   a.move(STATE, C2);
@@ -212,14 +271,26 @@ function buildBranchFsm(): runtime.VmFunction {
   a.jump(next);
 
   a.place(st2);
-  a.bin('SEQ', T0, STATE, C2);
-  a.jumpIfFalse(T0, st3);
-  a.bin('SEQ', T0, TOKEN, C0);
-  a.jumpIfFalse(T0, s2a);
+  if (fused) {
+    a.jseq(STATE, C2, st3);
+  } else {
+    a.bin('SEQ', T0, STATE, C2);
+    a.jumpIfFalse(T0, st3);
+  }
+  if (fused) {
+    a.jseq(TOKEN, C0, s2a);
+  } else {
+    a.bin('SEQ', T0, TOKEN, C0);
+    a.jumpIfFalse(T0, s2a);
+  }
   a.jump(s2hit);
   a.place(s2a);
-  a.bin('SEQ', T0, TOKEN, C7);
-  a.jumpIfFalse(T0, s2b);
+  if (fused) {
+    a.jseq(TOKEN, C7, s2b);
+  } else {
+    a.bin('SEQ', T0, TOKEN, C7);
+    a.jumpIfFalse(T0, s2b);
+  }
   a.place(s2hit);
   a.bin('USHR', T0, ACC, C5);
   a.bin('BIT_XOR', ACC, ACC, T0);
@@ -231,8 +302,12 @@ function buildBranchFsm(): runtime.VmFunction {
   a.jump(next);
 
   a.place(st3);
-  a.bin('GT', T0, TOKEN, C4);
-  a.jumpIfFalse(T0, s3b);
+  if (fused) {
+    a.jgt(TOKEN, C4, s3b);
+  } else {
+    a.bin('GT', T0, TOKEN, C4);
+    a.jumpIfFalse(T0, s3b);
+  }
   a.bin('SUB_I32', ACC, ACC, C13);
   a.move(STATE, C0);
   a.jump(next);
@@ -242,8 +317,12 @@ function buildBranchFsm(): runtime.VmFunction {
   a.move(STATE, C2);
 
   a.place(next);
-  a.bin('ADD_I32', I, I, C1);
-  a.jump(loop);
+  if (fused) {
+    a.addJmp(I, C1, loop);
+  } else {
+    a.bin('ADD_I32', I, I, C1);
+    a.jump(loop);
+  }
   a.place(exit);
   a.bin('BIT_XOR', T0, ACC, STATE);
   a.bin('USHR', T1, T0, C0);
@@ -252,7 +331,7 @@ function buildBranchFsm(): runtime.VmFunction {
 }
 
 /** Loop body with no array traffic: isolates decode + dispatch + slot traffic. */
-function buildDispatchFloor(): runtime.VmFunction {
+function buildDispatchFloor(fused: boolean): runtime.VmFunction {
   const N = 0;
   const I = 1;
   const ONE = 2;
@@ -264,10 +343,15 @@ function buildDispatchFloor(): runtime.VmFunction {
   const loop = a.label();
   const exit = a.label();
   a.place(loop);
-  a.bin('LT', T, I, N);
-  a.jumpIfFalse(T, exit);
-  a.bin('ADD_I32', I, I, ONE);
-  a.jump(loop);
+  if (fused) {
+    a.jlt(I, N, exit);
+    a.addJmp(I, ONE, loop);
+  } else {
+    a.bin('LT', T, I, N);
+    a.jumpIfFalse(T, exit);
+    a.bin('ADD_I32', I, I, ONE);
+    a.jump(loop);
+  }
   a.place(exit);
   a.ret(I);
   return a.finish();
@@ -327,12 +411,15 @@ function buildDepthProbe(): runtime.VmFunction {
 export interface DispatcherRow {
   kernel: string;
   nativeMedianMs: number;
-  vmMedianMs: number;
-  ratio: number;
+  baseMedianMs: number;
+  baseRatio: number;
+  fusedMedianMs: number;
+  fusedRatio: number;
+  fusedSpeedup: number;
   checksum: number;
   checksumMatches: boolean;
-  instructions: number;
-  nsPerInstruction: number;
+  baseInstructions: number;
+  fusedInstructions: number;
 }
 
 export interface FloorRow {
@@ -353,6 +440,25 @@ function countInstructions(program: runtime.VmProgram, args: readonly unknown[])
   const counters = new Uint32Array(COUNTER_SLOTS);
   runtime.runVm(program, 0, args, { counters });
   return runtime.totalInstructions(counters);
+}
+
+/**
+ * Times variants round-robin instead of one variant after another, so machine
+ * drift and GC land on every variant rather than on whichever ran last.
+ */
+function measureInterleaved(runs: (() => unknown)[], warmup = 5, rounds = 15): number[] {
+  for (let i = 0; i < warmup; i++) {
+    for (const run of runs) run();
+  }
+  const samples: number[][] = runs.map(() => []);
+  for (let round = 0; round < rounds; round++) {
+    for (let i = 0; i < runs.length; i++) {
+      const start = performance.now();
+      runs[i]!();
+      samples[i]!.push(performance.now() - start);
+    }
+  }
+  return samples.map((list) => median(list));
 }
 
 function measureFloor(
@@ -393,11 +499,14 @@ function probeDepthGuard(): DispatcherSpikeReport['depthGuard'] {
   return { maxCallDepth, okDepth, threwAt };
 }
 
+export { probeDepthGuard };
+
 export interface SpikeKernel {
   name: string;
-  program: runtime.VmProgram;
   args: readonly unknown[];
   native: () => number;
+  baseProgram: runtime.VmProgram;
+  fusedProgram: runtime.VmProgram;
 }
 
 /** Hand-assembled counterparts of the official kernels, with native oracles. */
@@ -406,61 +515,73 @@ export function buildSpikeKernels(): SpikeKernel[] {
   return [
     {
       name: 'k-int-hash',
-      program: { functions: [buildIntHash()] },
       args: [ITERATIONS, 0x811c9dc5],
       native: () => kernelIntHash(),
+      baseProgram: { functions: [buildIntHash(false)] },
+      fusedProgram: { functions: [buildIntHash(true)] },
     },
     {
       name: 'k-array-scan',
-      program: { functions: [buildArrayScan()] },
       args: [data],
       native: () => kernelArrayScan(data),
+      baseProgram: { functions: [buildArrayScan(false)] },
+      fusedProgram: { functions: [buildArrayScan(true)] },
     },
     {
       name: 'k-branch-fsm',
-      program: { functions: [buildBranchFsm()] },
       args: [FSM_TRANSITIONS, 0x13579bdf],
       native: () => kernelBranchFsm(),
+      baseProgram: { functions: [buildBranchFsm(false)] },
+      fusedProgram: { functions: [buildBranchFsm(true)] },
     },
   ];
 }
 
-export { probeDepthGuard };
+export function getFloorPrograms(
+  data: Int32Array,
+): { name: string; fn: runtime.VmFunction; args: readonly unknown[]; iterations: number }[] {
+  return [
+    { name: 'floor-dispatch', fn: buildDispatchFloor(false), args: [ITERATIONS], iterations: ITERATIONS },
+    { name: 'floor-dispatch-fused', fn: buildDispatchFloor(true), args: [ITERATIONS], iterations: ITERATIONS },
+    { name: 'floor-indexed', fn: buildIndexedFloor(), args: [data], iterations: data.length },
+  ];
+}
 
 export function runDispatcherSpike(): DispatcherSpikeReport {
   const data = createArrayScanInput();
   const rows: DispatcherRow[] = [];
   for (const item of buildSpikeKernels()) {
-    const checksum = runtime.runVm(item.program, 0, item.args);
     const expected = item.native();
-    const instructions = countInstructions(item.program, item.args);
-    const nativeBench = runBenchmark(`${item.name} (native)`, item.native, {
-      warmupRuns: 5,
-      samples: 15,
-    });
-    const vmBench = runBenchmark(`${item.name} (vm)`, () => runtime.runVm(item.program, 0, item.args), {
-      warmupRuns: 5,
-      samples: 15,
-    });
+    const checksum = runtime.runVm(item.baseProgram, 0, item.args);
+    const fusedChecksum = runtime.runVm(item.fusedProgram, 0, item.args);
+    const baseInstructions = countInstructions(item.baseProgram, item.args);
+    const fusedInstructions = countInstructions(item.fusedProgram, item.args);
+    const [nativeMedianMs = 0, baseMedianMs = 0, fusedMedianMs = 0] = measureInterleaved([
+      item.native,
+      () => runtime.runVm(item.baseProgram, 0, item.args),
+      () => runtime.runVm(item.fusedProgram, 0, item.args),
+    ]);
     rows.push({
       kernel: item.name,
-      nativeMedianMs: nativeBench.medianMs,
-      vmMedianMs: vmBench.medianMs,
-      ratio: vmBench.medianMs / nativeBench.medianMs,
+      nativeMedianMs,
+      baseMedianMs,
+      baseRatio: baseMedianMs / nativeMedianMs,
+      fusedMedianMs,
+      fusedRatio: fusedMedianMs / nativeMedianMs,
+      fusedSpeedup: baseMedianMs / fusedMedianMs,
       checksum,
-      checksumMatches: checksum === expected,
-      instructions,
-      nsPerInstruction: (vmBench.medianMs * 1_000_000) / instructions,
+      checksumMatches: checksum === expected && fusedChecksum === expected,
+      baseInstructions,
+      fusedInstructions,
     });
   }
 
   return {
     node: process.version,
     rows,
-    floor: [
-      measureFloor('floor-dispatch', buildDispatchFloor(), [ITERATIONS], ITERATIONS),
-      measureFloor('floor-indexed', buildIndexedFloor(), [data], data.length),
-    ],
+    floor: getFloorPrograms(data).map((floor) =>
+      measureFloor(floor.name, floor.fn, floor.args, floor.iterations),
+    ),
     depthGuard: probeDepthGuard(),
   };
 }
@@ -472,11 +593,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     report.rows.map((row) => ({
       kernel: row.kernel,
       nativeMs: row.nativeMedianMs.toFixed(4),
-      vmMs: row.vmMedianMs.toFixed(4),
-      ratio: `${row.ratio.toFixed(1)}x`,
+      baseMs: row.baseMedianMs.toFixed(4),
+      baseRatio: `${row.baseRatio.toFixed(1)}x`,
+      fusedMs: row.fusedMedianMs.toFixed(4),
+      fusedRatio: `${row.fusedRatio.toFixed(1)}x`,
+      fusedSpeedup: `${row.fusedSpeedup.toFixed(2)}x`,
       checksumOk: row.checksumMatches,
-      instructions: row.instructions,
-      nsPerOp: row.nsPerInstruction.toFixed(1),
+      baseOps: row.baseInstructions,
+      fusedOps: row.fusedInstructions,
     })),
   );
   console.table(

@@ -89,6 +89,42 @@ export class Assembler {
     return this;
   }
 
+  jlt(a: number, b: number, labelId: number): this {
+    return this.emitFalseBranch(Op.JLT, a, b, labelId);
+  }
+
+  jgt(a: number, b: number, labelId: number): this {
+    return this.emitFalseBranch(Op.JGT, a, b, labelId);
+  }
+
+  jseq(a: number, b: number, labelId: number): this {
+    return this.emitFalseBranch(Op.JSEQ, a, b, labelId);
+  }
+
+  /** Branches when `(a & b) !== 0`. */
+  jbitnz(a: number, b: number, labelId: number): this {
+    return this.emitFalseBranch(Op.JBITNZ, a, b, labelId);
+  }
+
+  xorUshr(dst: number, shift: number): this {
+    return this.emit(Op.XOR_USHR, dst, shift);
+  }
+
+  rotl(dst: number, shift: number): this {
+    return this.emit(Op.ROTL, dst, shift);
+  }
+
+  addJmp(dst: number, src: number, labelId: number): this {
+    return this.emitFalseBranch(Op.ADD_JMP, dst, src, labelId);
+  }
+
+  private emitFalseBranch(op: number, a: number, b: number, labelId: number): this {
+    const at = this.words.length + 3;
+    this.words.push(op, a, b, 0);
+    this.fixups.push({ at, label: labelId });
+    return this;
+  }
+
   finish(): AssembledCode {
     for (const fixup of this.fixups) {
       const target = this.labels.get(fixup.label);

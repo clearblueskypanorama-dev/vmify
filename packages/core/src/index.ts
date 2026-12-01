@@ -43,7 +43,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
   }
 
   const filename = sourceType === 'module' ? 'input.mjs' : 'input.cjs';
-  const parsed = parseSync(filename, code, { sourceType });
+  const parsed = parseSync(filename, code, { sourceType, showSemanticErrors: true });
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
     throw new SyntaxError(first?.message ?? 'Failed to parse input JavaScript');

@@ -17,6 +17,15 @@ describe('@vmify/core Phase 0 scaffold', () => {
     expect(() => obfuscate('function broken( {')).toThrow(SyntaxError);
   });
 
+  it('rejects duplicate lexical declarations', () => {
+    expect(() => obfuscate('let x = 1; let x = 2;')).toThrow(SyntaxError);
+  });
+
+  it('allows valid var redeclaration and block shadowing', () => {
+    expect(() => obfuscate('var x = 1; var x = 2;')).not.toThrow();
+    expect(() => obfuscate('let x = 1; { let x = 2; }')).not.toThrow();
+  });
+
   it('rejects non-positive maxCallDepth', () => {
     expect(() => obfuscate('1 + 1;', { maxCallDepth: 0 })).toThrow(RangeError);
     expect(() => obfuscate('1 + 1;', { maxCallDepth: -10 })).toThrow(RangeError);

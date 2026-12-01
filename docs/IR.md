@@ -1,0 +1,201 @@
+# `vmify` 중간 표현(IR) 및 `VmBackend` 계약 명세서
+
+> 본 문서는 컴파일러 프론트엔드와 모든 이종 VM 백엔드(`RegisterBackend`, `StackBackend`, 추후 `WasmBackend`) 사이의 유일한 계약을 정의한다.  
+> 근거: [CRITIQUE.md](./CRITIQUE.md) `H-3`, `H-4`, `N-1`, `N-9` / [ADR-0002](./adr/0002-mvp-backend-topology.md)
+
+---
+
+## 1. IR 설계 원칙
+
+1. **단일 중립 CFG IR**: 모든 백엔드는 동일한 `ModuleIR` / `FunctionIR`을 입력으로 받는다.
+2. **명시적 모드 및 시맨틱**: `strict` 여부, `isAsync`, `isArrow`, TDZ, `ADD_ANY` vs `ADD_I32` 등 JS 특유의 시맨틱 차이를 IR 레벨에서 명시적으로 인코딩해 백엔드가 추측하지 않도록 한다.
+3. **Host-JS 위임 + 정밀 분리**: 일반 동적 JS 연산(`+`, `==`, `in`, `delete`)은 호스트 JS 엔진의 스펙 준수 연산에 위임하되, MBA·정수 슈퍼오퍼레이터 등 타입 민감 변이는 **정수 가드/증명이 완료된 전용 opcode(`ADD_I32` 등)에만** 허용한다.
+
+---
+
+## 2. 모듈 및 함수 IR 구조
+
+```ts
+export interface ModuleIR {
+  sourceType: 'module' | 'script';
+  strict: boolean;                 // 모듈 전체 또는 전역 "use strict" 여부
+  constants: ConstantValue[];      // 문자열, 숫자(-0 포함), BigInt, RegExp 리터럴 풀
+  functions: FunctionIR[];         // index 0은 full 모드 시 최상위 엔트리
+}
+
+export type ConstantValue =
+  | { kind: 'null' }
+  | { kind: 'undefined' }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'number'; value: number }       // -0은 Object.is(v, -0)로 구분 직렬화
+  | { kind: 'bigint'; value: string }       // 10진 문자열로 직렬화 → 런타임 BigInt()
+  | { kind: 'string'; value: string }
+  | { kind: 'regexp'; pattern: string; flags: string };
+
+export interface FunctionIR {
+  id: number;
+  name: string;
+  strict: boolean;                 // 함수 단위 strict 모드 (ESM·상위 strict 상속 포함)
+  isAsync: boolean;
+  isArrow: boolean;                // true면 자체 this/arguments 미생성(상위 셀 참조)
+  usesArguments: boolean;          // 본문이 arguments를 참조하는지 (GET_ARGS 생성 여부)
+  isMappedArguments: boolean;      // sloppy + 단순 파라미터일 때만 true (arguments ↔ 파라미터 연동)
+  paramCount: number;              // fn.length용 필수 파라미터 수
+  totalParams: number;             // 전체 파라미터 슬롯 수
+  localCount: number;              // 로컬 + 임시 가상 레지스터 총 개수
+  capturedCells: number[];         // 외부 스코프에서 주입받는 셀 인덱스 매핑
+  blocks: BasicBlock[];            // index 0이 진입 블록
+  exceptions: ExceptionEntry[];    // 중첩 시 안쪽 try가 앞쪽에 위치 (우선 탐색)
+}
+
+export interface BasicBlock {
+  id: number;
+  loopDepth: number;               // 0: 비-루프, >=1: 자연 루프 내부 깊이
+  isHotLoop: boolean;              // Loop-Aware 파티셔너 힌트
+  ops: IrOp[];
+  terminator: IrTerminator;
+}
+
+export interface ExceptionEntry {
+  tryStartBlock: number;           // 포함 (inclusive)
+  tryEndBlock: number;             // 포함 (inclusive)
+  catchBlock: number | null;       // catch 진입 블록 ID
+  catchSlot: number | null;        // 예외 객체를 바인딩할 가상 슬롯
+  finallyBlock: number | null;     // finally 진입 블록 ID
+}
+```
+
+---
+
+## 3. IR Opcode 의미표 (Semantics Table)
+
+가상 슬롯(Virtual Register)은 `v0, v1, ...`로 표기한다. 모든 명령어의 부수효과 평가 순서는 ECMAScript 좌→우 평가 순서를 따른다.
+
+### 3.1 상수·이동·전역·렉시컬 셀
+| Opcode | 피연산자 | 의미 및 엣지 케이스 |
+| :--- | :--- | :--- |
+| `CONST` | `dst, constIdx` | `slots[dst] = consts[constIdx]`. `-0`과 `NaN` 비트/값 정확히 보존. `regexp`는 실행 시 새 `RegExp` 인스턴스 생성. |
+| `MOV` | `dst, src` | `slots[dst] = slots[src]`. |
+| `LOAD_UNINIT` | `dst` | `slots[dst] = TDZ_SENTINEL` (`let`/`const` 초기화 전 마킹). |
+| `CHECK_TDZ` | `src` | `slots[src] === TDZ_SENTINEL`이면 `ReferenceError` 발생. |
+| `LOAD_GLOBAL` | `dst, nameConstIdx` | 전역 식별자 읽기. 미선언 식별자면 `ReferenceError`. |
+| `TYPEOF_GLOBAL` | `dst, nameConstIdx` | 미선언 전역 식별자에도 `ReferenceError` 없이 `'undefined'` 반환. |
+| `STORE_GLOBAL` | `nameConstIdx, src` | `strict === true`이고 전역에 미선언이면 `ReferenceError`; `strict === false`면 `globalThis[name] = slots[src]`. |
+| `CELL_NEW` | `dst, initSrc` | 1-슬롯 힙 셀 `[slots[initSrc]]` 생성 후 `slots[dst]`에 저장. |
+| `CELL_GET` | `dst, cellSlot` | `slots[dst] = slots[cellSlot][0]`. TDZ 센티넬이면 `ReferenceError`. |
+| `CELL_SET` | `cellSlot, src` | `slots[cellSlot][0] = slots[src]`. (`const` 재할당 시 프론트엔드/런타임 `TypeError`) |
+
+### 3.2 산술·비트·비교 연산 (타입 안전 분리)
+| Opcode | 피연산자 | 의미 및 엣지 케이스 |
+| :--- | :--- | :--- |
+| `ADD_ANY` | `dst, a, b` | **호스트 JS `slots[a] + slots[b]` 위임**. `ToPrimitive` 호출 순서, 문자열 연결, `BigInt` 혼합 시 `TypeError`, `-0`, `NaN` 100% 스펙 준수. **MBA 변이 금지.** |
+| `ADD_I32` | `dst, a, b` | `(slots[a] + slots[b]) \| 0`. 피연산자가 32비트 정수로 정적 증명되거나 `\| 0` 패턴 하강 시에만 생성. **MBA 변이 및 정수 슈퍼오퍼 허용.** |
+| `SUB_ANY` / `MUL_ANY` / `DIV_ANY` / `MOD_ANY` / `POW_ANY` | `dst, a, b` | 호스트 JS `-`, `*`, `/`, `%`, `**` 위임 (`BigInt`, `-0`, `NaN` 준수). |
+| `BIT_AND` / `BIT_OR` / `BIT_XOR` / `SHL` / `SHR` / `USHR` | `dst, a, b` | 호스트 JS `&`, `\|`, `^`, `<<`, `>>`, `>>>` 위임. 32비트 정수 결과 확정 시 **경량 MBA 변이 허용** (`BigInt` 가능 경로 제외). |
+| `EQ` / `NEQ` | `dst, a, b` | 호스트 JS 추상 동등 `==`, `!=` 위임 (`ToPrimitive`, `null == undefined`, `BigInt == number`). |
+| `SEQ` / `SNEQ` | `dst, a, b` | 호스트 JS 엄격 동등 `===`, `!==` 위임 (`NaN !== NaN`, `-0 === +0`). |
+| `LT` / `LTE` / `GT` / `GTE` | `dst, a, b` | 호스트 JS 관계 비교 위임. |
+| `IN` | `dst, key, obj` | 호스트 JS `slots[key] in slots[obj]` 위임 (프로토타입 체인 탐색, 비객체 시 `TypeError`). |
+| `INSTANCEOF` | `dst, lhs, rhs` | 호스트 JS `slots[lhs] instanceof slots[rhs]` 위임 (`Symbol.hasInstance` 준수). |
+| `NEG` / `POS` / `NOT` / `BIT_NOT` / `TYPEOF` / `VOID` | `dst, src` | 호스트 JS 단항 연산 위임 (`-0`은 `NEG(0)`으로 정확히 생성). |
+
+### 3.3 객체·배열·프로퍼티
+| Opcode | 피연산자 | 의미 및 엣지 케이스 |
+| :--- | :--- | :--- |
+| `OBJ_NEW` | `dst` | `slots[dst] = {}`. |
+| `ARR_NEW` | `dst, count, startSlot` | `slots[dst] = [slots[startSlot], ..., slots[startSlot+count-1]]`. |
+| `GET_PROP` | `dst, obj, key` | `slots[dst] = slots[obj][slots[key]]` (`null`/`undefined` 시 `TypeError`, getter 실행 재진입 안전). |
+| `SET_PROP` | `obj, key, val` | `strict` 모드 런타임에서 `slots[obj][slots[key]] = slots[val]` (읽기 전용·비확장 객체 시 `strict`면 `TypeError`, `sloppy`면 조용히 무시). |
+| `DEL_PROP` | `dst, obj, key` | `slots[dst] = delete slots[obj][slots[key]]` (**반환 boolean 보존**; `strict`에서 configurable=false 삭제 시 `TypeError`). |
+| `GET_KEYS` | `dst, obj` | `for..in`용 열거 가능 프로퍼티 키 배열 수집 (프로토타입 체인 포함, 중복 제거). |
+
+### 3.4 함수·호출·컨텍스트
+| Opcode | 피연산자 | 의미 및 엣지 케이스 |
+| :--- | :--- | :--- |
+| `GET_THIS` | `dst` | `strict === true`: `frame.thisVal` 그대로. `strict === false`: `null`/`undefined`면 `globalThis`, 원시값이면 `Object(thisVal)` 박싱. |
+| `GET_ARGS` | `dst` | `arguments` 유사객체 반환. `FunctionIR.isMappedArguments === true`면 파라미터 셀과 연동하고, `strict` 또는 비단순 파라미터(기본값·rest·구조분해)면 비연동 스냅샷을 반환한다. |
+| `MAKE_CLOSURE` | `dst, fnId, cellCount, cellStartSlot` | `FunctionIR[fnId]`와 캡처된 셀 목록을 묶은 네이티브 호출 가능 클로저 래퍼 생성. |
+| `CALL` | `dst, callee, argCount, argStartSlot` | `callee`가 VM 함수면 가상 `CallFrame` push(재귀 안전); 네이티브면 `callee.apply(undefined, args)`. |
+| `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). |
+| `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). |
+| `NEW_TARGET` | `dst` | `new.target` 조회. `NEW`로 진입한 호출 프레임이면 생성자, 일반 `CALL`이면 `undefined`. |
+
+### 3.5 블록 종료자 (`IrTerminator`)
+| Terminator | 피연산자 | 의미 |
+| :--- | :--- | :--- |
+| `JMP` | `targetBlock` | 동일 노드 내 무조건 분기. |
+| `JMP_IF_FALSE` | `condSlot, thenBlock, elseBlock` | `slots[condSlot]` falsy 여부로 조건 분기. |
+| `MESH_JUMP` | `targetNodeId, targetBlock, stateHint?` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). `stateHint`는 예약 필드로, 현재 릴리스에서는 항상 `0`이며 디코더는 값을 무시한다. |
+| `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
+| `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
+| `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. |
+| `END_FINALLY` | `nextBlock` | `finally` 종료. 보류 중이던 `abruptKind`가 `THROW`/`RETURN`이면 재개, `NONE`이면 `nextBlock`으로 진행. |
+
+---
+
+## 4. 스코프·클로저·`for (let)` 반복 바인딩 규약
+
+1. **TDZ (Temporal Dead Zone)**:
+   - 블록 진입 시 모든 `let`/`const` 슬롯은 `LOAD_UNINIT`으로 초기화되며, 선언 이전 접근 지점에는 `CHECK_TDZ`를 삽입한다(정적 분석으로 선언 이후 접근이 확실한 경우 생략 최적화).
+2. **`for (let i = 0; i < n; i++)` 반복 바인딩**:
+   - 루프 변수 `i`가 루프 내부 클로저에 캡처되는 경우, AST Desugaring / IR Lowering 단계에서 ECMAScript `CreatePerIterationEnvironment`(14.7.4.3)를 그대로 구현한다(**반복당 1셀, Pre-Update 복사**):
+     1. 초기화 시 `c = CELL_NEW(initVal)`을 생성한다. (`init` 식 자체에 클로저가 존재하는 경우에만 첫 `test` 진입 전 1회 추가 복사 `c = CELL_NEW(CELL_GET(c))` 수행.)
+     2. `test`와 본문(`body`)은 현재 셀 `c`를 공유한다(본문 클로저는 이 `c`를 캡처).
+     3. **본문 종료 후(`continue`의 점프 타겟) 증감식(`update`) 직전**에 새 셀 `c = CELL_NEW(CELL_GET(c))`를 할당하고, 증감식(`i++`)은 이 **새 셀 `c`**에서 수행한 뒤 다음 `test`로 점프한다.
+   - **금지**: 본문 클로저가 캡처한 셀을 증감식이 직접 갱신하면 클로저가 증가 이후 값을 관측해(`[0, 1, 2]` 대신 `[1, 2, 3]`) 회귀가 발생한다. 또한 루프 내부 `continue`는 반드시 증감식 직전의 `CELL_NEW` 지점으로 점프해야 한다.
+   - 클로저에 캡처되지 않는 일반 `for (let i)`는 셀을 만들지 않고 일반 레지스터 슬롯을 사용해 **핫 루프 성능 손실 0**을 유지한다.
+3. **반복 바인딩 검증 규약**:
+   - 캡처 회귀는 단순 반환값 비교로 잡히지 않으므로, 시맨틱 스위트에 "루프 내부 클로저가 캡처한 값 배열" 비교 테스트를 필수로 포함한다.
+   - 기준 케이스:
+     - 기본 캡처: `const a = []; for (let i = 0; i < 3; i++) a.push(() => i); a.map(f => f())` → `[0, 1, 2]`
+     - 본문 변이 + `continue`: `const a = []; for (let i = 0; i < 4; i++) { a.push(() => i); if (i === 1) { i = 2; continue; } } a.map(f => f())` → `[0, 2, 3]`
+4. **네이티브 ↔ VM 클로저 경계 단계적 지원**:
+   - **Phase 1**: VM 내부 중첩 클로저(읽기/쓰기) + 외부 네이티브 변수의 **읽기 전용 캡처**(또는 `mode: 'full'` 전체 파일 가상화).
+   - **Phase 2**: 외부 네이티브 변수의 **양방향 읽기/쓰기 캡처**(외부 네이티브 스코프의 캡처 변수를 1-슬롯 박스로 자동 리라이트).
+
+---
+
+## 5. `VmBackend` 플러그인 인터페이스 계약
+
+모든 VM 백엔드(`RegisterBackend`, Phase 2.5 `StackBackend`, 추후 `WasmBackend`)는 아래 단일 인터페이스를 구현한다.
+
+```ts
+export type BackendParadigm = 'register' | 'stack' | 'wasm';
+
+export interface NodeAssignment {
+  nodeId: number;
+  paradigm: BackendParadigm;
+  variantSeed: number;
+  functions: FunctionIR[];         // 이 노드에 배정된 블록들을 포함하는 함수 메타
+  assignedBlocks: Map<number, Set<number>>; // fnId -> blockIds
+  slotPermutation: number[];       // 논리 슬롯 -> 물리 슬롯 치환표
+  superopsEnabled: boolean;
+  mbaEnabled: boolean;
+  decoyHandlerRatio: number;
+}
+
+export interface CompiledNodeArtifact {
+  nodeId: number;
+  paradigm: BackendParadigm;
+  usedOpcodes: Set<number>;        // 노드별 Handler Tree-Shaking 입력
+  rawBytecode: Uint8Array;         // 압축·암호화 전 직렬화 바이트코드
+  blockOffsets: Map<string, number>; // `${fnId}:${blockId}` -> pc 오프셋
+  handlerAstFragments: Record<number, string>; // 트리쉐이킹된 핸들러 JS 코드 조각
+  staticDigestInput: Uint8Array;   // INV-C1용 불변 지문 입력 슬라이스
+}
+
+export interface VmBackend {
+  readonly paradigm: BackendParadigm;
+
+  /** 배정된 블록에서 노드 전용 슈퍼오퍼레이터 후보를 탐색·융합한다. */
+  mineSuperoperators(assignment: NodeAssignment): SuperopPlan;
+
+  /** IR 블록을 노드 전용 ISA 바이트코드와 트리쉐이킹된 핸들러로 컴파일한다. */
+  compileNode(
+    module: ModuleIR,
+    assignment: NodeAssignment,
+    superops: SuperopPlan,
+    prng: SeededPrng,
+  ): CompiledNodeArtifact;
+}
+```

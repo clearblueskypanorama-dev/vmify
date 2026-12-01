@@ -1,0 +1,154 @@
+# `vmify` — 상세 설계 명세서 (Architecture & MVP Spec)
+
+> 본 문서는 `vmify`의 **상위 설계 기준서(Canonical Spec)**이다.  
+> 원시 아이디어([IDEA.md](./IDEA.md))와 설계 비판([CRITIQUE.md](./CRITIQUE.md))을 반영해 확정된 아키텍처, 문서 체계, 프리셋, 로드맵을 정의한다.
+
+## 문서 지도 (Document Map)
+
+| 문서 | 역할 |
+| :--- | :--- |
+| [IDEA.md](./IDEA.md) | 원시 컨셉 & 유사 시스템 조사 기록 (보관용, 본 문서가 상위 기준) |
+| [CRITIQUE.md](./CRITIQUE.md) | 설계 비판 및 이슈 레지스터 (`C-1~2`, `H-1~4`, `M-1~3`, `L`, `D-1~5`, 후속 `N-1~12`) |
+| [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) | **코드 착수 전 필수** — 1급 불변식(`INV-C1`, `INV-T1~T4`), 재진입 프레임 스택, 메타데이터·CSP·Wipe 계약 |
+| [IR.md](./IR.md) | **코드 착수 전 필수** — `ModuleIR`/`FunctionIR`, opcode 의미표(`ADD_ANY`/`ADD_I32`), `for(let)`/TDZ, `VmBackend` 인터페이스 |
+| [THREAT_MODEL.md](./THREAT_MODEL.md) | 공격자 계층·가정(Kerckhoffs)·예산·비목표, Decoy 한계, 탐지/대응 분리 |
+| [BENCH_GATES.md](./BENCH_GATES.md) | `1.0×` 기준선, Phase 1 디스패처 스파이크 게이트(`G-1`), 동기 압축 및 함수당 팽창 예산(`G-2`), Phase별 게이트 |
+| `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`) |
+
+---
+
+## 1. 확정된 핵심 의사결정 요약
+
+| 영역 | 확정 결정 | 근거 / ADR |
+| :--- | :--- | :--- |
+| **1차 타겟 환경** | **브라우저 우선 JS** (추후 JS + Wasm 이종 노드 확장 고려) | CSP 안전성·번들 크기·초기 기동 속도 중시 |
+| **컴파일 단위** | **하이브리드** — 선택적 가상화 기본(`"use vmify"` 디렉티브·함수 선택자) + 전체 파일 가상화 옵션 | DOM/UI는 네이티브 유지, 핵심 로직만 메쉬 진입 |
+| **구현 기술 스택** | **TypeScript** (Node.js v26 + `pnpm` v11) + 고속 파서(`oxc-parser` 등) | npm·프론트엔드 번들러 직결, 추후 Wasm 직접 생성 가능 |
+| **MVP JS 문법 범위** | **ES6 핵심 + `async/await`** (AST Desugaring 선행, `strict` 모드 명시) | [IR.md](./IR.md) (`class`/`generator`는 2차, 양방향 외부 클로저 캡처는 Phase 2) |
+| **CSP & 동적 인스턴스화** | **CSP-Safe 기본**: Lv.1 동적 팩토리 + Lv.3 **경로 비의존 불변 지문(`H`)** 체인 지연 생성 | [ADR-0001](./adr/0001-node-cache-key-invariant.md), `INV-C1` (Lv.2 `new Function` 및 `perCallDecode`는 Opt-in) |
+| **메쉬 백엔드 (MVP)** | **MVP(Phase 2): 이종 `RegisterBackend` 2종+** → **Phase 2.5: `StackBackend` (Cold Path) 편입** | [ADR-0002](./adr/0002-mvp-backend-topology.md), [IR.md](./IR.md) `VmBackend` 계약 |
+| **동기 파이버 기본값** | `fast`/`balanced`는 **단일 트램펄린** 기본, 동기 파이버 인터리빙은 **`hardened`/Opt-in 격리** | [ADR-0004](./adr/0004-sync-fiber-default-preset.md), `INV-T1~T4` |
+| **성능·크기 기준선** | **`1.0× = 비난독화 네이티브 JS`**, 현재 표는 **잠정 목표**이며 **Phase 1 스파이크(`G-1`) 실측 후 확정** | [ADR-0003](./adr/0003-spike-gate-and-budgets.md), [BENCH_GATES.md](./BENCH_GATES.md) |
+| **자기방어(안티디버깅)** | **탐지/대응 분리** — 비침습 기본(`passive`), 공격적 트랩은 `hardened` + `aggressiveTrap: true` 전용 | [THREAT_MODEL.md](./THREAT_MODEL.md) |
+| **패키징 & 검증 (DoD)** | **`pnpm` 모노레포** (`core` + `cli` + `bench`) + **3축 검증** (시맨틱·성능/크기·정적 지표) | 코어 안정화 직후 Vite/Rollup/esbuild 플러그인 추가 |
+
+---
+
+## 2. 모노레포 구조
+
+```text
+vmify/
+├── package.json
+├── pnpm-workspace.yaml
+├── tsconfig.base.json
+├── docs/
+│   ├── IDEA.md
+│   ├── SPEC.md
+│   ├── CRITIQUE.md
+│   ├── RUNTIME_CONTRACT.md
+│   ├── IR.md
+│   ├── THREAT_MODEL.md
+│   ├── BENCH_GATES.md
+│   └── adr/
+└── packages/
+    ├── core/                   # 컴파일러 파이프라인 & 런타임 이미터 (@vmify/core)
+    │   └── src/
+    │       ├── frontend/       # 파싱, 선택적 타겟 추출, AST Desugaring
+    │       ├── ir/             # 정규화 CFG IR, 스코프/TDZ/클로저 셀 분석, 예외 테이블
+    │       ├── mesh/           # Loop-Aware 파티셔너, 슬롯 퍼뮤테이션, 파이버 슬라이서, 불변 지문 체인
+    │       ├── mutation/       # 슈퍼오퍼레이터 탐색·융합, ADD_I32 한정 MBA/변이, ISA 랜덤화
+    │       ├── backends/       # VmBackend 인터페이스, RegisterBackend, StackBackend(Phase 2.5)
+    │       ├── runtime/        # 트리쉐이킹 런타임, 동적 팩토리, 트램펄린, 동기 LZSS/바이트코드 패커
+    │       └── index.ts        # Public API: obfuscate(code, options)
+    ├── cli/                    # CLI 도구 (@vmify/cli)
+    └── bench/                  # 3축 검증 스위트 (시맨틱·계약 테스트, G-1 스파이크, 크기·정적 지표)
+```
+
+---
+
+## 3. 컴파일러 파이프라인 개요
+
+세부 시맨틱과 불변식은 [IR.md](./IR.md) 및 [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md)를 따른다.
+
+```mermaid
+flowchart TD
+    In["JS Source"] --> P["1. Frontend<br/>oxc-parser + Target Selector ('use vmify' / full)<br/>+ AST Desugaring (for-let, destructuring, ?., ...)"]
+    P --> IR["2. IR Lowering<br/>Normalized CFG IR (strict flag, ADD_ANY/ADD_I32)<br/>+ Scope/TDZ/Closure Cells + Exception Ranges + Await"]
+    IR --> Part["3. Mesh Planner<br/>Loop-Aware Partitioning (Hot Loop -> Fast Register Node)<br/>+ Compile-Time Slot Permutation + Immutable Digest Chain<br/>+ (hardened) Fiber Slicing"]
+    Part --> Mut["4. Polymorphic & Metamorphic Passes<br/>Seeded PRNG + Superoperator Mining/Fusion<br/>+ Per-Node ISA Shuffling + Guarded MBA"]
+    Mut --> B1["5a. RegisterBackend (Node 0, 1, ...)<br/>(Tree-shaken Handlers + Compact Bytecode)"]
+    Mut --> B2["5b. StackBackend (Phase 2.5 Cold Path)<br/>(Tree-shaken Handlers + Compact Bytecode)"]
+    B1 --> Emit["6. Mesh Runtime Emitter<br/>Lazy Chained Factories (INV-C1) + Sync/Async Trampoline (INV-T1~T3)<br/>+ Varint/[LZSS]/XOR/Base64 Packer + Native Glue"]
+    B2 --> Emit
+```
+
+### 3.1 핵심 구조 원칙 (용어 정리 포함)
+1. **프레임 배열 공유(Frame Sharing)와 컴파일 타임 슬롯 퍼뮤테이션(Compile-Time Slot Permutation) 분리**:
+   - **프레임 배열 공유**: 단일 `CallFrame` 내 `slots[]` 배열을 메쉬 노드 간 복사 없이 공유한다. (재귀·병렬 호출 시에는 호출마다 독립된 `CallFrame`을 할당한다 — [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.)
+   - **컴파일 타임 슬롯 퍼뮤테이션**: 각 노드 $k$의 컴파일 시점에 논리 슬롯 번호를 물리 슬롯 번호 $\pi_k(r)$로 정적 치환해 런타임 비용 `0`으로 노드 간 번호 체계를 분리한다.
+2. **Loop-Aware 파티셔닝**:
+   - `loopDepth >= 1` 핫 루프 블록은 단일 고속 `RegisterBackend` 노드에 응집하고, 루프 경계·함수 경계·Cold 분기에서 `MESH_JUMP`로 타 노드에 전환한다.
+3. **체인형 동적 인스턴스화 (`INV-C1` 준수)**:
+   - 노드 캐시 키는 실행 경로에 절대 의존하지 않는 불변 지문으로 유도한다. `node 0`은 `KDF(moduleSeed ‖ 0 ‖ moduleStaticDigest ‖ epoch)`를, 그 외 노드는 `KDF(moduleSeed ‖ nodeId ‖ digest(concat(선행 노드 정적 슬라이스)) ‖ epoch)`를 사용하며, **키 유도 의존 그래프는 DAG**로 위상 정렬(`nodeId` 오름차순)한다(런타임 `MESH_JUMP` 제어 흐름의 순환 전환은 허용, `N-5`).
+   - `hardened` 에폭 Wipe는 `epoch.refCount === 0`일 때만 수행해 병렬 `Promise.all` 실행 안전성을 보장한다.
+4. **동기 안전 바이트코드 패키징 (`H-2`, `INV-T1` 준수)**:
+   - `varint 직렬화 → [rawBytecode > 1KB ? 초소형 동기 LZSS(~300~500B) : 무압축] → Rolling XOR → Base64/Base85`.
+   - 비동기 전용 브라우저 `DecompressionStream`은 사용하지 않는다.
+5. **타입 안전 MBA 변이 (`H-4`)**:
+   - 일반 `+`(`ADD_ANY`)는 호스트 JS `+`에 위임해 `ToPrimitive`/`BigInt`/`-0`/`NaN`을 100% 보존하고, MBA 변이는 32비트 정수로 확인된 `ADD_I32` 및 정수 비트 연산에만 허용한다.
+
+---
+
+## 4. 3단계 프리셋 매트릭스 (성능 축 / 보안·호환성 축 분리)
+
+> 속도·크기·팽창 배수 수치는 모두 **잠정 목표(Provisional)**이며, **Phase 1 스파이크 게이트(`G-1`)** 완료 후 실측치로 확정한다. (`1.0× = 비난독화 네이티브 JS`)
+
+### 4.1 성능·크기 축 (Performance & Size Axis)
+
+| 항목 | `fast` | `balanced` (기본값) | `hardened` |
+| :--- | :--- | :--- | :--- |
+| **메쉬 노드 수** | 2 (이종 Register×2; Ph2.5+ Reg+Stack) | 3 (이종 Register×3; Ph2.5+ Reg×2+Stack×1) | 3~5 (가변 토폴로지) |
+| **슈퍼오퍼레이터** | 활성 (성능 최적화 중심) | 활성 (성능+난독화 균형) | 적극 활성 |
+| **동기 압축 (LZSS > 1KB)** | 활성 | 활성 | 활성 |
+| **고정 런타임 크기 (min+gzip, 잠정)** | **≤ 5 KB** | **5 ~ 10 KB** | 10 ~ 20 KB |
+| **함수 1개당 팽창 배수 (min+gzip, 잠정)** | **≤ 2.0×** | **≤ 3.0×** | ≤ 5.0× |
+| **핫 루프 속도 (네이티브 `1.0×` 대비, 잠정)** | **≤ 15×** | **15 ~ 30×** | 30 ~ 80× |
+
+### 4.2 보안·시맨틱·도구 호환성 축 (Security & Compatibility Axis)
+
+| 항목 | `fast` | `balanced` (기본값) | `hardened` |
+| :--- | :--- | :--- | :--- |
+| **ISA 랜덤화·슬롯 퍼뮤테이션·롤링 키** | 활성 | 활성 | 활성 + 에폭 키 회전 |
+| **MBA 변이 (`ADD_I32`/정수 비트 한정)** | 비활성 (등가 치환만) | 경량 (비-핫루프) | 광범위 |
+| **Decoy 핸들러 / Decoy 파이버 상한** | 0% / 0% | ≤ 5% / **0%** (옵트인 시 ≤ 15%) | ≤ 15% / **≤ 35%** |
+| **동기 파이버 인터리빙 (`INV-T1/T2`)** | 비활성 | **비활성 (단일 트램펄린)** | 활성 (옵트인으로 `balanced` 허용) |
+| **비동기 메쉬 호핑 (`INV-T3`, `async` 전용)** | `await` 지점만 | 첫 `await` 이후 제한적 (3~8회) | 첫 `await` 이후 다중 큐 교차 |
+| **동적 인스턴스화 (`INV-C1`)** | Lv.1 Lazy Factory | Lv.1 + Lv.3 불변 지문 체인 | Lv.1 + Lv.3 + Ref-Counted Wipe (+ Opt-in `perCallDecode` / Lv.2) |
+| **안티디버깅·안티후킹 대응** | 없음 | 비침습 (네이티브 API 캡처·지문 검증) | `passive` 기본 (`aggressiveTrap`·`degradeOnTamper`는 명시적 Opt-in) |
+| **함수 메타 (`.name`/`.length`) 보존** | 보존 | 보존 | 기본 비보존 (`preserveMetadata` 옵션) |
+| **정상 도구 호환 (Sentry / DevTools / CSP)** | ✅ 완전 호환 | ✅ 완전 호환 | ✅ 호환 (`aggressiveTrap`·`degradeOnTamper`·Lv.2 제외 시) |
+
+---
+
+## 5. 단계별 구현 로드맵 및 통과 게이트
+
+각 Phase의 상세 통과 기준은 [BENCH_GATES.md](./BENCH_GATES.md)를 따른다.
+
+- **Phase 0 (`G-0`) — 모노레포 부트스트랩**
+  - `pnpm` 워크스페이스(`core`, `cli`, `bench`), TypeScript, `vitest`, `oxc-parser`, 벤치마크/gzip 측정 하네스 구축.
+  - `G-0`에 **`oxc-parser` 스코프/TDZ/바인딩 해석 제공 여부 스파이크**를 포함한다. 미제공 시 스코프 패스 자체 구현을 일정에 반영한다(`N-12`).
+- **Phase 1 (`G-1` 공식 게이트) — 단일 고속 Register VM + 디스패처 스파이크 벤치**
+  - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
+  - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
+  - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치(`≤ 20×`) 및 `decode/dispatch/slot/key` 비용 분해표 산출 → 프리셋 목표치 확정.
+- **Phase 2 (`G-2`) — 수평 이종 Register 메쉬 + 체인형 동적 인스턴스화 + 양방향 클로저**
+  - 이종 ISA `RegisterBackend` 2~3노드, Loop-Aware 파티셔너, 컴파일 타임 슬롯 퍼뮤테이션, 노드별 핸들러 트리셰이킹.
+  - `INV-C1` 불변 지문 체인형 Lazy Factory, 동기 LZSS(>1KB) 패키징, 양방향 외부 클로저 박싱, `for(let)` 반복 바인딩·TDZ, 재귀·`Promise.all`·네이티브 콜백 재진입 검증.
+- **Phase 2.5 (`G-2.5`) — `StackBackend` 플러그인 편입**
+  - Cold Path(객체·호출 위주 블록)용 `StackBackend` 구현으로 `VmBackend` 추상화 건전성 및 진정한 이종 패러다임 메쉬 실증.
+- **Phase 3 (`G-3`) — 다형성 & 변형성 엔진**
+  - Seeded PRNG 기반 ISA·피연산자 배치 랜덤화, Dynamic Superoperators, `ADD_I32`/정수 비트 한정 경량 MBA, 2시드 AST/엔트로피/문자열 노출 지표 통과.
+- **Phase 4 (`G-4`) — 비동기성·파이버 인터리빙 + 3프리셋 완성**
+  - `async/await` IR/런타임 정지·재개, `INV-T1 ~ T-4` 전 계약 테스트, `hardened` 동기 파이버 스케줄러(Decoy 상한 준수), Ref-Counted Wipe, `perCallDecode`·Lv.2(`runtimeSynthesis`)·`aggressiveTrap` Opt-in 완성.
+- **Phase 5 (`G-5`) — 브라우저 CSP 실증 & 번들러 플러그인 확장**
+  - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 추후 `WasmBackend` 및 자동 LLM 평가 하네스 확장.

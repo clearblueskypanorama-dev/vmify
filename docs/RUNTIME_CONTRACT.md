@@ -1,0 +1,122 @@
+# `vmify` 런타임 계약 명세서 (Runtime Contract)
+
+> 본 문서는 `vmify`가 생성하는 모든 VM 메쉬 런타임이 **예외 없이 준수해야 하는 1급 불변식(Invariants)**을 정의한다.  
+> 모든 백엔드(`Register`, `Stack`, 추후 `Wasm`)와 프리셋(`fast`, `balanced`, `hardened`)은 본 계약을 위반하는 최적화를 허용하지 않는다.  
+> 근거: [CRITIQUE.md](./CRITIQUE.md) `C-1`, `C-2`, `H-4`, `N-3`, `N-4`, `N-5`, `N-9`, `N-10` / [ADR-0001](./adr/0001-node-cache-key-invariant.md) / [ADR-0004](./adr/0004-sync-fiber-default-preset.md)
+
+---
+
+## 1. 1급 불변식 (First-Class Invariants)
+
+### INV-C1: 캐시 키 경로 비의존성 (Path-Independent Cache Key)
+1. 공유 노드 캐시(디코딩 LUT, 복호화된 바이트코드 뷰, 지연 생성된 노드 인스턴스)를 생성·인덱싱하는 키 `H`는 **런타임 실행 경로(분기 히스토리, 입력 인자 값)에 절대 의존해서는 안 된다.**
+2. 기본 `H` 유도식은 다음 정적·결정적 요소만 사용한다. **키 유도 의존 그래프(Key-Derivation Graph)는 순환이 없는 DAG여야 하며**(컴파일러가 위상 정렬로 선행 노드를 확정), 선행 노드는 `nodeId` 오름차순으로 결합한다. *(주의: 비순환 제약은 정적 키 유도 그래프에만 적용되며, 런타임 `MESH_JUMP` 제어 흐름의 양방향·순환 전환은 허용한다.)*
+   ```text
+   H(node 0, epoch)   = KDF(moduleSeed ‖ 0 ‖ moduleStaticDigest ‖ epochCounter)
+   H(node n, epoch)   = KDF(moduleSeed ‖ n ‖ digest(concat(pred_1..pred_k)) ‖ epochCounter)
+   ```
+   `moduleStaticDigest`는 모듈 정적 메타데이터의 다이제스트다.
+3. `hardened`의 `perCallDecode: true` 옵션이 활성화되어 호출 단위 임시 키/LUT를 생성할 경우, 해당 상태는 **오직 현재 호출의 `CallFrame`에만 저장**하며 공유 노드 캐시에 절대 쓰지 않는다.
+
+### INV-T1: 동기 함수의 비동기 큐 삽입 금지
+1. 원본 함수가 동기(`isAsync === false`)인 경우, **런타임이 제어 흐름을 양도(yield)하거나 비동기 완료를 대기해서는 안 된다.** 런타임 내부에서 `queueMicrotask`, `Promise.resolve().then`, `MessageChannel`, `setTimeout`, 비동기 스트림 API(`DecompressionStream` 등)를 사용해 재개를 미루는 것을 금지한다.
+2. 원본 코드가 직접 호출하는 네이티브 비동기 API는 **fire-and-forget으로 허용**한다. 런타임은 그 완료를 기다리지 않고 반환값을 그대로 전달하며, 호출 자체를 차단하거나 래핑해 동작을 바꾸지 않는다.
+3. 동기 함수의 `MESH_JUMP` 및(활성 시) 협력적 파이버 전환은 **동일 JS 콜스택 내 동기 트램펄린 루프**로만 수행한다.
+4. 동기 함수 내 `throw`는 호출자에게 **즉시 동기 예외**로 전파되어야 하며, 절대로 rejected `Promise`로 변질되어서는 안 된다.
+
+### INV-T2: 메쉬·파이버 경계 횡단 예외 및 `finally` 보존
+1. `try/catch/finally` 블록이 여러 메쉬 노드 또는 파이버 슬라이스 경계를 가로지르더라도:
+   - `finally` 블록의 실행 횟수와 순서,
+   - `catch` 바인딩 변수 값,
+   - `try`/`catch` 내부의 `return` vs `finally` 내부의 `return`/`throw` 덮어쓰기 규칙
+   은 ECMAScript 네이티브 실행과 **100% 동일**해야 한다.
+2. 이를 위해 `CallFrame`은 명시적 완료 상태(`abruptKind: NONE | THROW | RETURN`, `abruptVal`, `finallyStack[]`)를 유지하며, 트램펄린은 매 스텝/전환 시 완료 상태를 보존해 통합 예외 테이블(`ExceptionEntry[]`)로 디스패치한다.
+
+### INV-T3: 비동기 메쉬 호핑 범위 및 첫 `await` 프렐류드 규칙
+1. 비동기 메쉬 호핑(`queueMicrotask` / `Promise.resolve().then` / `MessageChannel`)은 오직 **`isAsync === true`** 함수에서만 허용된다.
+2. ECMAScript 스펙상 `async` 함수도 **첫 번째 원본 `await` 이전 구간은 동기적으로 실행**되므로, **첫 번째 원본 `await` 이전 구간(동기 프렐류드)에는 비동기 호핑을 삽입하지 않는다.** (단, `hardened`에서 사용자가 `allowPreludeHop: true`를 명시적으로 켠 경우만 예외로 문서화한다.)
+3. 프리셋별 마이크로태스크 상대 순서 정책:
+   - `fast`: 원본 `await` 지점 외 추가 비동기 호핑 금지 (마이크로태스크 순서 100% 동일).
+   - `balanced`: 원본 `await` 이후 구간 중, 외부에서 관측 가능한 공유 상태 변이(전역/클로저 쓰기, DOM/외부 콜백 호출) 직전이 아닌 지점에 한해 제한적(3~8회) `queueMicrotask` 호핑 허용.
+   - `hardened`: `await` 이후 메쉬 경계에서 `queueMicrotask` / `MessageChannel` 교차 호핑 허용 (외부 타이머/타 Promise와의 미세한 상대 순서 변화 가능성을 문서에 명시).
+
+### INV-T4: 계약 검증 테스트 강제
+- Phase 4 완료 및 모든 릴리스는 다음 4종 계약 테스트를 필수 통과해야 한다:
+  1. **마이크로태스크 순서 스냅샷 테스트**: 동기/비동기 함수와 외부 `Promise.resolve().then` 간 로그 순서 비교.
+  2. **`finally` 실행 로그 테스트**: 메쉬 경계·파이버 슬라이스 경계를 넘는 중첩 `try/catch/finally`의 실행 순서·횟수 및 `return`/`throw` 우선순위 검증.
+  3. **동기 vs 비동기 예외 구분 테스트**: 동기 함수의 동기 `throw`와 `async` 함수의 rejection 전파 검증.
+  4. **재진입·병렬성 스트레스 테스트**: 서로 다른 분기를 타는 입력의 연속 호출, 깊은 재귀, `Promise.all` 병렬 실행, 네이티브 콜백(`Array.prototype.map`, getter) 내부에서 동일 가상화 함수 재진입.
+
+---
+
+## 2. 프레임 스택 & 재진입 모델 (Frame & Re-entrancy Model)
+
+단일 전역 배열 `slots[]`를 공유하면 재귀·병렬 `Promise`·네이티브 콜백 재진입 시 즉시 상태가 덮어써진다. `vmify` 런타임은 다음의 **독립 `CallFrame` 모델**을 강제한다.
+
+### 2.1 `CallFrame` 구조
+각 가상화 함수 호출(또는 재귀 호출)은 독립된 `CallFrame`을 할당받는다:
+
+```ts
+interface CallFrame {
+  fnId: number;               // 현재 함수 IR ID
+  nodeId: number;             // 현재 실행 중인 메쉬 노드 ID
+  pc: number;                 // 현재 노드 바이트코드 오프셋
+  slots: unknown[];           // 로컬 + 임시 레지스터 배열 (노드 간 공유, 슬롯 퍼뮤테이션 적용)
+  stack?: unknown[];          // StackBackend 전용 평가 스택 (Stack 노드 진입 시 지연 생성)
+  thisVal: unknown;           // 바인딩된 this
+  newTarget: unknown;         // NEW 진입 시 생성자, 일반 CALL 시 undefined
+  args: IArguments | unknown[];
+  envCells: Cell[];           // 캡처된 상위 렉시컬 셀 배열
+  abruptKind: 0 | 1 | 2;      // 0: NONE, 1: THROW, 2: RETURN
+  abruptVal: unknown;         // 예외 객체 또는 반환값
+  finallyStack: number[];     // 복귀 대기 중인 finally 블록 ID 스택
+  epochId: number;            // 진입 시 고정된 노드 캐시 에폭 ID
+  perCallKey?: number;        // hardened perCallDecode 전용 호출 키 (캐시 금지)
+}
+```
+
+### 2.2 호출 및 재진입 시나리오별 동작
+1. **VM → VM 직접 호출 (재귀 포함)**:
+   - 동기 실행에서는 JS 콜스택을 소비하지 않고 **가상 호출 스택(`callStack: CallFrame[]`)**에 새 `CallFrame`을 push한다.
+   - `maxCallDepth`는 임의 상수가 아니라 **대상 엔진의 실측 네이티브 한계에서 도출**한다(단순 재귀 실측: V8/Node.js 기준 약 12,000 프레임 → 안전 마진 20% 적용, 기본 `9600`). 빌드 옵션 `maxCallDepth`로 재정의할 수 있으며, 산정 스크립트는 `packages/bench`에 둔다.
+   - `callStack.length > maxCallDepth` 도달 시 `new RangeError("Maximum call stack size exceeded")`를 던져 무한 재귀 시 브라우저 프리징을 방지한다.
+   - **허용 편차 방향**: 가상 스택은 힙을 사용하므로 네이티브 한계를 완전히 동일하게 재현할 수 없다. 목표는 "네이티브에서 동작하는 코드가 가상화 후에도 동작"이며, 그 역(네이티브에서 `RangeError`가 발생하는 깊이가 가상화에서는 성공)은 허용 편차로 본다. 한계를 **낮추는** 설정은 사용자 옵션으로만 허용한다.
+2. **VM → 네이티브 콜백 → VM 재진입** (예: `arr.map(x => vmFn(x))` 또는 객체 getter/setter):
+   - 외부 네이티브 호출이 다시 가상화 스텁으로 진입하면 **독립된 새 트램펄린 실행 컨텍스트(새 `callStack`)**가 시작되며, 기존 `CallFrame`과 상태를 공유하지 않는다.
+3. **병렬 비동기 실행 (`Promise.all([vmAsync(a), vmAsync(b)])`)**:
+   - 각 `async` 호출은 힙에 독립된 `AsyncExecutionState(callStack, resolve, reject)`를 소유한다.
+   - `AWAIT` 시 현재 `CallFrame`이 그대로 정지(suspend)하고, `Promise.then(resume, rejectResume)`으로 정확히 자기 컨텍스트만 재개한다.
+
+### 2.3 동시 실행 안전 에폭 폐기 (Ref-Counted Ephemeral Wipe)
+- `hardened` 프리셋에서 이전 에폭의 노드 디코딩 LUT를 제로화(Wipe)할 때, **동시에 실행 중이거나 `await`로 정지된 `CallFrame`이 해당 `epochId`를 참조 중일 수 있다.**
+- 따라서 에폭 캐시 엔트리는 **`refCount`**를 유지한다:
+  - 호출 진입 시 `epoch.refCount++`, 정상 반환 또는 예외 종료 시 `epoch.refCount--`.
+  - 에폭 만료 후 **`epoch.refCount === 0`이 된 시점에만** LUT 배열을 `fill(0)`으로 제로화하고 참조를 해제한다.
+  - **정지 프레임 보호**: `await`로 정지한 프레임도 `refCount`에 포함되므로, settle되지 않는 Promise에 걸린 프레임은 회수를 보류시킨다.
+  - **관측 규칙**: 정지 프레임은 네이티브 `async` 함수가 대기 중일 때와 동일하게 스코프를 유지하므로 메모리 잔류 자체는 시맨틱상 정상이다. 다만 Wipe가 무기한 보류될 수 있으므로 에폭별 잔류 카운터를 유지하고, 개발 모드에서 2세대 이상 잔류 시 경고를 남긴다. 정지 프레임의 재개를 깨뜨리는 강제 제로화는 금지한다.
+
+---
+
+## 3. 관측 가능한 함수 메타데이터 & 스텁 규약
+
+선택적 가상화(`"use vmify"`) 시 원본 함수를 대체하는 네이티브 스텁은 외부 코드·프레임워크 호환성을 위해 다음 규약을 따른다.
+
+| 메타데이터 | 기본 정책 (`fast` / `balanced`) | `hardened` 정책 |
+| :--- | :--- | :--- |
+| **`fn.name`** | 원본 함수명 보존 (`Object.defineProperty` 또는 기명 스텁) | 옵션 `preserveMetadata`에 따름 (기본 `false`) |
+| **`fn.length`** | 원본 필수 파라미터 개수(기본값/rest 이전) 보존 | 옵션 `preserveMetadata`에 따름 (기본 `false`) |
+| **`fn.toString()`** | **원본 소스 미노출 (의도적 비동등)** — 최소 스텁 본문 반환 | 동일 (원본 소스 미노출) |
+| **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존 | 동일 |
+| **`Error.stack`** | **비동등 허용 (설계상 의도)** — 내부 VM 프레임 노출 | 동일 |
+| **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 | 동일 |
+
+---
+
+## 4. CSP & 네이티브 API 캡처 규약
+
+1. **CSP-Safe 기본 보장**:
+   - `runtimeSynthesis: false`(기본값)일 때 생성되는 모든 런타임 코드는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, `import()` 동적 문자열을 **절대 포함하지 않는다.**
+   - 엄격한 CSP(`script-src 'self'` / `'strict-dynamic'`, `unsafe-eval` 미허용) 환경에서 무오류 동작해야 한다.
+2. **비침습적 네이티브 참조 캡처**:
+   - 런타임 초기화 IIFE 시작 시점에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`)를 지역 클로저 변수에 1회 캡처한다.
+   - 이후 페이지 스크립트나 분석 에이전트가 전역 객체를 몽키패칭하더라도 런타임 내부 동작의 안정성을 유지한다.

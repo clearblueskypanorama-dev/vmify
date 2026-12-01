@@ -16,7 +16,13 @@ const ITERATIONS = 100_000;
 const FSM_TRANSITIONS = 50_000;
 const COUNTER_SLOTS = 64;
 
-function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double'): runtime.VmFunction {
+type Emitter = runtime.Assembler | runtime.PackedAssembler;
+
+function emitIntHash(
+  a: Emitter,
+  fused: boolean,
+  multiplier: 'double' | 'wrapped' = 'double',
+): void {
   const ITER = 0;
   const SEED = 1;
   const H = 2;
@@ -31,7 +37,6 @@ function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double
   const T0 = 11;
   const T1 = 12;
 
-  const a = new runtime.Assembler(13);
   a.loadConst(ZERO, 0);
   a.loadConst(ONE, 1);
   a.loadConst(MUL_C, multiplier === 'double' ? 2654435761 : 2654435761 | 0);
@@ -76,10 +81,9 @@ function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double
   a.place(exit);
   a.bin('USHR', T0, H, ZERO);
   a.ret(T0);
-  return a.finish();
 }
 
-function buildArrayScan(fused: boolean): runtime.VmFunction {
+function emitArrayScan(a: Emitter, fused: boolean): void {
   const DATA = 0;
   const SUM = 1;
   const COUNT = 2;
@@ -92,7 +96,6 @@ function buildArrayScan(fused: boolean): runtime.VmFunction {
   const ONE = 9;
   const TWO = 10;
 
-  const a = new runtime.Assembler(11);
   a.loadConst(ZERO, 0);
   a.loadConst(ONE, 1);
   a.loadConst(TWO, 2);
@@ -147,10 +150,9 @@ function buildArrayScan(fused: boolean): runtime.VmFunction {
   a.bin('BIT_XOR', T0, SUM, COUNT);
   a.bin('USHR', T1, T0, ZERO);
   a.ret(T1);
-  return a.finish();
 }
 
-function buildBranchFsm(fused: boolean): runtime.VmFunction {
+function emitBranchFsm(a: Emitter, fused: boolean): void {
   const N = 0;
   const SEED = 1;
   const STATE = 2;
@@ -174,7 +176,6 @@ function buildBranchFsm(fused: boolean): runtime.VmFunction {
   const C31 = 20;
   const C255 = 21;
 
-  const a = new runtime.Assembler(22);
   a.loadConst(C0, 0);
   a.loadConst(C1, 1);
   a.loadConst(C2, 2);
@@ -327,6 +328,96 @@ function buildBranchFsm(fused: boolean): runtime.VmFunction {
   a.bin('BIT_XOR', T0, ACC, STATE);
   a.bin('USHR', T1, T0, C0);
   a.ret(T1);
+}
+
+function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double'): runtime.VmFunction {
+  const a = new runtime.Assembler(13);
+  emitIntHash(a, fused, multiplier);
+  return a.finish();
+}
+
+function buildArrayScan(fused: boolean): runtime.VmFunction {
+  const a = new runtime.Assembler(11);
+  emitArrayScan(a, fused);
+  return a.finish();
+}
+
+function buildBranchFsm(fused: boolean): runtime.VmFunction {
+  const a = new runtime.Assembler(22);
+  emitBranchFsm(a, fused);
+  return a.finish();
+}
+
+function buildIntHashPacked(fused: boolean): runtime.PackedFunction {
+  const a = new runtime.PackedAssembler(13);
+  emitIntHash(a, fused);
+  return a.finish();
+}
+
+function buildArrayScanPacked(fused: boolean): runtime.PackedFunction {
+  const a = new runtime.PackedAssembler(11);
+  emitArrayScan(a, fused);
+  return a.finish();
+}
+
+function buildBranchFsmPacked(fused: boolean): runtime.PackedFunction {
+  const a = new runtime.PackedAssembler(22);
+  emitBranchFsm(a, fused);
+  return a.finish();
+}
+
+/** Loop body with no array traffic: isolates decode + dispatch + slot traffic. */
+function buildPackedDispatchFloor(fused: boolean): runtime.PackedFunction {
+  const N = 0;
+  const I = 1;
+  const ONE = 2;
+  const T = 3;
+
+  const a = new runtime.PackedAssembler(4);
+  a.loadConst(ONE, 1);
+  a.loadConst(I, 0);
+  const loop = a.label();
+  const exit = a.label();
+  a.place(loop);
+  if (fused) {
+    a.jlt(I, N, exit);
+    a.addJmp(I, ONE, loop);
+  } else {
+    a.bin('LT', T, I, N);
+    a.jumpIfFalse(T, exit);
+    a.bin('ADD_I32', I, I, ONE);
+    a.jump(loop);
+  }
+  a.place(exit);
+  a.ret(I);
+  return a.finish();
+}
+
+/** Same loop plus one indexed load, in the packed encoding. */
+function buildPackedIndexedFloor(): runtime.PackedFunction {
+  const DATA = 0;
+  const SUM = 1;
+  const I = 2;
+  const LEN = 3;
+  const T = 4;
+  const ONE = 5;
+
+  const a = new runtime.PackedAssembler(6);
+  a.loadConst(ONE, 1);
+  a.loadConst(SUM, 0);
+  a.loadConst(I, 0);
+  a.len(LEN, DATA);
+  const loop = a.label();
+  const exit = a.label();
+  a.place(loop);
+  a.bin('LT', T, I, LEN);
+  a.jumpIfFalse(T, exit);
+  a.loadIdx(T, DATA, I);
+  a.bin('ADD_I32', SUM, SUM, T);
+  a.bin('ADD_I32', I, I, ONE);
+  a.jump(loop);
+  a.place(exit);
+  a.ret(SUM);
   return a.finish();
 }
 
@@ -727,15 +818,118 @@ function measureIntHashElementKinds(): ElementKindRow[] {
 }
 
 /**
+ * Floor loop, one encoding per process. Format: `<name>:<words|packed>`.
+ * Answers whether decode is a lever before porting the kernels.
+ */
+function runFloorConfig(spec: string): void {
+  const [name = '', encoding = 'words'] = spec.split(':');
+  if (!['floor-dispatch', 'floor-dispatch-fused', 'floor-indexed'].includes(name)) {
+    throw new Error(`Unknown floor "${name}"`);
+  }
+  const data = createArrayScanInput();
+  const indexed = name === 'floor-indexed';
+  const args = indexed ? [0] : [ITERATIONS];
+  const objects = indexed ? [data] : [];
+  const iterations = indexed ? data.length : ITERATIONS;
+
+  if (encoding === 'packed') {
+    const fn =
+      name === 'floor-indexed'
+        ? buildPackedIndexedFloor()
+        : buildPackedDispatchFloor(name === 'floor-dispatch-fused');
+    const program: runtime.PackedProgram = { functions: [fn] };
+    const counters = new Uint32Array(COUNTER_SLOTS);
+    const value = runtime.runVmPacked(program, 0, args, { objects, counters });
+    const instructions = runtime.totalInstructions(counters);
+    const [medianMs = 0] = measureInterleaved(
+      [() => runtime.runVmPacked(program, 0, args, { objects })],
+      8,
+      21,
+    );
+    console.log(
+      JSON.stringify({
+        name,
+        encoding,
+        medianMs,
+        nsPerOp: (medianMs * 1_000_000) / instructions,
+        instructionsPerIteration: instructions / iterations,
+        value,
+      }),
+    );
+    return;
+  }
+
+  const floor = getFloorPrograms(data).find((entry) => entry.name === name);
+  if (floor === undefined) throw new Error(`Unknown floor "${name}"`);
+  const program: runtime.VmProgram = { functions: [floor.fn] };
+  const counters = new Uint32Array(COUNTER_SLOTS);
+  const value = runtime.runVm(program, 0, args, { objects, counters });
+  const instructions = runtime.totalInstructions(counters);
+  const [medianMs = 0] = measureInterleaved(
+    [() => runtime.runVm(program, 0, args, { objects })],
+    8,
+    21,
+  );
+  console.log(
+    JSON.stringify({
+      name,
+      encoding,
+      medianMs,
+      nsPerOp: (medianMs * 1_000_000) / instructions,
+      instructionsPerIteration: instructions / iterations,
+      value,
+    }),
+  );
+}
+
+/**
  * One configuration per process. Mixing slot representations inside a single
  * process makes every slot access polymorphic and inflates ns/op by ~50%.
  */
 function runSingleConfig(spec: string): void {
-  const [kernelName, variant, slotKind = 'array'] = spec.split(':');
+  const [kernelName, variant, slotKind = 'array', encoding = 'words'] = spec.split(':');
   const kernel = buildSpikeKernels().find((entry) => entry.name === kernelName);
   if (kernel === undefined || (variant !== 'base' && variant !== 'fused')) {
-    throw new Error(`Expected <kernel>:<base|fused>[:array|float64], got "${spec}"`);
+    throw new Error(`Expected <kernel>:<base|fused>[:array|float64][:words|packed], got "${spec}"`);
   }
+  const fused = variant === 'fused';
+
+  if (encoding === 'packed') {
+    const fn =
+      kernelName === 'k-int-hash'
+        ? buildIntHashPacked(fused)
+        : kernelName === 'k-array-scan'
+          ? buildArrayScanPacked(fused)
+          : buildBranchFsmPacked(fused);
+    const program: runtime.PackedProgram = { functions: [fn] };
+    const counters = new Uint32Array(COUNTER_SLOTS);
+    const checksum = runtime.runVmPacked(program, 0, kernel.args, {
+      objects: kernel.objects,
+      counters,
+    });
+    const instructions = runtime.totalInstructions(counters);
+    const [nativeMs = 0, vmMs = 0] = measureInterleaved(
+      [kernel.native, () => runtime.runVmPacked(program, 0, kernel.args, { objects: kernel.objects })],
+      8,
+      21,
+    );
+    console.log(
+      JSON.stringify({
+        kernel: kernel.name,
+        variant,
+        slots: 'packed',
+        encoding,
+        nativeMs,
+        vmMs,
+        ratio: vmMs / nativeMs,
+        nsPerOp: (vmMs * 1_000_000) / instructions,
+        instructions,
+        checksumOk: checksum === kernel.native(),
+      }),
+    );
+    return;
+  }
+
   const program = variant === 'base' ? kernel.baseProgram : kernel.fusedProgram;
   const kind = slotKind as runtime.SlotKind;
   const options = { objects: kernel.objects, slotKind: kind };
@@ -752,6 +946,7 @@ function runSingleConfig(spec: string): void {
       kernel: kernel.name,
       variant,
       slots: kind,
+      encoding,
       nativeMs,
       vmMs,
       ratio: vmMs / nativeMs,
@@ -765,7 +960,11 @@ function runSingleConfig(spec: string): void {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = process.argv[2];
   if (config !== undefined) {
-    runSingleConfig(config);
+    if (config.startsWith('floor')) {
+      runFloorConfig(config);
+    } else {
+      runSingleConfig(config);
+    }
   } else {
     const report = runDispatcherSpike();
     console.log(`=== G-1 Dispatcher Spike (${report.node}) ===`);

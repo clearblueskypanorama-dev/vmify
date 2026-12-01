@@ -4,6 +4,7 @@ export interface AssembledCode {
   code: Uint16Array;
   consts: unknown[];
   slotCount: number;
+  paramCount: number;
 }
 
 export type BinaryOp =
@@ -36,7 +37,10 @@ export class Assembler {
   private readonly fixups: { at: number; label: number }[] = [];
   private nextLabelId = 0;
 
-  constructor(private readonly slotCount: number) {}
+  constructor(
+    private readonly slotCount: number,
+    private readonly paramCount = 0,
+  ) {}
 
   label(): number {
     return this.nextLabelId++;
@@ -136,7 +140,7 @@ export class Assembler {
     if (this.words.length > MAX_WORDS) {
       throw new RangeError(`Program exceeds ${String(MAX_WORDS)} words: ${String(this.words.length)}`);
     }
-    return { code: Uint16Array.from(this.words), consts: this.consts, slotCount: this.slotCount };
+    return { code: Uint16Array.from(this.words), consts: this.consts, slotCount: this.slotCount, paramCount: this.paramCount };
   }
 
   private emit(op: number, ...operands: number[]): this {

@@ -1,10 +1,12 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
-import { Op } from './isa.js';
+import { Op, type Opcode } from './isa.js';
 
 export interface VmFunction {
   code: Uint16Array;
   consts: readonly unknown[];
   slotCount: number;
+  /** Slots 0..paramCount-1 hold arguments on entry. */
+  paramCount: number;
 }
 
 export interface VmProgram {
@@ -84,7 +86,7 @@ export function runVm(
   let pc = 0;
 
   for (;;) {
-    const op = code[pc]!;
+    const op = code[pc]! as Opcode;
     if (counters !== undefined) {
       counters[op] = (counters[op] ?? 0) + 1;
     }
@@ -295,8 +297,15 @@ export function runVm(
         pc = caller.pc;
         break;
       }
+      default: {
+        assertNever(op);
+      }
     }
   }
+}
+
+function assertNever(value: never): never {
+  throw new RangeError(`Unhandled opcode: ${String(value)}`);
 }
 
 export function totalInstructions(counters: Uint32Array): number {

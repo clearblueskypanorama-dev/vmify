@@ -142,6 +142,7 @@ flowchart TD
 - **Phase 1 (`G-1` 공식 게이트) — 단일 고속 Register VM + 디스패처 스파이크 벤치**
   - **선행 스파이크 완료(2026-12-01):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했고, 융합 슈퍼오퍼 적용 시 `k-int-hash` 29.5×·`k-array-scan` **10.9×**다. `G-1` 기준선은 절대·회귀 상한으로 **확정**됐다([BENCH_GATES.md](./BENCH_GATES.md) §2.3, [PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
   - **슈퍼오퍼 융합은 Phase 1 범위다:** `mineSuperoperators`의 최소 버전을 Phase 1에 두고, 비교+분기, 비트 테스트+분기, xorshift, rotate, 증가+백엣지 idiom을 융합한다.
+  - **ISA 단일 선언·검증 완료(2026-12-01):** `packages/core/src/isa/`에 opcode 표(operand kind 포함)와 구조 검증기를 두어, opcode 추가 시 핸들러 누락이 빌드 실패가 된다. 상세는 [IR.md](./IR.md) §5.1.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.

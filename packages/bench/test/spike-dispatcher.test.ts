@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runtime } from '@vmify/core';
+import { isa, runtime } from '@vmify/core';
 import { buildSpikeKernels, probeDepthGuard } from '../src/spike-dispatcher.js';
 
 const DOCUMENTED_CHECKSUMS: Record<string, number> = {
@@ -82,5 +82,53 @@ describe('@vmify/bench G-1 dispatcher spike', () => {
     const assembler = new runtime.Assembler(1);
     assembler.jump(assembler.label());
     expect(() => assembler.finish()).toThrow(/Unresolved label/);
+  });
+
+  it('passes structural validation for every assembled kernel', () => {
+    for (const kernel of buildSpikeKernels()) {
+      for (const program of [kernel.baseProgram, kernel.fusedProgram]) {
+        expect(isa.validateProgram(program), kernel.name).toEqual([]);
+      }
+    }
+  });
+
+  it('flags each structural defect class', () => {
+    const codes: Record<string, string> = {};
+
+    const badSlot = (() => {
+      const a = new runtime.Assembler(2, 1);
+      a.ret(9);
+      return { functions: [a.finish()] };
+    })();
+    codes.slot = isa.validateProgram(badSlot)[0]?.code ?? 'none';
+
+    const badTarget = { functions: [{ code: Uint16Array.from([isa.Op.JMP, 1]), consts: [], slotCount: 1, paramCount: 0 }] };
+    codes.target = isa.validateProgram(badTarget)[0]?.code ?? 'none';
+
+    const fallsOff = {
+      functions: [{ code: Uint16Array.from([isa.Op.MOV, 0, 0]), consts: [], slotCount: 1, paramCount: 0 }],
+    };
+    codes.fallThrough = isa.validateProgram(fallsOff)[0]?.code ?? 'none';
+
+    const uninitialized = (() => {
+      const a = new runtime.Assembler(2, 0);
+      a.loadConst(0, 1);
+      a.ret(1);
+      return { functions: [a.finish()] };
+    })();
+    codes.unwritten = isa.validateProgram(uninitialized)[0]?.code ?? 'none';
+
+    const unknown = {
+      functions: [{ code: Uint16Array.from([200]), consts: [], slotCount: 1, paramCount: 0 }],
+    };
+    codes.unknown = isa.validateProgram(unknown)[0]?.code ?? 'none';
+
+    expect(codes).toEqual({
+      slot: 'slot_out_of_range',
+      target: 'bad_branch_target',
+      fallThrough: 'fall_through_end',
+      unwritten: 'slot_read_before_write',
+      unknown: 'unknown_opcode',
+    });
   });
 });

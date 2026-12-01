@@ -192,6 +192,7 @@ function emitBranchFsm(a: Emitter, fused: boolean): void {
   a.loadConst(C255, 255);
   a.bin('BIT_OR', ACC, SEED, C0);
   a.loadConst(STATE, 0);
+  a.loadConst(I, 0);
 
   const loop = a.label();
   const exit = a.label();
@@ -331,19 +332,19 @@ function emitBranchFsm(a: Emitter, fused: boolean): void {
 }
 
 function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double'): runtime.VmFunction {
-  const a = new runtime.Assembler(13);
+  const a = new runtime.Assembler(13, 2);
   emitIntHash(a, fused, multiplier);
   return a.finish();
 }
 
 function buildArrayScan(fused: boolean): runtime.VmFunction {
-  const a = new runtime.Assembler(11);
+  const a = new runtime.Assembler(11, 1);
   emitArrayScan(a, fused);
   return a.finish();
 }
 
 function buildBranchFsm(fused: boolean): runtime.VmFunction {
-  const a = new runtime.Assembler(22);
+  const a = new runtime.Assembler(22, 2);
   emitBranchFsm(a, fused);
   return a.finish();
 }
@@ -428,7 +429,7 @@ function buildDispatchFloor(fused: boolean): runtime.VmFunction {
   const ONE = 2;
   const T = 3;
 
-  const a = new runtime.Assembler(4);
+  const a = new runtime.Assembler(4, 1);
   a.loadConst(ONE, 1);
   a.loadConst(I, 0);
   const loop = a.label();
@@ -457,7 +458,7 @@ function buildIndexedFloor(): runtime.VmFunction {
   const T = 4;
   const ONE = 5;
 
-  const a = new runtime.Assembler(6);
+  const a = new runtime.Assembler(6, 1);
   a.loadConst(ONE, 1);
   a.loadConst(SUM, 0);
   a.loadConst(I, 0);
@@ -484,7 +485,7 @@ function buildDepthProbe(): runtime.VmFunction {
   const T = 3;
   const R = 4;
 
-  const a = new runtime.Assembler(5);
+  const a = new runtime.Assembler(5, 1);
   a.loadConst(ONE, 1);
   a.loadConst(ZERO, 0);
   const base = a.label();

@@ -645,9 +645,9 @@ export function runDispatcherSpike(): DispatcherSpikeReport {
       fusedFloat64Ms = 0,
     ] = measureInterleaved([
       item.native,
-      runWith(item.baseProgram, 'array'),
+      runWith(item.baseProgram, 'number'),
       runWith(item.baseProgram, 'float64'),
-      runWith(item.fusedProgram, 'array'),
+      runWith(item.fusedProgram, 'number'),
       runWith(item.fusedProgram, 'float64'),
     ]);
 
@@ -659,7 +659,7 @@ export function runDispatcherSpike(): DispatcherSpikeReport {
       fusedMedianMs: fusedArrayMs,
       fusedRatio: fusedArrayMs / nativeMedianMs,
       fusedSpeedup: baseArrayMs / fusedArrayMs,
-      checksum: baseChecksum,
+      checksum: baseChecksum as number,
       checksumMatches:
         baseChecksum === expected && fusedChecksum === expected && float64Checksum === expected,
       baseInstructions,
@@ -788,10 +788,10 @@ function runFloorConfig(spec: string): void {
  * process makes every slot access polymorphic and inflates ns/op by ~50%.
  */
 function runSingleConfig(spec: string): void {
-  const [kernelName, variant, slotKind = 'array'] = spec.split(':');
+  const [kernelName, variant, slotKind = 'general'] = spec.split(':');
   const kernel = buildSpikeKernels().find((entry) => entry.name === kernelName);
   if (kernel === undefined || (variant !== 'base' && variant !== 'fused')) {
-    throw new Error(`Expected <kernel>:<base|fused>[:array|float64], got "${spec}"`);
+    throw new Error(`Expected <kernel>:<base|fused>[:general|number|mixed|float64|int32], got "${spec}"`);
   }
   const fused = variant === 'fused';
 

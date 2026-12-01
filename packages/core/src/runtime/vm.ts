@@ -13,7 +13,7 @@ export interface VmProgram {
   functions: readonly VmFunction[];
 }
 
-export type SlotFile = number[] | Float64Array | Int32Array;
+export type SlotFile = unknown[] | Float64Array | Int32Array;
 
 interface Frame {
   fn: VmFunction;
@@ -23,12 +23,11 @@ interface Frame {
 }
 
 /**
- * `int32` truncates every stored value, so it cannot hold uint32 results of
- * `>>>` or non-integers. It exists to measure that boundary, not to ship.
- * `mixed` forces the array to PACKED_ELEMENTS by parking one non-number in a
- * slot, which models a general-value frame without rewriting the interpreter.
+ * `general` is the production model: JS values, missing parameters as `undefined`.
+ * The typed kinds exist only to measure representation alternatives on numeric
+ * programs, and `int32` cannot represent uint32 results of `>>>` at all.
  */
-export type SlotKind = 'array' | 'mixed' | 'float64' | 'int32';
+export type SlotKind = 'general' | 'number' | 'mixed' | 'float64' | 'int32';
 
 export interface VmRunOptions {
   maxCallDepth?: number;
@@ -49,16 +48,16 @@ export interface VmRunOptions {
 export function runVm(
   program: VmProgram,
   entryFnId: number,
-  args: readonly number[] = [],
+  args: readonly unknown[] = [],
   options: VmRunOptions = {},
-): number {
+): unknown {
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const counters = options.counters;
   const objects = options.objects ?? [];
-  const slotKind: SlotKind = options.slotKind ?? 'array';
+  const slotKind: SlotKind = options.slotKind ?? 'general';
   const frames: Frame[] = [];
 
-  const enter = (fnId: number, fnArgs: readonly number[], retDst: number): Frame => {
+  const enter = (fnId: number, fnArgs: readonly unknown[], retDst: number): Frame => {
     const fn = program.functions[fnId];
     if (fn === undefined) {
       throw new RangeError(`Unknown function id ${String(fnId)}`);
@@ -73,7 +72,9 @@ export function runVm(
           ? new Float64Array(fn.slotCount)
           : slotKind === 'mixed'
             ? makeMixedSlotFile(fn.slotCount)
-            : new Array<number>(fn.slotCount).fill(0);
+            : slotKind === 'number'
+              ? new Array<number>(fn.slotCount).fill(0)
+              : new Array<unknown>(fn.slotCount).fill(undefined);
     const copied = Math.min(fnArgs.length, fn.slotCount);
     for (let i = 0; i < copied; i++) {
       slots[i] = fnArgs[i]!;
@@ -207,7 +208,7 @@ export function runVm(
       case Op.LOAD_IDX: {
         const obj = objects[slots[code[pc + 2]!] as number] as ArrayLike<number>;
         const index = slots[code[pc + 3]!] as number;
-        slots[code[pc + 1]!] = obj[index] ?? 0;
+        slots[code[pc + 1]!] = obj[index];
         pc += 4;
         break;
       }
@@ -216,9 +217,9 @@ export function runVm(
         const fnId = code[pc + 2]!;
         const argCount = code[pc + 3]!;
         const argStart = code[pc + 4]!;
-        const callArgs: number[] = [];
+        const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) {
-          callArgs.push(slots[argStart + i] as number);
+          callArgs.push(slots[argStart + i]);
         }
         frame.pc = pc + 5;
         frame = enter(fnId, callArgs, dst);
@@ -287,7 +288,7 @@ export function runVm(
         break;
       }
       case Op.RET: {
-        const value = slots[code[pc + 1]!] as number;
+        const value = slots[code[pc + 1]!];
         frames.pop();
         const caller = frames[frames.length - 1];
         if (caller === undefined) {

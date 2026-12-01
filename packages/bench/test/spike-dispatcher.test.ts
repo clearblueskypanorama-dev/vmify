@@ -159,4 +159,34 @@ describe('@vmify/bench G-1 dispatcher spike', () => {
     a.addJmp(0, 0, loop);
     expect(isa.validateProgram({ functions: [a.finish()] })).toEqual([]);
   });
+
+  it('leaves missing parameters undefined instead of zero', () => {
+    const a = new runtime.Assembler(2, 2);
+    a.ret(1);
+    const program = { functions: [a.finish()] };
+    expect(runtime.runVm(program, 0, [42])).toBeUndefined();
+    expect(runtime.runVm(program, 0, [42, 7])).toBe(7);
+  });
+
+  it('preserves -0 and NaN through the constant pool and slots', () => {
+    const negativeZero = new runtime.Assembler(1, 0);
+    negativeZero.loadConst(0, -0);
+    negativeZero.ret(0);
+    expect(Object.is(runtime.runVm({ functions: [negativeZero.finish()] }, 0), -0)).toBe(true);
+
+    const notANumber = new runtime.Assembler(1, 0);
+    notANumber.loadConst(0, Number.NaN);
+    notANumber.ret(0);
+    expect(Number.isNaN(runtime.runVm({ functions: [notANumber.finish()] }, 0))).toBe(true);
+  });
+
+  it('returns undefined for out-of-bounds indexed loads', () => {
+    const a = new runtime.Assembler(3, 0);
+    a.loadConst(0, 0);
+    a.loadConst(1, 5);
+    a.loadIdx(2, 0, 1);
+    a.ret(2);
+    const objects = [new Int32Array([1, 2, 3])];
+    expect(runtime.runVm({ functions: [a.finish()] }, 0, [], { objects })).toBeUndefined();
+  });
 });

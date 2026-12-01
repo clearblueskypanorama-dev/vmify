@@ -42,6 +42,10 @@
 
 - 기준 커널 3종 합산 크기 (3-way): `raw 2.30 KB` | `min 817 B` | `min+gzip(9) 476 B`
 
+- **측정 조건**: `pnpm bench`, `runBenchmark` 기본값 `warmupRuns = 5` / `samples = 15`, Node.js `v26.13.0` (x64, Windows). 각 셀은 한 실행의 15개 샘플 통계다.
+- **재실행 변동(2회)**: `k-int-hash` `0.310 → 0.255ms`, `k-array-scan` `0.946 → 0.714ms`, `k-branch-fsm` `0.181 → 0.168ms`. 체크섬과 크기는 동일했다.
+- 이 값은 하네스 동작 확인용이며, Phase 1 목표치를 확정하는 기준선이 아니다. 목표치는 `G-1`에서 다회 실행 범위로 확정한다(`BENCH_GATES.md` §1).
+
 ### 2.2 V8 네이티브 재귀 깊이 실측 (`pnpm run bench:depth`)
 | 패턴 | 최대 재귀 깊이 (문서 측정) | 재실행 |
 | :--- | :---: | :---: |

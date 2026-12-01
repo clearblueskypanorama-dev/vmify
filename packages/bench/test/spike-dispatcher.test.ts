@@ -20,10 +20,36 @@ describe('@vmify/bench G-1 dispatcher spike', () => {
   it('executes every hand-assembled kernel with the native checksum', () => {
     for (const kernel of buildSpikeKernels()) {
       const expected = kernel.native();
-      expect(runtime.runVm(kernel.baseProgram, 0, kernel.args), kernel.name).toBe(expected);
-      expect(runtime.runVm(kernel.fusedProgram, 0, kernel.args), kernel.name).toBe(expected);
+      const options = { objects: kernel.objects };
+      expect(runtime.runVm(kernel.baseProgram, 0, kernel.args, options), kernel.name).toBe(expected);
+      expect(runtime.runVm(kernel.fusedProgram, 0, kernel.args, options), kernel.name).toBe(
+        expected,
+      );
       expect(expected, kernel.name).toBe(DOCUMENTED_CHECKSUMS[kernel.name]);
     }
+  });
+
+  it('produces the same result on float64 and array slot files', () => {
+    for (const kernel of buildSpikeKernels()) {
+      const expected = kernel.native();
+      const float64 = runtime.runVm(kernel.fusedProgram, 0, kernel.args, {
+        objects: kernel.objects,
+        slotKind: 'float64',
+      });
+      expect(float64, kernel.name).toBe(expected);
+    }
+  });
+
+  it('rejects int32 slots as a full slot file: uint32 results truncate', () => {
+    const fsm = buildSpikeKernels().find((kernel) => kernel.name === 'k-branch-fsm');
+    expect(fsm).toBeDefined();
+    const expected = fsm!.native();
+    const int32 = runtime.runVm(fsm!.fusedProgram, 0, fsm!.args, {
+      objects: fsm!.objects,
+      slotKind: 'int32',
+    });
+    expect(int32).not.toBe(expected);
+    expect((int32 >>> 0)).toBe(expected);
   });
 
   it('keeps fused superoperators semantically identical to plain lowering', () => {

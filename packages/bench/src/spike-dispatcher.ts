@@ -16,7 +16,7 @@ const ITERATIONS = 100_000;
 const FSM_TRANSITIONS = 50_000;
 const COUNTER_SLOTS = 64;
 
-function buildIntHash(fused: boolean): runtime.VmFunction {
+function buildIntHash(fused: boolean, multiplier: 'double' | 'wrapped' = 'double'): runtime.VmFunction {
   const ITER = 0;
   const SEED = 1;
   const H = 2;
@@ -34,7 +34,7 @@ function buildIntHash(fused: boolean): runtime.VmFunction {
   const a = new runtime.Assembler(13);
   a.loadConst(ZERO, 0);
   a.loadConst(ONE, 1);
-  a.loadConst(MUL_C, 2654435761);
+  a.loadConst(MUL_C, multiplier === 'double' ? 2654435761 : 2654435761 | 0);
   a.loadConst(IMUL_C, 0x01000193);
   a.loadConst(C16, 16);
   a.loadConst(C7, 7);
@@ -433,12 +433,18 @@ export interface DispatcherSpikeReport {
   node: string;
   rows: DispatcherRow[];
   floor: FloorRow[];
+  slotKinds: SlotKindRow[];
+  elementKinds: ElementKindRow[];
   depthGuard: { maxCallDepth: number; okDepth: number; threwAt: number };
 }
 
-function countInstructions(program: runtime.VmProgram, args: readonly unknown[]): number {
+function countInstructions(
+  program: runtime.VmProgram,
+  args: readonly number[],
+  objects: readonly unknown[] = [],
+): number {
   const counters = new Uint32Array(COUNTER_SLOTS);
-  runtime.runVm(program, 0, args, { counters });
+  runtime.runVm(program, 0, args, { counters, objects });
   return runtime.totalInstructions(counters);
 }
 
@@ -464,12 +470,13 @@ function measureInterleaved(runs: (() => unknown)[], warmup = 5, rounds = 15): n
 function measureFloor(
   name: string,
   fn: runtime.VmFunction,
-  args: readonly unknown[],
+  args: readonly number[],
+  objects: readonly unknown[],
   iterations: number,
 ): FloorRow {
   const program: runtime.VmProgram = { functions: [fn] };
-  const instructions = countInstructions(program, args);
-  const bench = runBenchmark(name, () => runtime.runVm(program, 0, args), {
+  const instructions = countInstructions(program, args, objects);
+  const bench = runBenchmark(name, () => runtime.runVm(program, 0, args, { objects }), {
     warmupRuns: 3,
     samples: 11,
   });
@@ -503,7 +510,8 @@ export { probeDepthGuard };
 
 export interface SpikeKernel {
   name: string;
-  args: readonly unknown[];
+  args: readonly number[];
+  objects: readonly unknown[];
   native: () => number;
   baseProgram: runtime.VmProgram;
   fusedProgram: runtime.VmProgram;
@@ -516,13 +524,15 @@ export function buildSpikeKernels(): SpikeKernel[] {
     {
       name: 'k-int-hash',
       args: [ITERATIONS, 0x811c9dc5],
+      objects: [],
       native: () => kernelIntHash(),
       baseProgram: { functions: [buildIntHash(false)] },
       fusedProgram: { functions: [buildIntHash(true)] },
     },
     {
       name: 'k-array-scan',
-      args: [data],
+      args: [0],
+      objects: [data],
       native: () => kernelArrayScan(data),
       baseProgram: { functions: [buildArrayScan(false)] },
       fusedProgram: { functions: [buildArrayScan(true)] },
@@ -530,6 +540,7 @@ export function buildSpikeKernels(): SpikeKernel[] {
     {
       name: 'k-branch-fsm',
       args: [FSM_TRANSITIONS, 0x13579bdf],
+      objects: [],
       native: () => kernelBranchFsm(),
       baseProgram: { functions: [buildBranchFsm(false)] },
       fusedProgram: { functions: [buildBranchFsm(true)] },
@@ -537,58 +548,228 @@ export function buildSpikeKernels(): SpikeKernel[] {
   ];
 }
 
-export function getFloorPrograms(
-  data: Int32Array,
-): { name: string; fn: runtime.VmFunction; args: readonly unknown[]; iterations: number }[] {
+export function getFloorPrograms(data: Int32Array): {
+  name: string;
+  fn: runtime.VmFunction;
+  args: readonly number[];
+  objects: readonly unknown[];
+  iterations: number;
+}[] {
   return [
-    { name: 'floor-dispatch', fn: buildDispatchFloor(false), args: [ITERATIONS], iterations: ITERATIONS },
-    { name: 'floor-dispatch-fused', fn: buildDispatchFloor(true), args: [ITERATIONS], iterations: ITERATIONS },
-    { name: 'floor-indexed', fn: buildIndexedFloor(), args: [data], iterations: data.length },
+    {
+      name: 'floor-dispatch',
+      fn: buildDispatchFloor(false),
+      args: [ITERATIONS],
+      objects: [],
+      iterations: ITERATIONS,
+    },
+    {
+      name: 'floor-dispatch-fused',
+      fn: buildDispatchFloor(true),
+      args: [ITERATIONS],
+      objects: [],
+      iterations: ITERATIONS,
+    },
+    {
+      name: 'floor-indexed',
+      fn: buildIndexedFloor(),
+      args: [0],
+      objects: [data],
+      iterations: data.length,
+    },
   ];
+}
+
+export interface SlotKindRow {
+  kernel: string;
+  variant: 'base' | 'fused';
+  arrayNsPerOp: number;
+  float64NsPerOp: number;
+  speedup: number;
+}
+
+export interface ElementKindRow {
+  program: string;
+  slots: 'PACKED_DOUBLE' | 'PACKED_SMI' | 'FLOAT64' | 'INT32';
+  medianMs: number;
+  nsPerOp: number;
 }
 
 export function runDispatcherSpike(): DispatcherSpikeReport {
   const data = createArrayScanInput();
   const rows: DispatcherRow[] = [];
+  const slotKinds: SlotKindRow[] = [];
+
   for (const item of buildSpikeKernels()) {
     const expected = item.native();
-    const checksum = runtime.runVm(item.baseProgram, 0, item.args);
-    const fusedChecksum = runtime.runVm(item.fusedProgram, 0, item.args);
-    const baseInstructions = countInstructions(item.baseProgram, item.args);
-    const fusedInstructions = countInstructions(item.fusedProgram, item.args);
-    const [nativeMedianMs = 0, baseMedianMs = 0, fusedMedianMs = 0] = measureInterleaved([
+    const runWith = (program: runtime.VmProgram, slotKind: runtime.SlotKind) => () =>
+      runtime.runVm(program, 0, item.args, { slotKind, objects: item.objects });
+
+    const baseChecksum = runtime.runVm(item.baseProgram, 0, item.args, {
+      objects: item.objects,
+    });
+    const fusedChecksum = runtime.runVm(item.fusedProgram, 0, item.args, {
+      objects: item.objects,
+    });
+    const float64Checksum = runtime.runVm(item.fusedProgram, 0, item.args, {
+      slotKind: 'float64',
+      objects: item.objects,
+    });
+    const baseInstructions = countInstructions(item.baseProgram, item.args, item.objects);
+    const fusedInstructions = countInstructions(item.fusedProgram, item.args, item.objects);
+
+    const [
+      nativeMedianMs = 0,
+      baseArrayMs = 0,
+      baseFloat64Ms = 0,
+      fusedArrayMs = 0,
+      fusedFloat64Ms = 0,
+    ] = measureInterleaved([
       item.native,
-      () => runtime.runVm(item.baseProgram, 0, item.args),
-      () => runtime.runVm(item.fusedProgram, 0, item.args),
+      runWith(item.baseProgram, 'array'),
+      runWith(item.baseProgram, 'float64'),
+      runWith(item.fusedProgram, 'array'),
+      runWith(item.fusedProgram, 'float64'),
     ]);
+
     rows.push({
       kernel: item.name,
       nativeMedianMs,
-      baseMedianMs,
-      baseRatio: baseMedianMs / nativeMedianMs,
-      fusedMedianMs,
-      fusedRatio: fusedMedianMs / nativeMedianMs,
-      fusedSpeedup: baseMedianMs / fusedMedianMs,
-      checksum,
-      checksumMatches: checksum === expected && fusedChecksum === expected,
+      baseMedianMs: baseArrayMs,
+      baseRatio: baseArrayMs / nativeMedianMs,
+      fusedMedianMs: fusedArrayMs,
+      fusedRatio: fusedArrayMs / nativeMedianMs,
+      fusedSpeedup: baseArrayMs / fusedArrayMs,
+      checksum: baseChecksum,
+      checksumMatches:
+        baseChecksum === expected && fusedChecksum === expected && float64Checksum === expected,
       baseInstructions,
       fusedInstructions,
     });
+
+    const arrayBaseNs = (baseArrayMs * 1_000_000) / baseInstructions;
+    const float64BaseNs = (baseFloat64Ms * 1_000_000) / baseInstructions;
+    const arrayFusedNs = (fusedArrayMs * 1_000_000) / fusedInstructions;
+    const float64FusedNs = (fusedFloat64Ms * 1_000_000) / fusedInstructions;
+    slotKinds.push(
+      {
+        kernel: item.name,
+        variant: 'base',
+        arrayNsPerOp: arrayBaseNs,
+        float64NsPerOp: float64BaseNs,
+        speedup: arrayBaseNs / float64BaseNs,
+      },
+      {
+        kernel: item.name,
+        variant: 'fused',
+        arrayNsPerOp: arrayFusedNs,
+        float64NsPerOp: float64FusedNs,
+        speedup: arrayFusedNs / float64FusedNs,
+      },
+    );
   }
 
   return {
     node: process.version,
     rows,
     floor: getFloorPrograms(data).map((floor) =>
-      measureFloor(floor.name, floor.fn, floor.args, floor.iterations),
+      measureFloor(floor.name, floor.fn, floor.args, floor.objects, floor.iterations),
     ),
+    slotKinds,
+    elementKinds: measureIntHashElementKinds(),
     depthGuard: probeDepthGuard(),
   };
 }
 
+/**
+ * Isolates the element-kind transition: the kernel's multiplier is above
+ * 2^31-1, so storing it in a `number[]` slot forces PACKED_DOUBLE for the run.
+ */
+function measureIntHashElementKinds(): ElementKindRow[] {
+  const args = [ITERATIONS, 0x811c9dc5];
+  const asDouble = { functions: [buildIntHash(true)] };
+  const asWrapped = { functions: [buildIntHash(true, 'wrapped')] };
+  const instructions = countInstructions(asDouble, args);
+
+  const [doubleMs = 0, smiMs = 0, float64Ms = 0, int32Ms = 0] = measureInterleaved([
+    () => runtime.runVm(asDouble, 0, args),
+    () => runtime.runVm(asWrapped, 0, args),
+    () => runtime.runVm(asDouble, 0, args, { slotKind: 'float64' }),
+    () => runtime.runVm(asDouble, 0, args, { slotKind: 'int32' }),
+  ]);
+
+  return [
+    {
+      program: 'int-hash fused, multiplier as double',
+      slots: 'PACKED_DOUBLE',
+      medianMs: doubleMs,
+      nsPerOp: (doubleMs * 1_000_000) / instructions,
+    },
+    {
+      program: 'int-hash fused, multiplier wrapped to int32',
+      slots: 'PACKED_SMI',
+      medianMs: smiMs,
+      nsPerOp: (smiMs * 1_000_000) / instructions,
+    },
+    {
+      program: 'int-hash fused, Float64Array slots',
+      slots: 'FLOAT64',
+      medianMs: float64Ms,
+      nsPerOp: (float64Ms * 1_000_000) / instructions,
+    },
+    {
+      program: 'int-hash fused, Int32Array slots (truncates uint32)',
+      slots: 'INT32',
+      medianMs: int32Ms,
+      nsPerOp: (int32Ms * 1_000_000) / instructions,
+    },
+  ];
+}
+
+/**
+ * One configuration per process. Mixing slot representations inside a single
+ * process makes every slot access polymorphic and inflates ns/op by ~50%.
+ */
+function runSingleConfig(spec: string): void {
+  const [kernelName, variant, slotKind = 'array'] = spec.split(':');
+  const kernel = buildSpikeKernels().find((entry) => entry.name === kernelName);
+  if (kernel === undefined || (variant !== 'base' && variant !== 'fused')) {
+    throw new Error(`Expected <kernel>:<base|fused>[:array|float64], got "${spec}"`);
+  }
+  const program = variant === 'base' ? kernel.baseProgram : kernel.fusedProgram;
+  const kind = slotKind as runtime.SlotKind;
+  const options = { objects: kernel.objects, slotKind: kind };
+  const expected = kernel.native();
+  const checksum = runtime.runVm(program, 0, kernel.args, options);
+  const instructions = countInstructions(program, kernel.args, kernel.objects);
+  const [nativeMs = 0, vmMs = 0] = measureInterleaved(
+    [kernel.native, () => runtime.runVm(program, 0, kernel.args, options)],
+    8,
+    21,
+  );
+  console.log(
+    JSON.stringify({
+      kernel: kernel.name,
+      variant,
+      slots: kind,
+      nativeMs,
+      vmMs,
+      ratio: vmMs / nativeMs,
+      nsPerOp: (vmMs * 1_000_000) / instructions,
+      instructions,
+      checksumOk: checksum === expected,
+    }),
+  );
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const report = runDispatcherSpike();
-  console.log(`=== G-1 Dispatcher Spike (${report.node}) ===`);
+  const config = process.argv[2];
+  if (config !== undefined) {
+    runSingleConfig(config);
+  } else {
+    const report = runDispatcherSpike();
+    console.log(`=== G-1 Dispatcher Spike (${report.node}) ===`);
+    console.log('multi-variant mode: indicative only, see --kernel:variant:slots');
   console.table(
     report.rows.map((row) => ({
       kernel: row.kernel,
@@ -611,5 +792,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       nsPerOp: row.nsPerInstruction.toFixed(1),
     })),
   );
+  console.table(
+    report.slotKinds.map((row) => ({
+      kernel: row.kernel,
+      variant: row.variant,
+      arrayNsPerOp: row.arrayNsPerOp.toFixed(2),
+      float64NsPerOp: row.float64NsPerOp.toFixed(2),
+      speedup: `${row.speedup.toFixed(2)}x`,
+    })),
+  );
+  console.table(
+    report.elementKinds.map((row) => ({
+      program: row.program,
+      slots: row.slots,
+      medianMs: row.medianMs.toFixed(4),
+      nsPerOp: row.nsPerOp.toFixed(2),
+    })),
+  );
   console.log('depth guard:', report.depthGuard);
+  }
 }

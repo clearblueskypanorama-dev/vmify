@@ -11,36 +11,50 @@ export interface VmProgram {
   functions: readonly VmFunction[];
 }
 
+export type SlotFile = number[] | Float64Array | Int32Array;
+
 interface Frame {
   fn: VmFunction;
-  slots: unknown[];
+  slots: SlotFile;
   pc: number;
   retDst: number;
 }
+
+/**
+ * `int32` truncates every stored value, so it cannot hold uint32 results of
+ * `>>>` or non-integers. It exists to measure that boundary, not to ship.
+ */
+export type SlotKind = 'array' | 'float64' | 'int32';
 
 export interface VmRunOptions {
   maxCallDepth?: number;
   /** Optional per-opcode execution counters; omit to keep the timed path clean. */
   counters?: Uint32Array;
+  /** Numeric slot backing store. */
+  slotKind?: SlotKind;
+  /** Object side-table targeted by `LEN`/`LOAD_IDX` handle operands. */
+  objects?: readonly unknown[];
 }
 
 /**
  * Runs `entryFnId` to completion on a heap-allocated frame stack.
  *
- * Slots hold `unknown` because real programs pass objects; the spike's ISA
- * still only performs numeric reads, which is what the G-1 ratio measures.
+ * Slot files are numeric; objects reach the VM through the `objects` side table,
+ * so the element kind stays dense. That is the shape the G-1 ratio measures.
  */
 export function runVm(
   program: VmProgram,
   entryFnId: number,
-  args: readonly unknown[] = [],
+  args: readonly number[] = [],
   options: VmRunOptions = {},
 ): number {
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const counters = options.counters;
+  const objects = options.objects ?? [];
+  const slotKind: SlotKind = options.slotKind ?? 'array';
   const frames: Frame[] = [];
 
-  const enter = (fnId: number, fnArgs: readonly unknown[], retDst: number): Frame => {
+  const enter = (fnId: number, fnArgs: readonly number[], retDst: number): Frame => {
     const fn = program.functions[fnId];
     if (fn === undefined) {
       throw new RangeError(`Unknown function id ${String(fnId)}`);
@@ -48,10 +62,15 @@ export function runVm(
     if (frames.length >= maxCallDepth) {
       throw new RangeError('Maximum call stack size exceeded');
     }
-    const slots = new Array<unknown>(fn.slotCount).fill(0);
+    const slots: SlotFile =
+      slotKind === 'int32'
+        ? new Int32Array(fn.slotCount)
+        : slotKind === 'float64'
+          ? new Float64Array(fn.slotCount)
+          : new Array<number>(fn.slotCount).fill(0);
     const copied = Math.min(fnArgs.length, fn.slotCount);
     for (let i = 0; i < copied; i++) {
-      slots[i] = fnArgs[i];
+      slots[i] = fnArgs[i]!;
     }
     const frame: Frame = { fn, slots, pc: 0, retDst };
     frames.push(frame);
@@ -72,12 +91,12 @@ export function runVm(
 
     switch (op) {
       case Op.CONST: {
-        slots[code[pc + 1]!] = consts[code[pc + 2]!];
+        slots[code[pc + 1]!] = consts[code[pc + 2]!] as number;
         pc += 3;
         break;
       }
       case Op.MOV: {
-        slots[code[pc + 1]!] = slots[code[pc + 2]!];
+        slots[code[pc + 1]!] = slots[code[pc + 2]!] as number;
         pc += 3;
         break;
       }
@@ -174,13 +193,13 @@ export function runVm(
         break;
       }
       case Op.LEN: {
-        const obj = slots[code[pc + 2]!] as { readonly length: number };
+        const obj = objects[slots[code[pc + 2]!] as number] as { readonly length: number };
         slots[code[pc + 1]!] = obj.length;
         pc += 3;
         break;
       }
       case Op.LOAD_IDX: {
-        const obj = slots[code[pc + 2]!] as ArrayLike<number>;
+        const obj = objects[slots[code[pc + 2]!] as number] as ArrayLike<number>;
         const index = slots[code[pc + 3]!] as number;
         slots[code[pc + 1]!] = obj[index] ?? 0;
         pc += 4;
@@ -191,9 +210,9 @@ export function runVm(
         const fnId = code[pc + 2]!;
         const argCount = code[pc + 3]!;
         const argStart = code[pc + 4]!;
-        const callArgs: unknown[] = [];
+        const callArgs: number[] = [];
         for (let i = 0; i < argCount; i++) {
-          callArgs.push(slots[argStart + i]);
+          callArgs.push(slots[argStart + i] as number);
         }
         frame.pc = pc + 5;
         frame = enter(fnId, callArgs, dst);

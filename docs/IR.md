@@ -153,6 +153,22 @@ export interface ExceptionEntry {
    - **Phase 1**: VM 내부 중첩 클로저(읽기/쓰기) + 외부 네이티브 변수의 **읽기 전용 캡처**(또는 `mode: 'full'` 전체 파일 가상화).
    - **Phase 2**: 외부 네이티브 변수의 **양방향 읽기/쓰기 캡처**(외부 네이티브 스코프의 캡처 변수를 1-슬롯 박스로 자동 리라이트).
 
+### 4.5 스코프 분석 산출물 (`ir/scope.ts`)
+
+`oxc-parser`가 스코프/심볼 메타데이터를 제공하지 않으므로(`N-12`), lowering 직전에 자체 패스를 돌린다. 출력은 `ScopeGraph`이며 lowering은 이 그래프만 보고 슬롯/셀 승격과 컨텍스트 opcode를 결정한다.
+
+- `scopes`: `global`/`function`/`block`/`catch`/`class`와 부모·소유 함수·`strict` 전파.
+- `bindings`: `var`/`let`/`const`/`function`/`class`/`param`/`catch`/`import`/`arguments`. `tdz` 플래그, `for (let)` 반복 바인딩의 `perIteration` 플래그, 참조 목록.
+- `references`: 이름, 등장 스코프, **해석된 바인딩 id**(미해석이면 `null` = 전역), 읽기/쓰기.
+- `functions`: `strict`, `isArrow`, `isAsync`, `isGenerator`, `usesThis`, `usesArguments`, `usesNewTarget`, `usesSuper`, `paramCount`(`fn.length`), `totalParams`, `isMappedArguments`.
+
+**결정적 경계**:
+- `perIteration`은 `for` 헤드 `let` 바인딩을 **중첩 함수가 참조할 때만** 참이다. 셀 생성은 이 플래그로만 결정한다.
+- `usesArguments`는 암시적 `arguments` 바인딩이 참조될 때 계산된다. 화살표 함수는 자체 `arguments`를 만들지 않으므로 상위 함수로 귀속된다.
+- `isMappedArguments`는 `strict`가 아니고 화살표가 아니며 파라미터가 모두 단순 식별자일 때만 참이다.
+- **TDZ는 플래그만 기록한다.** `LOAD_UNINIT`/`CHECK_TDZ` 삽입 위치는 문장 순서가 필요하므로 lowering이 결정한다.
+- `super`, `with`, `import.meta`는 모델링하지 않고 `diagnostics`에 남긴다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

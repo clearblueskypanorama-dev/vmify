@@ -34,7 +34,7 @@
 
 ### INV-T3: 비동기 메쉬 호핑 범위 및 첫 `await` 프렐류드 규칙
 1. 비동기 메쉬 호핑(`queueMicrotask` / `Promise.resolve().then` / `MessageChannel`)은 오직 **`isAsync === true`** 함수에서만 허용된다.
-2. ECMAScript 스펙상 `async` 함수도 **첫 번째 원본 `await` 이전 구간은 동기적으로 실행**되므로, **첫 번째 원본 `await` 이전 구간(동기 프렐류드)에는 비동기 호핑을 삽입하지 않는다.** (단, `hardened`에서 사용자가 `allowPreludeHop: true`를 명시적으로 켠 경우만 예외로 문서화한다.)
+2. ECMAScript 스펙상 `async` 함수도 **첫 번째 원본 `await` 이전 구간은 동기적으로 실행**되므로, **첫 번째 원본 `await` 이전 구간(동기 프렐류드)에는 비동기 호핑을 삽입하지 않는다.** (단, `hardened`에서 사용자가 `allowPreludeHop: true`를 명시적으로 켠 경우만 §3의 "의도적 비동등" 표에 따라 예외로 허용한다.)
 3. 프리셋별 마이크로태스크 상대 순서 정책:
    - `fast`: 원본 `await` 지점 외 추가 비동기 호핑 금지 (마이크로태스크 순서 100% 동일).
    - `balanced`: 원본 `await` 이후 구간 중, 외부에서 관측 가능한 공유 상태 변이(전역/클로저 쓰기, DOM/외부 콜백 호출) 직전이 아닌 지점에 한해 제한적(3~8회) `queueMicrotask` 호핑 허용.
@@ -109,6 +109,7 @@ interface CallFrame {
 | **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존 | 동일 |
 | **`Error.stack`** | **비동등 허용 (설계상 의도)** — 내부 VM 프레임 노출 | 동일 |
 | **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 | 동일 |
+| **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | `allowPreludeHop: false`(기본)는 동일. `true`(Opt-in)면 프렐류드가 마이크로태스크로 분할될 수 있음 — **의도적 비동등** |
 
 ---
 

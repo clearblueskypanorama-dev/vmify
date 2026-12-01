@@ -115,10 +115,10 @@ export interface ExceptionEntry {
 | `GET_THIS` | `dst` | `strict === true`: `frame.thisVal` 그대로. `strict === false`: `null`/`undefined`면 `globalThis`, 원시값이면 `Object(thisVal)` 박싱. |
 | `GET_ARGS` | `dst` | `arguments` 유사객체 반환. `FunctionIR.isMappedArguments === true`면 파라미터 셀과 연동하고, `strict` 또는 비단순 파라미터(기본값·rest·구조분해)면 비연동 스냅샷을 반환한다. |
 | `MAKE_CLOSURE` | `dst, fnId, cellCount, cellStartSlot` | `FunctionIR[fnId]`와 캡처된 셀 목록을 묶은 네이티브 호출 가능 클로저 래퍼 생성. |
-| `CALL` | `dst, callee, argCount, argStartSlot` | `callee`가 VM 함수면 가상 `CallFrame` push(재귀 안전); 네이티브면 `callee.apply(undefined, args)`. |
-| `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). |
-| `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). |
-| `NEW_TARGET` | `dst` | `new.target` 조회. `NEW`로 진입한 호출 프레임이면 생성자, 일반 `CALL`이면 `undefined`. |
+| `CALL` | `dst, callee, argCount, argStartSlot` | `callee`가 VM 함수면 가상 `CallFrame` push(재귀 안전)하며 `frame.newTarget = undefined`로 설정한다. 네이티브면 `callee.apply(undefined, args)`. |
+| `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). 가상 프레임이면 `frame.newTarget = undefined`. |
+| `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). 가상 프레임이면 `frame.newTarget = ctor`. |
+| `NEW_TARGET` | `dst` | `slots[dst] = frame.newTarget` (`NEW` 진입 시 생성자, 일반 `CALL`이면 `undefined`). |
 
 ### 3.5 블록 종료자 (`IrTerminator`)
 | Terminator | 피연산자 | 의미 |

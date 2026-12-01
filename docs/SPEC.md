@@ -89,7 +89,7 @@ flowchart TD
 2. **Loop-Aware 파티셔닝**:
    - `loopDepth >= 1` 핫 루프 블록은 단일 고속 `RegisterBackend` 노드에 응집하고, 루프 경계·함수 경계·Cold 분기에서 `MESH_JUMP`로 타 노드에 전환한다.
 3. **체인형 동적 인스턴스화 (`INV-C1` 준수)**:
-   - 노드 캐시 키는 실행 경로에 절대 의존하지 않는 불변 지문으로 유도한다. `node 0`은 `KDF(moduleSeed ‖ 0 ‖ moduleStaticDigest ‖ epoch)`를, 그 외 노드는 `KDF(moduleSeed ‖ nodeId ‖ digest(concat(선행 노드 정적 슬라이스)) ‖ epoch)`를 사용하며, **키 유도 의존 그래프는 DAG**로 위상 정렬(`nodeId` 오름차순)한다(런타임 `MESH_JUMP` 제어 흐름의 순환 전환은 허용, `N-5`).
+   - 노드 캐시 키는 실행 경로에 절대 의존하지 않는 불변 지문으로 유도한다. `node 0`은 `KDF(moduleSeed ‖ 0 ‖ moduleStaticDigest ‖ epoch)`를, 그 외 노드는 `KDF(moduleSeed ‖ nodeId ‖ digest(concat(선행 노드 정적 슬라이스)) ‖ epoch)`를 사용한다. **키 유도 의존 그래프는 DAG**이며, 컴파일러가 **위상 정렬로 선행 노드를 확정한 뒤 `nodeId` 오름차순으로 결합**한다(런타임 `MESH_JUMP` 제어 흐름의 순환 전환은 허용, `N-5`).
    - `hardened` 에폭 Wipe는 `epoch.refCount === 0`일 때만 수행해 병렬 `Promise.all` 실행 안전성을 보장한다.
 4. **동기 안전 바이트코드 패키징 (`H-2`, `INV-T1` 준수)**:
    - `varint 직렬화 → [rawBytecode > 1KB ? 초소형 동기 LZSS(~300~500B) : 무압축] → Rolling XOR → Base64/Base85`.

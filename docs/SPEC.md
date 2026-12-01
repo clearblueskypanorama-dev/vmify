@@ -140,7 +140,8 @@ flowchart TD
   - `pnpm` 워크스페이스(`core`, `cli`, `bench`), TypeScript, `vitest`, `oxc-parser`, 벤치마크/gzip 측정 하네스 구축.
   - **`G-0` 통과(2026-12-01)**: `vitest`·벤치/gzip 하네스·`oxc-parser` 스코프 스파이크 완료. `oxc-parser@0.72.3`은 스코프/심볼 메타데이터를 노출하지 않아 **`CUSTOM_SCOPE_PASS_REQUIRED`**로 판정했다([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`).
 - **Phase 1 (`G-1` 공식 게이트) — 단일 고속 Register VM + 디스패처 스파이크 벤치**
-  - **선행 스파이크 완료(2026-12-01):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했으나 기본 VM은 `k-int-hash` 37~42×, `k-array-scan` 15.6~30.4×로 `≤ 20×` 기준선에 미달했다. 기준선 처리 방침은 결정 대기다([PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
+  - **선행 스파이크 완료(2026-12-01):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했고, 기본 VM은 `k-int-hash` 39.3×·`k-array-scan` 18.9×, 융합 슈퍼오퍼 적용 시 27.9×·14.7×였다. `≤ 20×`는 이 플랫폼에서 달성 불가로 확인되어 기준선 재설정을 기다린다([PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
+  - **슈퍼오퍼 융합은 Phase 1 범위다:** `mineSuperoperators`의 최소 버전을 Phase 1에 두고, 비교+분기, 비트 테스트+분기, xorshift, rotate, 증가+백엣지 idiom을 융합한다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
@@ -155,4 +156,5 @@ flowchart TD
 - **Phase 4 (`G-4`) — 비동기성·파이버 인터리빙 + 3프리셋 완성**
   - `async/await` IR/런타임 정지·재개, `INV-T1 ~ T-4` 전 계약 테스트, `hardened` 동기 파이버 스케줄러(Decoy 상한 준수), Ref-Counted Wipe, `perCallDecode`·Lv.2(`runtimeSynthesis`)·`aggressiveTrap` Opt-in 완성.
 - **Phase 5 (`G-5`) — 브라우저 CSP 실증 & 번들러 플러그인 확장**
-  - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 추후 `WasmBackend` 및 자동 LLM 평가 하네스 확장.
+  - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 자동 LLM 평가 하네스 확장.
+  - `WasmBackend`는 **CSP 완화 환경 전용 옵션**으로 둔다. WebAssembly는 `'wasm-unsafe-eval'` 없이는 차단되므로([PHASE1_SPIKE.md](./PHASE1_SPIKE.md) §6), 엄격 CSP 기본 경로에서는 사용할 수 없다.

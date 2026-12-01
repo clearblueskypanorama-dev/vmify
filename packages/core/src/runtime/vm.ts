@@ -25,8 +25,10 @@ interface Frame {
 /**
  * `int32` truncates every stored value, so it cannot hold uint32 results of
  * `>>>` or non-integers. It exists to measure that boundary, not to ship.
+ * `mixed` forces the array to PACKED_ELEMENTS by parking one non-number in a
+ * slot, which models a general-value frame without rewriting the interpreter.
  */
-export type SlotKind = 'array' | 'float64' | 'int32';
+export type SlotKind = 'array' | 'mixed' | 'float64' | 'int32';
 
 export interface VmRunOptions {
   maxCallDepth?: number;
@@ -69,7 +71,9 @@ export function runVm(
         ? new Int32Array(fn.slotCount)
         : slotKind === 'float64'
           ? new Float64Array(fn.slotCount)
-          : new Array<number>(fn.slotCount).fill(0);
+          : slotKind === 'mixed'
+            ? makeMixedSlotFile(fn.slotCount)
+            : new Array<number>(fn.slotCount).fill(0);
     const copied = Math.min(fnArgs.length, fn.slotCount);
     for (let i = 0; i < copied; i++) {
       slots[i] = fnArgs[i]!;
@@ -306,6 +310,15 @@ export function runVm(
 
 function assertNever(value: never): never {
   throw new RangeError(`Unhandled opcode: ${String(value)}`);
+}
+
+/** One non-number anywhere makes the whole slot array PACKED_ELEMENTS. */
+function makeMixedSlotFile(count: number): number[] {
+  const slots = new Array<number>(count).fill(0);
+  if (count > 0) {
+    (slots as unknown[])[count - 1] = undefined;
+  }
+  return slots;
 }
 
 export function totalInstructions(counters: Uint32Array): number {

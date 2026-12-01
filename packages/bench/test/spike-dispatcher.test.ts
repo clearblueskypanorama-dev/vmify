@@ -123,12 +123,40 @@ describe('@vmify/bench G-1 dispatcher spike', () => {
     };
     codes.unknown = isa.validateProgram(unknown)[0]?.code ?? 'none';
 
+    const empty = { functions: [{ code: new Uint16Array(), consts: [], slotCount: 1, paramCount: 0 }] };
+    codes.empty = isa.validateProgram(empty)[0]?.code ?? 'none';
+
+    const badShape = { functions: [{ code: Uint16Array.from([isa.Op.RET, 0]), consts: [], slotCount: 1, paramCount: 9 }] };
+    codes.shape = isa.validateProgram(badShape)[0]?.code ?? 'none';
+
     expect(codes).toEqual({
       slot: 'slot_out_of_range',
       target: 'bad_branch_target',
       fallThrough: 'fall_through_end',
       unwritten: 'slot_read_before_write',
       unknown: 'unknown_opcode',
+      empty: 'empty_code',
+      shape: 'bad_function_shape',
     });
+  });
+
+  it('treats in-place superoperators as read-modify-write', () => {
+    const a = new runtime.Assembler(2, 0);
+    a.rotl(0, 1);
+    a.ret(0);
+    const messages = isa
+      .validateProgram({ functions: [a.finish()] })
+      .filter((issue) => issue.code === 'slot_read_before_write')
+      .map((issue) => issue.message);
+    expect(messages.some((message) => message.includes('slot 0'))).toBe(true);
+  });
+
+  it('accepts an unconditional back edge as the final instruction', () => {
+    const a = new runtime.Assembler(2, 1);
+    a.loadConst(0, 1);
+    const loop = a.label();
+    a.place(loop);
+    a.addJmp(0, 0, loop);
+    expect(isa.validateProgram({ functions: [a.finish()] })).toEqual([]);
   });
 });

@@ -140,13 +140,13 @@ flowchart TD
   - `pnpm` 워크스페이스(`core`, `cli`, `bench`), TypeScript, `vitest`, `oxc-parser`, 벤치마크/gzip 측정 하네스 구축.
   - **`G-0` 통과(2026-12-01)**: `vitest`·벤치/gzip 하네스·`oxc-parser` 스코프 스파이크 완료. `oxc-parser@0.72.3`은 스코프/심볼 메타데이터를 노출하지 않아 **`CUSTOM_SCOPE_PASS_REQUIRED`**로 판정했다([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`).
 - **Phase 1 (`G-1` 공식 게이트) — 단일 고속 Register VM + 디스패처 스파이크 벤치**
-  - **선행 스파이크 완료(2026-12-01):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했고, 융합 슈퍼오퍼 적용 시 `k-int-hash` 29.5×·`k-array-scan` **10.9×**다. `G-1` 기준선은 절대·회귀 상한으로 **확정**됐다([BENCH_GATES.md](./BENCH_GATES.md) §2.3, [PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
+  - **선행 스파이크 완료(2026-12-01):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했고, 융합 슈퍼오퍼 적용 시 `k-int-hash` 29.8×·`k-array-scan` **10.9×**다. `G-1` 기준선은 절대·회귀 상한으로 **확정**됐다([BENCH_GATES.md](./BENCH_GATES.md) §2.3, [PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
   - **슈퍼오퍼 융합은 Phase 1 범위다:** `mineSuperoperators`의 최소 버전을 Phase 1에 두고, 비교+분기, 비트 테스트+분기, xorshift, rotate, 증가+백엣지 idiom을 융합한다.
   - **ISA 단일 선언·검증 완료(2026-12-01):** `packages/core/src/isa/`에 opcode 표(operand kind 포함)와 구조 검증기를 두어, opcode 추가 시 핸들러 누락이 빌드 실패가 된다. 상세는 [IR.md](./IR.md) §5.1.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
-  - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치(`≤ 20×`) 및 `decode/dispatch/slot/key` 비용 분해표 산출 → 프리셋 목표치 확정.
+  - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치 및 `decode/dispatch/slot/key` 비용 분해표 산출 → [BENCH_GATES.md](./BENCH_GATES.md) §2.3 상한 통과, 프리셋 목표치 확정.
 - **Phase 2 (`G-2`) — 수평 이종 Register 메쉬 + 체인형 동적 인스턴스화 + 양방향 클로저**
   - 이종 ISA `RegisterBackend` 2~3노드, Loop-Aware 파티셔너, 컴파일 타임 슬롯 퍼뮤테이션, 노드별 핸들러 트리셰이킹.
   - `INV-C1` 불변 지문 체인형 Lazy Factory, 동기 LZSS(>1KB) 패키징, 양방향 외부 클로저 박싱, `for(let)` 반복 바인딩·TDZ, 재귀·`Promise.all`·네이티브 콜백 재진입 검증.

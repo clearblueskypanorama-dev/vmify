@@ -1,15 +1,25 @@
-import type { VmProgram } from '../runtime/vm.js';
-import { Op, definitionOf, instructionSize } from './spec.js';
+import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import {
+  Op,
+  type OpDefinition,
+  definitionOf,
+  instructionSize,
+  isSlotOperand,
+  readsSlot,
+  writesSlot,
+} from './spec.js';
 
 export type ValidationCode =
   | 'unknown_opcode'
   | 'truncated_instruction'
+  | 'empty_code'
   | 'slot_out_of_range'
   | 'const_out_of_range'
   | 'bad_branch_target'
   | 'fall_through_end'
   | 'arg_window_out_of_range'
   | 'call_target_out_of_range'
+  | 'bad_function_shape'
   | 'slot_read_before_write';
 
 export interface ValidationIssue {
@@ -30,21 +40,17 @@ interface DecodedInstruction {
   op: number;
 }
 
-const NO_FALLTHROUGH = new Set<number>([Op.JMP, Op.RET]);
-const CONDITIONAL_BRANCH = new Set<number>([
-  Op.JMP_IF_FALSE,
-  Op.JLT,
-  Op.JGT,
-  Op.JSEQ,
-  Op.JBITNZ,
-]);
-
 /**
  * Structural validation for assembled programs.
  *
  * Catches the bug classes this project has actually hit: operand meaning
- * (`R` vs `N` range), a missing initializer for a slot that is later read,
- * and branch targets that point into the middle of an instruction.
+ * (`R` vs `N`, `RW` for in-place updates), missing initializers, branch targets
+ * that point into the middle of an instruction, and control flow that runs off
+ * the end of the code array.
+ *
+ * `argCount < callee.paramCount` is deliberately not an error: JavaScript fills
+ * missing parameters with `undefined`. The numeric spike runtime fills them with
+ * zero, which is a Phase 1 semantic gap tracked in the runtime, not here.
  */
 export function validateProgram(
   program: VmProgram,
@@ -52,15 +58,37 @@ export function validateProgram(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   program.functions.forEach((fn, fnId) => {
+    checkFunctionShape(fn, fnId, issues);
+    if (fn.code.length === 0) {
+      issues.push({ fnId, pc: 0, code: 'empty_code', message: 'function has no instructions' });
+      return;
+    }
     const decoded = decode(fn.code, fnId, issues);
     if (decoded === undefined) return;
     checkOperands(program, fn, fnId, decoded, issues);
-    checkFallThrough(fn, fnId, decoded, issues);
+    checkFallThrough(fnId, decoded, issues);
     if (options.skipDataflow !== true) {
       checkDefiniteAssignment(fn, fnId, decoded, issues);
     }
   });
   return issues;
+}
+
+function checkFunctionShape(fn: VmFunction, fnId: number, issues: ValidationIssue[]): void {
+  const shapeOk =
+    Number.isInteger(fn.slotCount) &&
+    fn.slotCount > 0 &&
+    Number.isInteger(fn.paramCount) &&
+    fn.paramCount >= 0 &&
+    fn.paramCount <= fn.slotCount;
+  if (!shapeOk) {
+    issues.push({
+      fnId,
+      pc: 0,
+      code: 'bad_function_shape',
+      message: `slotCount ${String(fn.slotCount)} / paramCount ${String(fn.paramCount)} is not a valid frame`,
+    });
+  }
 }
 
 function decode(
@@ -73,12 +101,7 @@ function decode(
   while (pc < code.length) {
     const op = code[pc]!;
     if (definitionOf(op) === undefined) {
-      issues.push({
-        fnId,
-        pc,
-        code: 'unknown_opcode',
-        message: `unknown opcode ${String(op)}`,
-      });
+      issues.push({ fnId, pc, code: 'unknown_opcode', message: `unknown opcode ${String(op)}` });
       return undefined;
     }
     const size = instructionSize(op);
@@ -99,7 +122,7 @@ function decode(
 
 function checkOperands(
   program: VmProgram,
-  fn: VmProgram['functions'][number],
+  fn: VmFunction,
   fnId: number,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
@@ -109,44 +132,35 @@ function checkOperands(
     const definition = definitionOf(instruction.op)!;
     definition.operands.forEach((kind, index) => {
       const word = fn.code[instruction.pc + 1 + index]!;
-      switch (kind) {
-        case 'W':
-        case 'R':
-        case 'N': {
-          if (word >= fn.slotCount) {
-            issues.push({
-              fnId,
-              pc: instruction.pc,
-              code: 'slot_out_of_range',
-              message: `${kind} operand ${String(word)} >= slotCount ${String(fn.slotCount)}`,
-            });
-          }
-          break;
+      if (isSlotOperand(kind)) {
+        if (word >= fn.slotCount) {
+          issues.push({
+            fnId,
+            pc: instruction.pc,
+            code: 'slot_out_of_range',
+            message: `${kind} operand ${String(word)} >= slotCount ${String(fn.slotCount)}`,
+          });
         }
-        case 'C': {
-          if (word >= fn.consts.length) {
-            issues.push({
-              fnId,
-              pc: instruction.pc,
-              code: 'const_out_of_range',
-              message: `const index ${String(word)} >= consts ${String(fn.consts.length)}`,
-            });
-          }
-          break;
+        return;
+      }
+      if (kind === 'C') {
+        if (word >= fn.consts.length) {
+          issues.push({
+            fnId,
+            pc: instruction.pc,
+            code: 'const_out_of_range',
+            message: `const index ${String(word)} >= consts ${String(fn.consts.length)}`,
+          });
         }
-        case 'T': {
-          if (!boundaries.has(word)) {
-            issues.push({
-              fnId,
-              pc: instruction.pc,
-              code: 'bad_branch_target',
-              message: `branch target ${String(word)} is not an instruction boundary`,
-            });
-          }
-          break;
-        }
-        case 'I':
-          break;
+        return;
+      }
+      if (kind === 'T' && !boundaries.has(word)) {
+        issues.push({
+          fnId,
+          pc: instruction.pc,
+          code: 'bad_branch_target',
+          message: `branch target ${String(word)} is not an instruction boundary`,
+        });
       }
     });
 
@@ -175,14 +189,14 @@ function checkOperands(
 }
 
 function checkFallThrough(
-  fn: VmProgram['functions'][number],
   fnId: number,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
 ): void {
   const last = decoded[decoded.length - 1];
   if (last === undefined) return;
-  if (!NO_FALLTHROUGH.has(last.op)) {
+  const flow = definitionOf(last.op)?.flow;
+  if (flow === 'next' || flow === 'branch') {
     issues.push({
       fnId,
       pc: last.pc,
@@ -190,11 +204,10 @@ function checkFallThrough(
       message: `execution can fall off the end after ${String(last.pc)}`,
     });
   }
-  void fn;
 }
 
 function checkDefiniteAssignment(
-  fn: VmProgram['functions'][number],
+  fn: VmFunction,
   fnId: number,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
@@ -208,62 +221,64 @@ function checkDefiniteAssignment(
   const inState = new Map<number, Set<number>>([[0, entry]]);
   const outState = new Map<number, Set<number>>();
   const reported = new Set<string>();
+  const queued = new Set<number>([0]);
   const worklist = [0];
+
+  const report = (pc: number, keySuffix: string, slot: number): void => {
+    const key = `${String(pc)}:${keySuffix}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    issues.push({
+      fnId,
+      pc,
+      code: 'slot_read_before_write',
+      message: `slot ${String(slot)} is read before a dominating write`,
+    });
+  };
 
   while (worklist.length > 0) {
     const pc = worklist.pop()!;
+    queued.delete(pc);
     const instruction = byPc.get(pc);
     const incoming = inState.get(pc);
     if (instruction === undefined || incoming === undefined) continue;
     const definition = definitionOf(instruction.op)!;
 
     definition.operands.forEach((kind, index) => {
-      if (kind !== 'R') return;
+      if (!readsSlot(kind)) return;
       const slot = fn.code[pc + 1 + index]!;
-      if (incoming.has(slot)) return;
-      const key = `${String(pc)}:${String(slot)}`;
-      if (reported.has(key)) return;
-      reported.add(key);
-      issues.push({
-        fnId,
-        pc,
-        code: 'slot_read_before_write',
-        message: `slot ${String(slot)} is read before a dominating write`,
-      });
+      if (slot >= fn.slotCount) return;
+      if (!incoming.has(slot)) report(pc, String(slot), slot);
     });
 
     if (instruction.op === Op.CALL) {
       const argCount = fn.code[pc + 3]!;
       const argStart = fn.code[pc + 4]!;
-      for (let i = 0; i < argCount; i++) {
-        const slot = argStart + i;
-        if (incoming.has(slot)) continue;
-        const key = `${String(pc)}:arg${String(slot)}`;
-        if (reported.has(key)) continue;
-        reported.add(key);
-        issues.push({
-          fnId,
-          pc,
-          code: 'slot_read_before_write',
-          message: `call argument slot ${String(slot)} is read before a dominating write`,
-        });
+      if (argStart + argCount <= fn.slotCount) {
+        for (let i = 0; i < argCount; i++) {
+          const slot = argStart + i;
+          if (!incoming.has(slot)) report(pc, `arg${String(slot)}`, slot);
+        }
       }
     }
 
     const outgoing = new Set(incoming);
     definition.operands.forEach((kind, index) => {
-      if (kind === 'W') outgoing.add(fn.code[pc + 1 + index]!);
+      if (writesSlot(kind)) outgoing.add(fn.code[pc + 1 + index]!);
     });
 
     const previous = outState.get(pc);
     if (previous !== undefined && sameSet(previous, outgoing)) continue;
     outState.set(pc, outgoing);
 
-    for (const successor of successorsOf(fn.code, instruction, definition.operands.length)) {
+    for (const successor of successorsOf(fn.code, instruction, definition)) {
+      if (!byPc.has(successor)) continue;
       const existing = inState.get(successor);
       const merged = existing === undefined ? new Set(outgoing) : intersect(existing, outgoing);
-      if (existing === undefined || !sameSet(existing, merged)) {
-        inState.set(successor, merged);
+      if (existing !== undefined && sameSet(existing, merged)) continue;
+      inState.set(successor, merged);
+      if (!queued.has(successor)) {
+        queued.add(successor);
         worklist.push(successor);
       }
     }
@@ -273,15 +288,20 @@ function checkDefiniteAssignment(
 function successorsOf(
   code: Uint16Array,
   instruction: DecodedInstruction,
-  operandCount: number,
+  definition: OpDefinition,
 ): number[] {
-  const { pc, size, op } = instruction;
-  const target = code[pc + operandCount]!;
-  if (op === Op.JMP) return [target];
-  if (CONDITIONAL_BRANCH.has(op)) return [pc + size, target];
-  if (op === Op.ADD_JMP) return [target];
-  if (op === Op.RET) return [];
-  return [pc + size];
+  const { pc, size } = instruction;
+  const target = code[pc + definition.operands.length]!;
+  switch (definition.flow) {
+    case 'jump':
+      return [target];
+    case 'branch':
+      return [pc + size, target];
+    case 'return':
+      return [];
+    case 'next':
+      return [pc + size];
+  }
 }
 
 function intersect(left: ReadonlySet<number>, right: ReadonlySet<number>): Set<number> {

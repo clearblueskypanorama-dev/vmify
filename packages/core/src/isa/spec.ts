@@ -1,61 +1,67 @@
 /**
  * Single source of truth for the register VM instruction set.
  *
- * Every opcode is declared once here: its numeric id and the meaning of each
- * operand word. `Op`, `Opcode`, operand kinds, instruction sizes and the
- * validator all derive from this table, so adding an opcode cannot leave a
- * stale size entry or an unhandled switch case behind.
+ * Every opcode is declared once here: numeric id, operand meanings and control
+ * flow. `Op`, `Opcode`, operand kinds, instruction sizes, the validator tables
+ * and the interpreter's exhaustiveness check all derive from this table, so
+ * adding an opcode cannot leave a stale size record or an unhandled case behind.
  *
  * Operand kinds:
- * - `W` write slot: the word is a slot index that the handler writes.
- * - `R` read slot: the word is a slot index whose *value* the handler reads.
- * - `N` slot number: the word is a raw slot index, never dereferenced.
- *   (`ARR_NEW.startSlot`, `CALL.argStart`)
- * - `C` constant pool index.
- * - `I` immediate literal (opcode id, argument count).
- * - `T` branch target: word offset of an instruction start.
+ * - `W`  write slot: the handler writes this slot.
+ * - `R`  read slot: the handler reads the *value* of this slot.
+ * - `RW` read-modify-write slot: the handler reads then writes it. Declaring an
+ *        in-place update as `W` hides a read-before-write defect.
+ * - `N`  slot number: a raw slot index that is never dereferenced
+ *        (`CALL.argStart`, `ARR_NEW.startSlot`).
+ * - `C`  constant pool index.
+ * - `I`  immediate literal.
+ * - `T`  branch target: word offset of an instruction start.
  *
- * `R` vs `N` is the distinction behind the `LOAD_IDX` bug: the index operand
+ * `R` vs `N` is the distinction behind the `LOAD_IDX` defect: the index operand
  * is a read slot, while `CALL.argStart` is a raw slot number.
  */
-export type OperandKind = 'W' | 'R' | 'N' | 'C' | 'I' | 'T';
+export type OperandKind = 'W' | 'R' | 'RW' | 'N' | 'C' | 'I' | 'T';
+
+/** How control leaves an instruction. */
+export type ControlFlow = 'next' | 'jump' | 'branch' | 'return';
 
 export interface OpDefinition {
   readonly id: number;
   readonly operands: readonly OperandKind[];
+  readonly flow: ControlFlow;
 }
 
 export const OPS = {
-  CONST: { id: 0, operands: ['W', 'C'] },
-  MOV: { id: 1, operands: ['W', 'R'] },
-  ADD_I32: { id: 2, operands: ['W', 'R', 'R'] },
-  SUB_I32: { id: 3, operands: ['W', 'R', 'R'] },
-  MUL_I32: { id: 4, operands: ['W', 'R', 'R'] },
-  IMUL32: { id: 5, operands: ['W', 'R', 'R'] },
-  BIT_AND: { id: 6, operands: ['W', 'R', 'R'] },
-  BIT_OR: { id: 7, operands: ['W', 'R', 'R'] },
-  BIT_XOR: { id: 8, operands: ['W', 'R', 'R'] },
-  SHL: { id: 9, operands: ['W', 'R', 'R'] },
-  SHR: { id: 10, operands: ['W', 'R', 'R'] },
-  USHR: { id: 11, operands: ['W', 'R', 'R'] },
-  LT: { id: 12, operands: ['W', 'R', 'R'] },
-  LTE: { id: 13, operands: ['W', 'R', 'R'] },
-  GT: { id: 14, operands: ['W', 'R', 'R'] },
-  GTE: { id: 15, operands: ['W', 'R', 'R'] },
-  SEQ: { id: 16, operands: ['W', 'R', 'R'] },
-  LEN: { id: 17, operands: ['W', 'R'] },
-  LOAD_IDX: { id: 18, operands: ['W', 'R', 'R'] },
-  CALL: { id: 19, operands: ['W', 'I', 'I', 'N'] },
-  JMP: { id: 20, operands: ['T'] },
-  JMP_IF_FALSE: { id: 21, operands: ['R', 'T'] },
-  RET: { id: 22, operands: ['R'] },
-  JLT: { id: 23, operands: ['R', 'R', 'T'] },
-  JGT: { id: 24, operands: ['R', 'R', 'T'] },
-  JSEQ: { id: 25, operands: ['R', 'R', 'T'] },
-  JBITNZ: { id: 26, operands: ['R', 'R', 'T'] },
-  XOR_USHR: { id: 27, operands: ['W', 'R'] },
-  ROTL: { id: 28, operands: ['W', 'R'] },
-  ADD_JMP: { id: 29, operands: ['W', 'R', 'T'] },
+  CONST: { id: 0, operands: ['W', 'C'], flow: 'next' },
+  MOV: { id: 1, operands: ['W', 'R'], flow: 'next' },
+  ADD_I32: { id: 2, operands: ['W', 'R', 'R'], flow: 'next' },
+  SUB_I32: { id: 3, operands: ['W', 'R', 'R'], flow: 'next' },
+  MUL_I32: { id: 4, operands: ['W', 'R', 'R'], flow: 'next' },
+  IMUL32: { id: 5, operands: ['W', 'R', 'R'], flow: 'next' },
+  BIT_AND: { id: 6, operands: ['W', 'R', 'R'], flow: 'next' },
+  BIT_OR: { id: 7, operands: ['W', 'R', 'R'], flow: 'next' },
+  BIT_XOR: { id: 8, operands: ['W', 'R', 'R'], flow: 'next' },
+  SHL: { id: 9, operands: ['W', 'R', 'R'], flow: 'next' },
+  SHR: { id: 10, operands: ['W', 'R', 'R'], flow: 'next' },
+  USHR: { id: 11, operands: ['W', 'R', 'R'], flow: 'next' },
+  LT: { id: 12, operands: ['W', 'R', 'R'], flow: 'next' },
+  LTE: { id: 13, operands: ['W', 'R', 'R'], flow: 'next' },
+  GT: { id: 14, operands: ['W', 'R', 'R'], flow: 'next' },
+  GTE: { id: 15, operands: ['W', 'R', 'R'], flow: 'next' },
+  SEQ: { id: 16, operands: ['W', 'R', 'R'], flow: 'next' },
+  LEN: { id: 17, operands: ['W', 'R'], flow: 'next' },
+  LOAD_IDX: { id: 18, operands: ['W', 'R', 'R'], flow: 'next' },
+  CALL: { id: 19, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
+  JMP: { id: 20, operands: ['T'], flow: 'jump' },
+  JMP_IF_FALSE: { id: 21, operands: ['R', 'T'], flow: 'branch' },
+  RET: { id: 22, operands: ['R'], flow: 'return' },
+  JLT: { id: 23, operands: ['R', 'R', 'T'], flow: 'branch' },
+  JGT: { id: 24, operands: ['R', 'R', 'T'], flow: 'branch' },
+  JSEQ: { id: 25, operands: ['R', 'R', 'T'], flow: 'branch' },
+  JBITNZ: { id: 26, operands: ['R', 'R', 'T'], flow: 'branch' },
+  XOR_USHR: { id: 27, operands: ['RW', 'R'], flow: 'next' },
+  ROTL: { id: 28, operands: ['RW', 'R'], flow: 'next' },
+  ADD_JMP: { id: 29, operands: ['RW', 'R', 'T'], flow: 'jump' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;
@@ -83,4 +89,16 @@ export function opcodeName(op: number): string {
 export function instructionSize(op: number): number {
   const definition = BY_ID.get(op);
   return definition === undefined ? 1 : 1 + definition.operands.length;
+}
+
+export function readsSlot(kind: OperandKind): boolean {
+  return kind === 'R' || kind === 'RW';
+}
+
+export function writesSlot(kind: OperandKind): boolean {
+  return kind === 'W' || kind === 'RW';
+}
+
+export function isSlotOperand(kind: OperandKind): boolean {
+  return kind === 'W' || kind === 'R' || kind === 'RW' || kind === 'N';
 }

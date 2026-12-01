@@ -16,7 +16,7 @@ const ITERATIONS = 100_000;
 const FSM_TRANSITIONS = 50_000;
 const COUNTER_SLOTS = 64;
 
-type Emitter = runtime.Assembler | runtime.PackedAssembler;
+type Emitter = runtime.Assembler;
 
 function emitIntHash(
   a: Emitter,
@@ -346,79 +346,6 @@ function buildArrayScan(fused: boolean): runtime.VmFunction {
 function buildBranchFsm(fused: boolean): runtime.VmFunction {
   const a = new runtime.Assembler(22, 2);
   emitBranchFsm(a, fused);
-  return a.finish();
-}
-
-function buildIntHashPacked(fused: boolean): runtime.PackedFunction {
-  const a = new runtime.PackedAssembler(13);
-  emitIntHash(a, fused);
-  return a.finish();
-}
-
-function buildArrayScanPacked(fused: boolean): runtime.PackedFunction {
-  const a = new runtime.PackedAssembler(11);
-  emitArrayScan(a, fused);
-  return a.finish();
-}
-
-function buildBranchFsmPacked(fused: boolean): runtime.PackedFunction {
-  const a = new runtime.PackedAssembler(22);
-  emitBranchFsm(a, fused);
-  return a.finish();
-}
-
-/** Loop body with no array traffic: isolates decode + dispatch + slot traffic. */
-function buildPackedDispatchFloor(fused: boolean): runtime.PackedFunction {
-  const N = 0;
-  const I = 1;
-  const ONE = 2;
-  const T = 3;
-
-  const a = new runtime.PackedAssembler(4);
-  a.loadConst(ONE, 1);
-  a.loadConst(I, 0);
-  const loop = a.label();
-  const exit = a.label();
-  a.place(loop);
-  if (fused) {
-    a.jlt(I, N, exit);
-    a.addJmp(I, ONE, loop);
-  } else {
-    a.bin('LT', T, I, N);
-    a.jumpIfFalse(T, exit);
-    a.bin('ADD_I32', I, I, ONE);
-    a.jump(loop);
-  }
-  a.place(exit);
-  a.ret(I);
-  return a.finish();
-}
-
-/** Same loop plus one indexed load, in the packed encoding. */
-function buildPackedIndexedFloor(): runtime.PackedFunction {
-  const DATA = 0;
-  const SUM = 1;
-  const I = 2;
-  const LEN = 3;
-  const T = 4;
-  const ONE = 5;
-
-  const a = new runtime.PackedAssembler(6);
-  a.loadConst(ONE, 1);
-  a.loadConst(SUM, 0);
-  a.loadConst(I, 0);
-  a.len(LEN, DATA);
-  const loop = a.label();
-  const exit = a.label();
-  a.place(loop);
-  a.bin('LT', T, I, LEN);
-  a.jumpIfFalse(T, exit);
-  a.loadIdx(T, DATA, I);
-  a.bin('ADD_I32', SUM, SUM, T);
-  a.bin('ADD_I32', I, I, ONE);
-  a.jump(loop);
-  a.place(exit);
-  a.ret(SUM);
   return a.finish();
 }
 
@@ -819,11 +746,11 @@ function measureIntHashElementKinds(): ElementKindRow[] {
 }
 
 /**
- * Floor loop, one encoding per process. Format: `<name>:<words|packed>`.
- * Answers whether decode is a lever before porting the kernels.
+ * Floor loop, one configuration per process. Format: `<name>`.
+ * The packed encoding was measured and rejected; see PHASE1_SPIKE §2.3.
  */
 function runFloorConfig(spec: string): void {
-  const [name = '', encoding = 'words'] = spec.split(':');
+  const [name = ''] = spec.split(':');
   if (!['floor-dispatch', 'floor-dispatch-fused', 'floor-indexed'].includes(name)) {
     throw new Error(`Unknown floor "${name}"`);
   }
@@ -833,48 +760,22 @@ function runFloorConfig(spec: string): void {
   const objects = indexed ? [data] : [];
   const iterations = indexed ? data.length : ITERATIONS;
 
-  if (encoding === 'packed') {
-    const fn =
-      name === 'floor-indexed'
-        ? buildPackedIndexedFloor()
-        : buildPackedDispatchFloor(name === 'floor-dispatch-fused');
-    const program: runtime.PackedProgram = { functions: [fn] };
-    const counters = new Uint32Array(COUNTER_SLOTS);
-    const value = runtime.runVmPacked(program, 0, args, { objects, counters });
-    const instructions = runtime.totalInstructions(counters);
-    const [medianMs = 0] = measureInterleaved(
-      [() => runtime.runVmPacked(program, 0, args, { objects })],
-      8,
-      21,
-    );
-    console.log(
-      JSON.stringify({
-        name,
-        encoding,
-        medianMs,
-        nsPerOp: (medianMs * 1_000_000) / instructions,
-        instructionsPerIteration: instructions / iterations,
-        value,
-      }),
-    );
-    return;
-  }
-
   const floor = getFloorPrograms(data).find((entry) => entry.name === name);
   if (floor === undefined) throw new Error(`Unknown floor "${name}"`);
   const program: runtime.VmProgram = { functions: [floor.fn] };
-  const counters = new Uint32Array(COUNTER_SLOTS);
-  const value = runtime.runVm(program, 0, args, { objects, counters });
-  const instructions = runtime.totalInstructions(counters);
+  // Time first: running with counters beforehand leaves `counters !== undefined`
+  // branch feedback behind and skews the measurement.
   const [medianMs = 0] = measureInterleaved(
     [() => runtime.runVm(program, 0, args, { objects })],
     8,
     21,
   );
+  const counters = new Uint32Array(COUNTER_SLOTS);
+  const value = runtime.runVm(program, 0, args, { objects, counters });
+  const instructions = runtime.totalInstructions(counters);
   console.log(
     JSON.stringify({
       name,
-      encoding,
       medianMs,
       nsPerOp: (medianMs * 1_000_000) / instructions,
       instructionsPerIteration: instructions / iterations,
@@ -882,72 +783,37 @@ function runFloorConfig(spec: string): void {
     }),
   );
 }
-
 /**
  * One configuration per process. Mixing slot representations inside a single
  * process makes every slot access polymorphic and inflates ns/op by ~50%.
  */
 function runSingleConfig(spec: string): void {
-  const [kernelName, variant, slotKind = 'array', encoding = 'words'] = spec.split(':');
+  const [kernelName, variant, slotKind = 'array'] = spec.split(':');
   const kernel = buildSpikeKernels().find((entry) => entry.name === kernelName);
   if (kernel === undefined || (variant !== 'base' && variant !== 'fused')) {
-    throw new Error(`Expected <kernel>:<base|fused>[:array|float64][:words|packed], got "${spec}"`);
+    throw new Error(`Expected <kernel>:<base|fused>[:array|float64], got "${spec}"`);
   }
   const fused = variant === 'fused';
-
-  if (encoding === 'packed') {
-    const fn =
-      kernelName === 'k-int-hash'
-        ? buildIntHashPacked(fused)
-        : kernelName === 'k-array-scan'
-          ? buildArrayScanPacked(fused)
-          : buildBranchFsmPacked(fused);
-    const program: runtime.PackedProgram = { functions: [fn] };
-    const counters = new Uint32Array(COUNTER_SLOTS);
-    const checksum = runtime.runVmPacked(program, 0, kernel.args, {
-      objects: kernel.objects,
-      counters,
-    });
-    const instructions = runtime.totalInstructions(counters);
-    const [nativeMs = 0, vmMs = 0] = measureInterleaved(
-      [kernel.native, () => runtime.runVmPacked(program, 0, kernel.args, { objects: kernel.objects })],
-      8,
-      21,
-    );
-    console.log(
-      JSON.stringify({
-        kernel: kernel.name,
-        variant,
-        slots: 'packed',
-        encoding,
-        nativeMs,
-        vmMs,
-        ratio: vmMs / nativeMs,
-        nsPerOp: (vmMs * 1_000_000) / instructions,
-        instructions,
-        checksumOk: checksum === kernel.native(),
-      }),
-    );
-    return;
-  }
 
   const program = variant === 'base' ? kernel.baseProgram : kernel.fusedProgram;
   const kind = slotKind as runtime.SlotKind;
   const options = { objects: kernel.objects, slotKind: kind };
   const expected = kernel.native();
-  const checksum = runtime.runVm(program, 0, kernel.args, options);
-  const instructions = countInstructions(program, kernel.args, kernel.objects);
+  // Time first. Running with counters (or another slot kind) before the timed
+  // block leaves branch/IC feedback behind and skews the numbers.
   const [nativeMs = 0, vmMs = 0] = measureInterleaved(
     [kernel.native, () => runtime.runVm(program, 0, kernel.args, options)],
     8,
     21,
   );
+  const counters = new Uint32Array(COUNTER_SLOTS);
+  const checksum = runtime.runVm(program, 0, kernel.args, { ...options, counters });
+  const instructions = runtime.totalInstructions(counters);
   console.log(
     JSON.stringify({
       kernel: kernel.name,
       variant,
       slots: kind,
-      encoding,
       nativeMs,
       vmMs,
       ratio: vmMs / nativeMs,

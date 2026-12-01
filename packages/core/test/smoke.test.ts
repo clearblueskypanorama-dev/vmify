@@ -10,7 +10,7 @@ describe('@vmify/core Phase 0 scaffold', () => {
     expect(res.metadata.preset).toBe('fast');
     expect(res.metadata.mode).toBe('selective');
     expect(typeof res.metadata.seed).toBe('number');
-    expect(DEFAULT_MAX_CALL_DEPTH).toBe(9600);
+    expect(DEFAULT_MAX_CALL_DEPTH).toBe(12_000);
   });
 
   it('throws SyntaxError on invalid JavaScript', () => {

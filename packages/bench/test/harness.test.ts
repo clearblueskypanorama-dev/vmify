@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_MAX_CALL_DEPTH } from '@vmify/core';
 import {
   collectDepthMeasurements,
   compareToBaseline,
@@ -58,13 +59,14 @@ describe('@vmify/bench Phase 0 G-0 harness', () => {
     expect(Number.isFinite(exp.expansionRatio)).toBe(true);
   });
 
-  it('measures native V8 call stack depth and validates 9600 safety margin', () => {
+  it('measures native V8 call stack depth and validates the default is at least the measured maximum', () => {
     const measurements = collectDepthMeasurements();
     expect(measurements).toHaveLength(2);
+    const measuredMax = Math.max(...measurements.map((m) => m.maxDepth));
     for (const m of measurements) {
       expect(m.maxDepth).toBeGreaterThan(1000);
-      expect(m.with20PctSafetyMargin).toBe(Math.floor(m.maxDepth * 0.8));
     }
+    expect(DEFAULT_MAX_CALL_DEPTH).toBeGreaterThanOrEqual(measuredMax);
   });
 
   it('verifies N-12 oxc-parser scope/TDZ/binding spike results', () => {

@@ -243,6 +243,8 @@ D-1~D-5는 모두 Accepted로 종료되었다. 이후 재검토에서 발견된 
 | **N-11** | L | Tier 1 목표의 "자동 복원 100% 실패"는 측정 불가능한 절대 주장 | [THREAT_MODEL.md](./THREAT_MODEL.md) §2 | **반영** |
 | **N-12** | L | `oxc-parser`의 스코프/TDZ 해석 제공 여부 미검증 | [BENCH_GATES.md](./BENCH_GATES.md) `G-0`, [SPEC.md](./SPEC.md) Phase 0 | **반영** |
 
+> **N-3 재조정 (2026-12-01):** Phase 0 재측정 결과 V8 단순 재귀 최대값은 10,402(문서 측정 10,417)였고, `×0.8` 하향 마진은 폐기했다. [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.2-1의 기본값은 `12000`으로 갱신했다. 위 표의 `2048`/`12,483`은 등록 시점 기록이다.
+
 ### 9.1 즉시 수정 (H)
 
 #### N-1. `for (let)` 반복 바인딩 디슈가링 오류

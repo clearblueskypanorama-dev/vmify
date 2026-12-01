@@ -11,7 +11,7 @@ export interface ObfuscateOptions {
   seed?: number | string;
   /** Source type override. Default: 'module'. */
   sourceType?: 'module' | 'script';
-  /** Maximum virtual call stack depth (V8-derived default: 9600). */
+  /** Maximum virtual call stack depth (>= measured native recursion limit; default: 12000). */
   maxCallDepth?: number;
   /** Preserve fn.name and fn.length on native stubs. */
   preserveMetadata?: boolean;
@@ -39,4 +39,4 @@ export interface ObfuscateResult {
   };
 }
 
-export const DEFAULT_MAX_CALL_DEPTH = 9600;
+export const DEFAULT_MAX_CALL_DEPTH = 12_000;

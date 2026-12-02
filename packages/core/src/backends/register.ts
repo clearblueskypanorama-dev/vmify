@@ -1,7 +1,17 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
+import { instructionSize } from '../isa/spec.js';
+import { validateProgram } from '../isa/validate.js';
 import { Assembler } from '../runtime/encode.js';
 import type { VmFunction, VmProgram } from '../runtime/vm.js';
-import { validateProgram } from '../isa/validate.js';
+import { countSlotReads, emitBlockWithSuperops, mineRegisterSuperoperators } from './superops.js';
+import type {
+  BackendParadigm,
+  CompiledNodeArtifact,
+  NodeAssignment,
+  SeededPrng,
+  SuperopPlan,
+  VmBackend,
+} from './types.js';
 
 /**
  * Register backend v0: lowers `FunctionIR` to the word-encoded ISA.
@@ -26,10 +36,30 @@ export class UnsupportedIrError extends Error {
 export interface CompileOptions {
   /** Run structural validation on each emitted function. Default: true. */
   validate?: boolean;
+  /** Fuse Phase 1 superoperator idioms (JLT/JGT/JSEQ/JBITNZ/ADD_JMP/XOR_USHR/ROTL). Default: true. */
+  fuse?: boolean;
+}
+
+/** Collects every opcode id actually referenced in a compiled `VmProgram`. */
+export function collectUsedOpcodes(program: VmProgram): Set<number> {
+  const used = new Set<number>();
+  for (const fn of program.functions) {
+    let pc = 0;
+    while (pc < fn.code.length) {
+      const op = fn.code[pc]!;
+      used.add(op);
+      pc += instructionSize(op);
+    }
+  }
+  return used;
 }
 
 export function compileModule(module: ModuleIR, options: CompileOptions = {}): VmProgram {
-  const functions = module.functions.map((fn) => compileFunction(module, fn));
+  const fuse = options.fuse ?? true;
+  const enabledSuperops = fuse
+    ? new Set(['JLT', 'JGT', 'JSEQ', 'JBITNZ', 'ADD_JMP', 'XOR_USHR', 'ROTL'])
+    : new Set<string>();
+  const functions = module.functions.map((fn) => compileFunction(module, fn, enabledSuperops));
   if (options.validate !== false) {
     const issues = validateProgram({ functions });
     if (issues.length > 0) {
@@ -42,7 +72,74 @@ export function compileModule(module: ModuleIR, options: CompileOptions = {}): V
   return { functions };
 }
 
-function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
+/**
+ * `VmBackend` implementation for the Register VM paradigm.
+ * Phase 1 implements single-node compilation, superoperator mining/fusion,
+ * and used-opcode collection for handler tree-shaking.
+ */
+export class RegisterBackend implements VmBackend {
+  readonly paradigm: BackendParadigm = 'register';
+
+  mineSuperoperators(assignment: NodeAssignment): SuperopPlan {
+    return mineRegisterSuperoperators(assignment);
+  }
+
+  compileNode(
+    module: ModuleIR,
+    assignment: NodeAssignment,
+    superops: SuperopPlan,
+    _prng: SeededPrng,
+  ): CompiledNodeArtifact {
+    const enabled = assignment.superopsEnabled
+      ? new Set(superops.patterns.map((pattern) => pattern.name))
+      : new Set<string>();
+    const compiled = assignment.functions.map((fn) => compileFunction(module, fn, enabled));
+    const issues = validateProgram({ functions: compiled });
+    if (issues.length > 0) {
+      const first = issues[0]!;
+      throw new Error(
+        `RegisterBackend node ${String(assignment.nodeId)} produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+      );
+    }
+
+    const usedOpcodes = collectUsedOpcodes({ functions: compiled });
+    const blockOffsets = new Map<string, number>();
+    let totalWords = 0;
+    compiled.forEach((fn, idx) => {
+      const fnId = assignment.functions[idx]!.id;
+      for (const block of fn.blocks ?? []) {
+        blockOffsets.set(`${String(fnId)}:${String(block.id)}`, totalWords + block.offset);
+      }
+      totalWords += fn.code.length;
+    });
+
+    const rawBytecode = new Uint8Array(totalWords * 2);
+    const view = new DataView(rawBytecode.buffer);
+    let wordPos = 0;
+    for (const fn of compiled) {
+      for (let i = 0; i < fn.code.length; i++) {
+        view.setUint16(wordPos * 2, fn.code[i]!, true);
+        wordPos++;
+      }
+    }
+
+    return {
+      nodeId: assignment.nodeId,
+      paradigm: this.paradigm,
+      usedOpcodes,
+      rawBytecode,
+      blockOffsets,
+      handlerAstFragments: {},
+      staticDigestInput: rawBytecode.slice(0, Math.min(rawBytecode.length, 64)),
+    };
+  }
+}
+
+function compileFunction(
+  module: ModuleIR,
+  fn: FunctionIR,
+  enabledSuperops: ReadonlySet<string>,
+): VmFunction {
   if (fn.localCount < fn.totalParams) {
     throw new Error(
       `function ${String(fn.id)} has localCount ${String(fn.localCount)} < totalParams ${String(fn.totalParams)}`,
@@ -51,13 +148,24 @@ function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
   const assembler = new Assembler(fn.localCount, fn.totalParams, fn.capturedCells);
   const labels = new Map<number, number>();
   for (const block of fn.blocks) labels.set(block.id, assembler.label());
+  const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
 
-  for (const block of fn.blocks) {
+  for (let index = 0; index < fn.blocks.length; index++) {
+    const block = fn.blocks[index]!;
     const label = labels.get(block.id);
     if (label === undefined) throw new Error(`missing label for block ${String(block.id)}`);
     assembler.place(label);
-    for (const op of block.ops) emitOp(assembler, module, fn, block.id, op);
-    emitTerminator(assembler, fn, block.id, block.terminator, labels);
+    if (reads !== undefined) {
+      const nextBlockId = index + 1 < fn.blocks.length ? fn.blocks[index + 1]!.id : null;
+      emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
+        emitOp: (op) => emitOp(assembler, module, fn, block.id, op),
+        emitTerminator: (terminator) => emitTerminator(assembler, fn, block.id, terminator, labels),
+        labelFor: (targetId) => labelFor(labels, targetId, fn, block.id),
+      });
+    } else {
+      for (const op of block.ops) emitOp(assembler, module, fn, block.id, op);
+      emitTerminator(assembler, fn, block.id, block.terminator, labels);
+    }
   }
 
   const blocks = fn.blocks.map((block) => ({
@@ -131,6 +239,8 @@ function emitOp(
       assembler.storeGlobal(requireName(module, op.nameConstIdx, fn, blockId), op.src, fn.strict);
       return;
     case 'ADD_I32':
+    case 'SUB_I32':
+    case 'MUL_I32':
     case 'ADD_ANY':
     case 'SUB_ANY':
     case 'MUL_ANY':

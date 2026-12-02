@@ -245,6 +245,32 @@ function lowerUnary(ctx: LowerContext, node: AstNode): number {
 
 function lowerBinary(ctx: LowerContext, node: AstNode): number {
   const operator = String(node.operator);
+  if (operator === '|') {
+    const leftNode = asNode(node.left);
+    const rightNode = asNode(node.right);
+    if (
+      rightNode?.type === 'Literal' &&
+      rightNode.value === 0 &&
+      leftNode?.type === 'BinaryExpression'
+    ) {
+      const innerOp = String(leftNode.operator);
+      const i32Op =
+        innerOp === '+'
+          ? 'ADD_I32'
+          : innerOp === '-'
+            ? 'SUB_I32'
+            : innerOp === '*'
+              ? 'MUL_I32'
+              : undefined;
+      if (i32Op !== undefined) {
+        const a = lowerExpression(ctx, asNode(leftNode.left)!);
+        const b = lowerExpression(ctx, asNode(leftNode.right)!);
+        const dst = ctx.alloc();
+        ctx.emit({ op: i32Op, dst, a, b });
+        return dst;
+      }
+    }
+  }
   if (operator === 'in') {
     const key = lowerExpression(ctx, asNode(node.left)!);
     const object = lowerExpression(ctx, asNode(node.right)!);

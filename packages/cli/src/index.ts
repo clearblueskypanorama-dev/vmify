@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { obfuscate, type ObfuscatePreset } from '@vmify/core';
+import { obfuscate, type CompileMode, type ObfuscatePreset } from '@vmify/core';
 
 function printUsage(): void {
-  console.log('Usage: vmify <input.js> [-o <output.js>] [--preset fast|balanced|hardened]');
+  console.log(
+    'Usage: vmify <input.js> [-o <output.js>] [--preset fast|balanced|hardened] [--mode selective|full] [--seed <value>]',
+  );
 }
 
 export function runCli(argv: string[]): number {
@@ -16,6 +18,8 @@ export function runCli(argv: string[]): number {
   let inputPath: string | undefined;
   let outputPath: string | undefined;
   let preset: ObfuscatePreset = 'balanced';
+  let mode: CompileMode = 'selective';
+  let seed: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -28,6 +32,15 @@ export function runCli(argv: string[]): number {
         return 1;
       }
       preset = value;
+    } else if (arg === '--mode') {
+      const value = argv[++i];
+      if (value !== 'selective' && value !== 'full') {
+        console.error(`Invalid mode: ${String(value)}`);
+        return 1;
+      }
+      mode = value;
+    } else if (arg === '--seed') {
+      seed = argv[++i];
     } else if (arg && !arg.startsWith('-')) {
       inputPath = arg;
     }
@@ -40,7 +53,11 @@ export function runCli(argv: string[]): number {
   }
 
   const source = readFileSync(inputPath, 'utf8');
-  const result = obfuscate(source, { preset });
+  const result = obfuscate(source, {
+    preset,
+    mode,
+    ...(seed !== undefined ? { seed } : {}),
+  });
 
   if (outputPath) {
     writeFileSync(outputPath, result.code, 'utf8');

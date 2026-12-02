@@ -22,6 +22,8 @@ export type IrOp =
   // 3.2 Arithmetic, Bitwise, Comparison
   | { op: 'ADD_ANY'; dst: number; a: number; b: number }
   | { op: 'ADD_I32'; dst: number; a: number; b: number }
+  | { op: 'SUB_I32'; dst: number; a: number; b: number }
+  | { op: 'MUL_I32'; dst: number; a: number; b: number }
   | { op: 'SUB_ANY'; dst: number; a: number; b: number }
   | { op: 'MUL_ANY'; dst: number; a: number; b: number }
   | { op: 'DIV_ANY'; dst: number; a: number; b: number }

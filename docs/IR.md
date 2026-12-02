@@ -260,7 +260,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **노드 뷰**: `planMeshFunction`이 자연 루프 집합(`computeLoopDepths`, DFS back edge)을 계산해 hot 블록을 한 노드에 모으고, 진입 블록을 가진 노드를 항상 **node 0**으로 정렬한다. 새 프레임은 `pc = 0`에서 시작하므로 진입 노드가 0이어야 한다.
 - **재작성**: `rewriteMeshFunction`은 노드별 블록 id를 0부터 다시 매기고, 교차 `JMP`는 `MESH_JUMP`, 조건/`AWAIT`/`END_FINALLY`의 교차 간선은 **브릿지 블록 + `MESH_JUMP`**로 바꾼다. `ExceptionEntry`는 노드별로 분할하며, 핸들러가 다른 노드에 있으면 `catchNodeId`를 기록한다.
 - **백엔드**: `compileMeshModule`(기본 경로 아님)이 노드별 `Assembler`를 만들고, 모든 라벨을 배치한 뒤 교차 노드 대상 `pc`를 패치한다. `superops`의 슬롯 읽기 횟수는 **함수 전체** 기준이다(노드별 집계는 다른 노드의 마지막 사용을 놓쳐 융합이 비건전해진다).
-- **런타임**: `VmFunction.nodes[]`가 노드별 `code`/`consts`/`blocks`/`handlers`를 소유하고, `Frame.nodeIndex`가 현재 노드를 가진다. `RET`·예외 복귀는 호출자의 `nodeIndex`를 복원한다. M2.0의 `nodeIndex`는 **함수 내 노드 인덱스**이며, 전역 `nodeId`(`NodePool`)는 M2.4에서 매핑한다.
+- **런타임**: `VmFunction.nodes[]`가 노드별 `code`/`consts`/`blocks`/`handlers`를 소유하고, `Frame.nodeIndex`가 현재 노드를, `Frame.code`/`Frame.consts`가 **프레임 커서**를 가진다. `RET`·예외 복귀·`MESH_JUMP`·교차 `catch`는 커서를 1회 재바인딩하며, standalone 런타임도 동일한 커서를 쓴다(`RUNTIME_CONTRACT.md §2.5`). M2.0의 `nodeIndex`는 **함수 내 노드 인덱스**이며, 전역 `nodeId`(`NodePool`)는 M2.4에서 매핑한다.
 - **검증 범위**: 메쉬 노드 코드는 다른 노드에서 진입한 슬롯 상태를 국소적으로 증명할 수 없으므로 구조 검증(명령 경계·Mesh 대상·슬롯/상수 범위)만 수행하고, definite-assignment 데이터플로 검증은 단일 노드 코드에만 적용한다. 동작 동등성은 차등 코퍼스가 담당한다.
 - **기본 경로 불변**: `compileModule`/`obfuscate()`는 단일 노드 그대로이며, 메쉬는 `compileMeshModule`로만 진입한다. 단일 노드 직렬화 출력에는 `nodes`/`_nz`가 추가되지 않는다.
 

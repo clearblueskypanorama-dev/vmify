@@ -60,6 +60,8 @@
 interface CallFrame {
   fnId: number;               // 현재 함수 IR ID
   nodeId: number;             // 현재 실행 노드 인덱스 (`VmFunction.nodes`; M2.0)
+  code: Uint16Array;          // 현재 노드 코드 (프레임 커서; 전이 시 1회 재바인딩)
+  consts: unknown[];          // 현재 노드 상수 풀 (프레임 커서)
   pc: number;                 // 현재 노드 바이트코드 오프셋
   slots: unknown[];           // 로컬 + 임시 레지스터 배열 (노드 간 공유, 슬롯 퍼뮤테이션 적용)
   stack?: unknown[];          // StackBackend 전용 평가 스택 (Stack 노드 진입 시 지연 생성)
@@ -108,6 +110,14 @@ interface CallFrame {
    - `liveNodes.size >= maxResidentNodes` 상태에서 모든 상주 노드가 `pins > 0`인 경우(예: 다수 동시 `await`가 서로 다른 노드에 정지)에는 강제 퇴거로 스래싱을 일으키는 대신 **`maxResidentNodes`를 일시적 soft-cap으로 초과 허용**하고, 이후 `pins === 0`이 된 노드부터 우선 회수한다.
 3. **방어적 재개 확인**: `CALL` 복귀 및 `await` 재개 경로는 항상 `ensureNode(frame.nodeId)` 불변식을 확인한다.
 4. **`perCallDecode`와의 독립성**: `hardened`의 `perCallDecode` 호출 단위 키는 `CallFrame.perCallKey`에만 저장되므로 `NodePool` 퇴거·재스폰과 무관하다.
+
+### 2.5 두 런타임 구현의 동등성 (`runVm` ↔ standalone emitter)
+
+`vmify`는 같은 ISA를 **두 번** 구현한다: 인프로세스 `runVm`(타입드 `switch`)과 문자열로 방출되는 standalone 런타임(`emitStandaloneRuntime`). 둘은 독립 구현이므로 다음을 계약으로 고정한다(`M2.0` 보완).
+
+1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
+2. **전역 접근의 대칭성**: standalone 런타임은 `run(id, args, this, env)`의 `env`를 `runVm`의 `globals` 옵션과 동일하게 취급한다. `LOAD_GLOBAL`은 `env` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다.
+3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
 
 ---
 

@@ -186,7 +186,22 @@ function makeFrame(
   for (let i = 0; i < installed; i++) {
     slots[fn.capturedSlots[i]!] = cells[i];
   }
-  return { fn, nodeIndex: 0, slots, pc: 0, retDst, thisVal, args: fnArgs, constructTarget, home, ctorClass, superCalled: false };
+  const entry = fn.nodes?.[0];
+  return {
+    fn,
+    nodeIndex: 0,
+    code: entry?.code ?? fn.code,
+    consts: entry?.consts ?? fn.consts,
+    slots,
+    pc: 0,
+    retDst,
+    thisVal,
+    args: fnArgs,
+    constructTarget,
+    home,
+    ctorClass,
+    superCalled: false,
+  };
 }
 
 function drive(
@@ -220,18 +235,29 @@ function drive(
   };
 
   let frame = frames[frames.length - 1]!;
-  const nodeOf = (target: Frame) => target.fn.nodes?.[target.nodeIndex];
-  let code = nodeOf(frame)?.code ?? frame.fn.code;
-  let consts = nodeOf(frame)?.consts ?? frame.fn.consts;
+  let code = frame.code;
+  let consts = frame.consts;
   let slots = frame.slots;
   let thisVal = frame.thisVal;
   let pc = frame.pc;
 
   /** Rebinds the cached code/consts to `target`'s active mesh node. */
   const load = (target: Frame): void => {
-    const node = nodeOf(target);
-    code = node?.code ?? target.fn.code;
-    consts = node?.consts ?? target.fn.consts;
+    code = target.code;
+    consts = target.consts;
+  };
+
+  /** Switches `target` to another mesh node and re-binds the frame cursor. */
+  const switchNode = (target: Frame, index: number): void => {
+    const node = target.fn.nodes?.[index];
+    if (node === undefined) {
+      throw new RangeError(`Unknown mesh node ${String(index)}`);
+    }
+    target.nodeIndex = index;
+    target.code = node.code;
+    target.consts = node.consts;
+    code = node.code;
+    consts = node.consts;
   };
 
   for (;;) {
@@ -801,13 +827,7 @@ function drive(
           case Op.MESH_JUMP: {
             const targetNode = code[pc + 1]!;
             const targetPc = code[pc + 2]!;
-            const node = frame.fn.nodes?.[targetNode];
-            if (node === undefined) {
-              throw new RangeError(`Unknown mesh node ${String(targetNode)}`);
-            }
-            frame.nodeIndex = targetNode;
-            code = node.code;
-            consts = node.consts;
+            switchNode(frame, targetNode);
             pc = targetPc;
             break;
           }
@@ -1134,8 +1154,7 @@ function drive(
         if (handler !== undefined) {
           if (handler.catchSlot !== null) slots[handler.catchSlot] = thrown;
           if (handler.catchNode !== undefined && handler.catchNode !== frame.nodeIndex) {
-            frame.nodeIndex = handler.catchNode;
-            load(frame);
+            switchNode(frame, handler.catchNode);
           }
           pc = handler.catchOffset;
           break;

@@ -1,7 +1,8 @@
-import { collectUsedOpcodes } from '../backends/register.js';
 import { Op } from '../isa/spec.js';
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
+import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
 import type { VmFunction, VmProgram } from './types.js';
+import { collectUsedOpcodes } from './used.js';
 
 export interface EmitRuntimeOptions {
   /** Runtime function name invoked by stubs/entry. Default: '__vmify_run'. */
@@ -80,10 +81,6 @@ function serializeFunction(fn: VmFunction): string {
   return `{${fields.join(',')}}`;
 }
 
-function hasAny(set: ReadonlySet<number>, ops: readonly number[]): boolean {
-  return ops.some((op) => set.has(op));
-}
-
 /**
  * Generates a self-contained, CSP-safe (zero `eval`/`new Function`),
  * tree-shaken JS Register VM runtime containing ONLY the opcode handlers and
@@ -96,51 +93,27 @@ export function emitStandaloneRuntime(
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const used = collectUsedOpcodes(program);
-
-  const hasAsync = program.functions.some((fn) => fn.isAsync === true) || used.has(Op.AWAIT);
-  const hasMesh = program.functions.some((fn) => fn.nodes !== undefined && fn.nodes.length > 0);
-  const hasHandlers = program.functions.some(
-    (fn) =>
-      (fn.handlers?.length ?? 0) > 0 ||
-      (fn.nodes?.some((node) => node.handlers.length > 0) ?? false),
-  );
-  const needsClass = hasAny(used, [
-    Op.MAKE_CLASS,
-    Op.GET_SUPER,
-    Op.CALL_SUPER,
-    Op.SUPER_CALL,
-    Op.SUPER_CALL_ARGS,
-  ]);
-  const needsClosures =
-    needsClass ||
-    hasAny(used, [
-      Op.MAKE_FUNCTION,
-      Op.MAKE_CLOSURE,
-      Op.CALL,
-      Op.CALL_ARGS,
-      Op.CALL_METHOD,
-      Op.NEW,
-      Op.NEW_ARGS,
-      Op.SET_HOME,
-    ]);
-  const needsArgs = used.has(Op.GET_ARGS);
-  const needsSpread = used.has(Op.OBJ_SPREAD);
-  const needsArrayRest = used.has(Op.ARRAY_REST);
-  const needsObjRest = used.has(Op.OBJECT_REST);
-  const needsNumeric = hasAny(used, [Op.INC, Op.DEC, Op.POST_INC, Op.POST_DEC]);
-  const needsGlobals = hasAny(used, [Op.LOAD_GLOBAL, Op.STORE_GLOBAL, Op.TYPEOF_GLOBAL]);
-  const needsTdz =
-    needsGlobals ||
-    hasAny(used, [Op.LOAD_UNINIT, Op.CHECK_TDZ, Op.CELL_GET, Op.TYPEOF]);
+  const features = detectRuntimeFeatures(program, used);
+  const {
+    hasAsync,
+    hasMesh,
+    hasHandlers,
+    needsClass,
+    needsClosures,
+    needsArgs,
+    needsSpread,
+    needsArrayRest,
+    needsObjRest,
+    needsNumeric,
+    needsGlobals,
+    needsTdz,
+  } = features;
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
   lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   if (needsTdz) lines.push('  const _T = Symbol();');
-  if (hasMesh) {
-    lines.push('  const _nz = (f) => f.fn.n ? f.fn.n[f.nd || 0] : f.fn;');
-  }
 
   if (needsClosures) {
     lines.push('  const _M = new WeakMap();');
@@ -250,6 +223,7 @@ export function emitStandaloneRuntime(
     lines.push('    return globalThis[n];');
     lines.push('  };');
     lines.push('  const _sg = (ctx, n, v, st) => {');
+    lines.push('    if (ctx.env && _has.call(ctx.env, n)) { if (!Reflect.set(ctx.env, n, v) && st) throw new TypeError("Cannot assign to read only property"); return; }');
     lines.push('    if (!(n in globalThis)) { if (st) throw new ReferenceError(n + " is not defined"); Reflect.defineProperty(globalThis, n, { value: v, writable: true, enumerable: true, configurable: true }); }');
     lines.push('    else if (!Reflect.set(globalThis, n, v) && st) throw new TypeError("Cannot assign to read only property");');
     lines.push('  };');
@@ -285,18 +259,18 @@ export function emitStandaloneRuntime(
   }
 
   lines.push('  const _mf = (id, a, rd, tv, cells, ct, hm, cc) => {');
-  lines.push('    const fn = _P[id];');
+  lines.push('    const fn = _P[id], g = fn.n ? fn.n[0] : fn;');
   lines.push('    const sl = new Array(fn.s).fill(void 0);');
   lines.push('    const cp = Math.min(a.length, fn.p);');
   lines.push('    for (let i = 0; i < cp; i++) sl[i] = a[i];');
   lines.push('    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) sl[fn.u[i]] = cells[i];');
   lines.push(
-    `    return { fn, sl, pc: 0, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''} };`,
+    `    return { fn, sl, pc: 0, c: g.c, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''} };`,
   );
   lines.push('  };');
 
   // Build only the used opcode handler cases (Handler Tree-Shaking).
-  const cases = buildTreeShakenCases(used, hasAsync, needsClass, needsClosures, hasMesh);
+  const cases = buildTreeShakenCases(used, features);
 
   lines.push('  const _dr = (ctx, ex, pt) => {');
   lines.push('    const fs = ex.fs;');
@@ -304,11 +278,7 @@ export function emitStandaloneRuntime(
   lines.push('      if (fs.length >= _D) throw new RangeError("Maximum call stack size exceeded");');
   lines.push('      const f = _mf(id, a, rd, tv, cells, ct, hm, cc); fs.push(f); return f;');
   lines.push('    };');
-  if (hasMesh) {
-    lines.push('    let f = fs[fs.length - 1], _g = _nz(f), c = _g.c, k = _g.k, s = f.sl, tv = f.tv, pc = f.pc;');
-  } else {
-    lines.push('    let f = fs[fs.length - 1], c = f.fn.c, k = f.fn.k, s = f.sl, tv = f.tv, pc = f.pc;');
-  }
+  lines.push('    let f = fs[fs.length - 1], c = f.c, k = f.k, s = f.sl, tv = f.tv, pc = f.pc;');
   if (hasHandlers || hasAsync) {
     lines.push('    for (;;) {');
     lines.push('      try {');
@@ -330,7 +300,7 @@ export function emitStandaloneRuntime(
     if (hasHandlers) {
       if (hasMesh) {
         lines.push('          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);');
-        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; if (h[4] !== void 0) f.nd = h[4]; const _q = _nz(f); c = _q.c; k = _q.k; pc = h[2]; break; }');
+        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; f.nd = nd; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; } pc = h[2]; break; }');
       } else {
         lines.push('          const bid = _bi(f.fn, pc), h = bid === void 0 ? void 0 : _ha(f.fn, bid);');
         lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }');
@@ -345,9 +315,7 @@ export function emitStandaloneRuntime(
     lines.push('            throw e;');
     lines.push('          }');
     lines.push(
-      hasMesh
-        ? '          f = ca; const _q = _nz(ca); c = _q.c; k = _q.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;'
-        : '          f = ca; c = ca.fn.c; k = ca.fn.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;',
+      '          f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;',
     );
     lines.push('        }');
     lines.push('      }');
@@ -384,18 +352,15 @@ export function emitStandaloneRuntime(
   return lines.join('\n');
 }
 
-function buildTreeShakenCases(
-  used: ReadonlySet<number>,
-  hasAsync: boolean,
-  needsClass: boolean,
-  needsClosures: boolean,
-  hasMesh: boolean,
-): string[] {
+function buildTreeShakenCases(used: ReadonlySet<number>, features: RuntimeFeatures): string[] {
+  const { hasAsync, needsClass, needsClosures, hasMesh } = features;
   const arms: string[] = [];
   const add = (op: number, body: string): void => {
     if (used.has(op)) arms.push(`case ${String(op)}: { ${body} break; }`);
   };
-  const reload = hasMesh ? 'const _q = _nz(f); c = _q.c; k = _q.k;' : 'c = f.fn.c; k = f.fn.k;';
+  // Every control transfer re-binds the frame cursor, so a node switch is a
+  // plain field update instead of a re-resolution of `fn`/`nd`.
+  const reload = 'c = f.c; k = f.k;';
 
   add(Op.CONST, 's[c[pc+1]] = k[c[pc+2]]; pc += 3;');
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
@@ -417,7 +382,7 @@ function buildTreeShakenCases(
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
   if (hasMesh) {
-    add(Op.MESH_JUMP, 'const nd = c[pc+1], np = c[pc+2]; f.nd = nd; const nn = _nz(f); c = nn.c; k = nn.k; pc = np;');
+  add(Op.MESH_JUMP, 'const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd]; f.nd = nd; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;');
   }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JGT, 'pc = s[c[pc+1]] > s[c[pc+2]] ? pc + 4 : c[pc+3];');
@@ -585,7 +550,7 @@ function buildTreeShakenCases(
      fs.pop();
      const ca = fs[fs.length - 1];
      if (ca === void 0) { ${hasAsync ? 'if (ex.cap !== null) { ex.cap.rs(v); return { k: 1 }; }' : ''} return { k: 0, v }; }
-     ca.sl[f.rd] = v; f = ca; ${hasMesh ? 'const _q = _nz(ca); c = _q.c; k = _q.k;' : 'c = ca.fn.c; k = ca.fn.k;'} s = ca.sl; tv = ca.tv; pc = ca.pc;`,
+     ca.sl[f.rd] = v; f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,
   );
   if (hasAsync) {
     add(

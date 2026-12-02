@@ -114,6 +114,10 @@ export interface Frame {
   fn: VmFunction;
   /** Active mesh node; index into `fn.nodes`. Always 0 for single-node code. */
   nodeIndex: number;
+  /** Active node's code words, cached so transfers do not re-resolve the node. */
+  code: Uint16Array;
+  /** Active node's constant pool, cached alongside `code`. */
+  consts: readonly unknown[];
   slots: SlotFile;
   pc: number;
   retDst: number;

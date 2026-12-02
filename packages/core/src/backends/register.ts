@@ -1,11 +1,11 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
-import { instructionSize } from '../isa/spec.js';
 import { validateProgram } from '../isa/validate.js';
 import { planMeshFunction } from '../mesh/partition.js';
 import { rewriteMeshFunction } from '../mesh/rewrite.js';
 import type { MeshNodeView, MeshPartitionOptions } from '../mesh/types.js';
 import { Assembler } from '../runtime/encode.js';
 import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../runtime/types.js';
+import { collectUsedOpcodes } from '../runtime/used.js';
 import { countSlotReads, emitBlockWithSuperops, mineRegisterSuperoperators } from './superops.js';
 import type {
   BackendParadigm,
@@ -43,25 +43,7 @@ export interface CompileOptions {
   fuse?: boolean;
 }
 
-/** Collects every opcode id actually referenced in a compiled `VmProgram`. */
-export function collectUsedOpcodes(program: VmProgram): Set<number> {
-  const used = new Set<number>();
-  for (const fn of program.functions) {
-    const codes =
-      fn.nodes !== undefined && fn.nodes.length > 0
-        ? fn.nodes.map((node) => node.code)
-        : [fn.code];
-    for (const code of codes) {
-      let pc = 0;
-      while (pc < code.length) {
-        const op = code[pc]!;
-        used.add(op);
-        pc += instructionSize(op);
-      }
-    }
-  }
-  return used;
-}
+export { collectUsedOpcodes };
 
 export function compileModule(module: ModuleIR, options: CompileOptions = {}): VmProgram {
   const fuse = options.fuse ?? true;

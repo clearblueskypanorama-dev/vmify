@@ -187,6 +187,14 @@ export interface ExceptionEntry {
 
 **검증**: `eslint-scope`(ESLint의 ESTree 스코프 참조 구현)를 차등 오라클로 쓴다. 이름별 바인딩·참조·미해석 개수를 비교하며, 선언 식별자를 참조에서 제외하고 `range`를 주입해야 한다. `eslint-scope`가 모델링하지 않는 `fn.length`는 네이티브 `Function.length`로, `for (let)` 반복 신선도·mapped arguments·화살표 `this`는 네이티브 실행 관찰로 검증한다.
 
+### 4.6 `switch`·레이블 점프
+
+- `switch`는 discriminant를 **한 번** 평가한 뒤, 케이스 테스트를 소스 순서대로 `SEQ`(엄격 동등) + `JMP_IF_FALSE`로 연결한다. `default` 위치와 무관하게 모든 테스트를 평가하고, 본문은 소스 순서대로 fallthrough한다.
+- 케이스 본문은 switch 노드 시작의 공유 `block` 스코프를 쓴다. discriminant는 그 바깥에서 평가하고, 케이스 테스트는 안쪽에서 평가하므로 뒤 케이스의 `let`은 TDZ다.
+- 연속 레이블은 벗겨서 반복문/`switch` 점프 타깃에 붙인다. 그 외 문장은 자체 exit 블록을 갖는 `label` 타깃으로 감싼다.
+- 타깃 `kind`가 `loop`/`switch`/`label`을 구분한다. 라벨 없는 `break`는 `loop`·`switch`만, `continue`는 `loop`만 대상으로 하고, 라벨 점프는 이름으로 찾는다.
+- 모든 점프 타깃은 진입 시점의 `finally` 깊이를 기록한다. `break`/`continue`는 그 깊이보다 안쪽 finalizer만 실행하므로, 루프 밖 `finally`가 조기에 실행되지 않는다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

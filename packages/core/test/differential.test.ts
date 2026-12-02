@@ -141,6 +141,145 @@ const CORPUS: { name: string; code: string }[] = [
   { name: 'nested loops', code: 'let s = 0; for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { s += i * j; } } out = s;' },
   { name: 'if else chain', code: 'let n = 5; if (n < 3) out = "s"; else if (n < 7) out = "m"; else out = "l";' },
 
+  // switch and labels
+  {
+    name: 'switch matches a case and breaks',
+    code: 'let s = ""; switch (2) { case 1: s += "a"; break; case 2: s += "b"; break; default: s += "c"; } out = s;',
+  },
+  {
+    name: 'switch falls through case bodies',
+    code: 'let s = ""; switch (1) { case 1: s += "a"; case 2: s += "b"; break; case 3: s += "c"; } out = s;',
+  },
+  {
+    name: 'switch default sits in the middle',
+    code: 'let s = ""; switch (2) { case 1: s += "a"; break; default: s += "d"; case 3: s += "c"; break; case 4: s += "e"; } out = s;',
+  },
+  {
+    name: 'switch without a match and without default',
+    code: 'let s = "x"; switch (2) { case 1: s = "a"; } out = s;',
+  },
+  {
+    name: 'switch compares with strict equality',
+    code: 'let s = ""; switch ("1") { case 1: s = "number"; break; default: s = "default"; } out = s;',
+  },
+  {
+    name: 'switch never matches NaN',
+    code: 'let s = ""; switch (NaN) { case NaN: s = "nan"; break; default: s = "default"; } out = s;',
+  },
+  {
+    name: 'switch evaluates the discriminant once',
+    code: 'let n = 0; switch (++n) { case 1: break; } out = n;',
+  },
+  {
+    name: 'switch stops evaluating case tests at the match',
+    code: 'let log = ""; function t(v) { log += v; return v; } switch (2) { case t(1): break; case t(2): break; case t(3): break; } out = log;',
+  },
+  {
+    name: 'switch evaluates tests after the default',
+    code: 'let log = ""; switch (9) { case 1: break; default: log += "d"; case 2: log += "b"; break; } out = log;',
+  },
+  {
+    name: 'switch matches a case after the default',
+    code: 'let s = ""; switch (2) { default: s += "d"; case 1: s += "a"; break; case 2: s += "b"; break; } out = s;',
+  },
+  {
+    name: 'switch cases share a block scope',
+    code: 'switch (1) { case 1: let x = 4; out = x; break; }',
+  },
+  {
+    name: 'switch case test sees a later binding in TDZ',
+    code: 'switch (1) { case x: break; case 1: let x = 1; } out = 1;',
+  },
+  {
+    name: 'break leaves only the switch',
+    code: 'let s = ""; for (let i = 0; i < 3; i++) { switch (i) { case 1: break; default: s += i; } s += "|"; } out = s;',
+  },
+  {
+    name: 'continue inside a switch continues the loop',
+    code: 'let s = ""; for (let i = 0; i < 4; i++) { switch (i) { case 1: continue; default: s += i; } s += "|"; } out = s;',
+  },
+  {
+    name: 'nested switch falls through inside the outer case',
+    code: 'let s = ""; switch (1) { case 1: switch (2) { case 2: s += "b"; } s += "a"; break; } out = s;',
+  },
+  {
+    name: 'labeled break leaves both loops',
+    code: 'let s = ""; outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { if (j === 1) break outer; s += i + "" + j; } } out = s;',
+  },
+  {
+    name: 'labeled continue advances the outer loop',
+    code: 'let s = ""; outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 2; j++) { if (j === 1) continue outer; s += i + "" + j; } } out = s;',
+  },
+  {
+    name: 'labeled block break skips the rest',
+    code: 'let s = ""; a: { s += "x"; break a; s += "y"; } s += "z"; out = s;',
+  },
+  {
+    name: 'chained labels target one loop',
+    code: 'let s = ""; a: b: for (let i = 0; i < 3; i++) { if (i === 1) continue b; if (i === 2) break a; s += i; } out = s;',
+  },
+  {
+    name: 'labeled switch break',
+    code: 'let s = ""; sw: switch (1) { case 1: s += "a"; break sw; default: s += "d"; } out = s;',
+  },
+  {
+    name: 'labeled break leaves a switch inside a loop',
+    code: 'let s = ""; outer: for (let i = 0; i < 3; i++) { switch (i) { case 1: break outer; default: s += i; } } out = s;',
+  },
+  {
+    name: 'switch break runs the enclosing finally afterward',
+    code: 'let s = ""; try { switch (1) { case 1: s += "a"; break; } s += "b"; } finally { s += "f"; } out = s;',
+  },
+  {
+    name: 'break does not run a finally outside the loop',
+    code: 'let s = ""; try { while (true) { break; } s += "a"; } finally { s += "f"; } out = s;',
+  },
+  {
+    name: 'continue runs the finally inside the loop',
+    code: 'let s = ""; for (let i = 0; i < 3; i++) { try { if (i === 1) continue; s += i; } finally { s += "f"; } } out = s;',
+  },
+  {
+    name: 'break runs the finally inside the loop',
+    code: 'let s = ""; for (let i = 0; i < 3; i++) { try { if (i === 1) break; s += i; } finally { s += "f"; } } out = s;',
+  },
+  {
+    name: 'switch hoists a function declared in a later case',
+    code: 'switch (1) { case 1: out = f(); break; case 2: function f() { return 7; } }',
+  },
+  { name: 'empty switch body', code: 'let s = "a"; switch (1) {} out = s;' },
+  {
+    name: 'empty cases fall through together',
+    code: 'let s = ""; switch (3) { case 1: case 2: s += "low"; break; case 3: case 4: s += "high"; } out = s;',
+  },
+  {
+    name: 'labeled do-while continue reaches the test',
+    code: 'let s = ""; a: do { s += "x"; if (s.length < 2) continue a; break a; } while (true); out = s;',
+  },
+  {
+    name: 'labeled for-of continue',
+    code: 'let s = ""; a: for (const v of [1, 2, 3]) { if (v === 2) continue a; s += v; } out = s;',
+  },
+  {
+    name: 'throw from a switch case reaches catch',
+    code: 'let s = ""; try { switch (1) { case 1: throw new Error("x"); } } catch (e) { s = e.message; } out = s;',
+  },
+  {
+    name: 'return from a switch case',
+    code: 'function f(x) { switch (x) { case 1: return "a"; default: return "b"; } } out = f(1) + f(2);',
+  },
+  {
+    name: 'switch with only a default case',
+    code: 'let s = ""; switch (2) { default: s = "d"; } out = s;',
+  },
+  {
+    name: 'switch case test calls a hoisted function declaration',
+    code: 'switch (1) { case f(): out = "hit"; break; default: out = "miss"; function f() { return 1; } }',
+  },
+  {
+    name: 'labeled if break skips the rest',
+    code: 'let s = ""; a: if (true) { s += "x"; break a; } s += "y"; out = s;',
+  },
+
   // calls
   { name: 'direct call', code: 'function add(a, b) { return a + b; } out = add(2, 3);' },
   { name: 'extra arguments ignored', code: 'function f(a) { let b = 9; return a + b; } out = f(1, 2, 3);' },

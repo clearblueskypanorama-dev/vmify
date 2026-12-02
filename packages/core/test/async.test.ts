@@ -218,6 +218,10 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'named async function expression awaits itself',
     code: 'const f = async function g(n) { return n <= 0 ? 1 : (await g(n - 1)) + 1; }; __done = f(2);',
   },
+  {
+    name: 'async switch resumes inside a case',
+    code: 'async function f(x) { switch (x) { case 1: out = (await 1) + 1; break; default: out = 9; } } __done = f(1);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

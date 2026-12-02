@@ -4,16 +4,17 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
 /**
  * AST to `FunctionIR` for the v0 subset.
  *
- * Supported: expressions, variables and TDZ, control flow, objects/arrays,
- * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
- * native constructors, async functions, anonymous function expressions and
- * arrows, destructuring in declarations, parameters, `catch` and assignment,
- * `for-of`, template literals, classes with `extends`/`super` over VM classes,
- * rest parameters or rest elements in patterns, and named function expressions.
- * Spread in calls, arrays and object literals, tagged templates, `extends null`,
- * class fields, private members, getter/setter, static blocks and `super`
- * assignment are rejected with `UnsupportedSyntaxError`; extending a non-VM
- * constructor is a runtime `TypeError`.
+ * Supported: expressions, variables and TDZ, control flow including `switch` and
+ * labeled jumps, objects/arrays, direct and dynamic calls, closures with cells,
+ * `try/catch/finally`, `new` for native constructors, async functions, anonymous
+ * function expressions and arrows, destructuring in declarations, parameters,
+ * `catch` and assignment, `for-of`, template literals, classes with
+ * `extends`/`super` over VM classes, rest parameters or rest elements in
+ * patterns, and named function expressions. Spread in calls, arrays and object
+ * literals, tagged templates, `extends null`, class fields, private members,
+ * getter/setter, static blocks and `super` assignment are rejected with
+ * `UnsupportedSyntaxError`; extending a non-VM constructor is a runtime
+ * `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -92,9 +93,16 @@ const UNARY_OP: Record<string, IrOp['op']> = {
   typeof: 'TYPEOF',
 };
 
-interface LoopTargets {
+interface JumpTarget {
+  /** Labels attached to the target statement, outermost first. */
+  labels: readonly string[];
+  /** Only `loop` targets accept `continue`; unlabeled `break` skips `label`. */
+  kind: 'loop' | 'switch' | 'label';
   breakBlock: number;
-  continueBlock: number;
+  /** Continue destination for iteration statements. */
+  continueBlock: number | null;
+  /** `finally` depth at entry; abrupt jumps run only deeper finalizers. */
+  finallyDepth: number;
 }
 
 class ModuleBuilder {
@@ -126,7 +134,8 @@ class FunctionBuilder {
   private readonly capturedSlots: number[] = [];
   private readonly exceptions: ExceptionEntry[] = [];
   private readonly finallyStack: AstNode[] = [];
-  private readonly loops: LoopTargets[] = [];
+  private readonly jumpTargets: JumpTarget[] = [];
+  private loopDepthCount = 0;
   private undefinedRegister: number | null = null;
   private undefinedBlock: number | null = null;
   private isAsync = false;
@@ -234,13 +243,38 @@ class FunctionBuilder {
   private createBlock(): BasicBlock {
     const block: BasicBlock = {
       id: this.blocks.length,
-      loopDepth: this.loops.length,
+      loopDepth: this.loopDepthCount,
       isHotLoop: false,
       ops: [],
       terminator: { op: 'RET', valSlot: 0 },
     };
     this.blocks.push(block);
     return block;
+  }
+
+  private pushJumpTarget(target: JumpTarget): void {
+    this.jumpTargets.push(target);
+    if (target.kind === 'loop') this.loopDepthCount++;
+  }
+
+  private popJumpTarget(): void {
+    const target = this.jumpTargets.pop();
+    if (target?.kind === 'loop') this.loopDepthCount--;
+  }
+
+  /** Resolves a labeled or unlabeled jump, innermost target first. */
+  private findJumpTarget(label: string | null, isContinue: boolean): JumpTarget | undefined {
+    for (let index = this.jumpTargets.length - 1; index >= 0; index--) {
+      const target = this.jumpTargets[index]!;
+      if (label === null) {
+        // An unlabeled break reaches loops and switches, never a bare label block.
+        if (isContinue ? target.kind === 'loop' : target.kind !== 'label') return target;
+        continue;
+      }
+      if (!target.labels.includes(label)) continue;
+      return !isContinue || target.kind === 'loop' ? target : undefined;
+    }
+    return undefined;
   }
 
   private emit(op: IrOp): void {
@@ -465,6 +499,12 @@ class FunctionBuilder {
       case 'IfStatement':
         this.lowerIf(node);
         return;
+      case 'SwitchStatement':
+        this.lowerSwitch(node);
+        return;
+      case 'LabeledStatement':
+        this.lowerLabeled(node);
+        return;
       case 'ThrowStatement': {
         const argument = asNode(node.argument);
         if (argument === undefined) {
@@ -492,19 +532,24 @@ class FunctionBuilder {
         return;
       case 'BreakStatement':
       case 'ContinueStatement': {
-        if (node.label !== undefined && node.label !== null) {
-          throw new UnsupportedSyntaxError(node.type, startOf(node), 'labeled break/continue');
-        }
-        const target = this.loops[this.loops.length - 1];
+        const isContinue = node.type === 'ContinueStatement';
+        const labelNode = asNode(node.label);
+        const label = labelNode === undefined ? null : String(labelNode.name);
+        const target = this.findJumpTarget(label, isContinue);
         if (target === undefined) {
-          throw new UnsupportedSyntaxError(node.type, startOf(node), 'break/continue outside a loop');
+          throw new UnsupportedSyntaxError(
+            node.type,
+            startOf(node),
+            isContinue ? 'continue outside a loop' : 'break outside a loop or switch',
+          );
         }
-        this.runEnclosingFinalizers();
+        this.runEnclosingFinalizers(target.finallyDepth);
         if (!this.reachable) return;
-        this.terminate({
-          op: 'JMP',
-          targetBlock: node.type === 'BreakStatement' ? target.breakBlock : target.continueBlock,
-        });
+        const destination = isContinue ? target.continueBlock : target.breakBlock;
+        if (destination === null) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), 'continue target is not a loop');
+        }
+        this.terminate({ op: 'JMP', targetBlock: destination });
         this.reachable = false;
         return;
       }
@@ -611,10 +656,10 @@ class FunctionBuilder {
     this.reachable = true;
   }
 
-  /** Runs every enclosing finalizer, innermost first, before an abrupt jump. */
-  private runEnclosingFinalizers(): void {
-    if (this.finallyStack.length === 0) return;
-    const saved = this.finallyStack.splice(0, this.finallyStack.length);
+  /** Runs enclosing finalizers above `depth`, innermost first, before an abrupt jump. */
+  private runEnclosingFinalizers(depth = 0): void {
+    if (this.finallyStack.length <= depth) return;
+    const saved = this.finallyStack.splice(depth, this.finallyStack.length - depth);
     for (let index = saved.length - 1; index >= 0; index--) {
       this.lowerStatement(saved[index]!);
       if (!this.reachable) break;
@@ -685,7 +730,139 @@ class FunctionBuilder {
     this.reachable = thenFalls || elseFalls;
   }
 
-  private lowerWhile(node: AstNode): void {
+  /**
+   * `switch` evaluates the discriminant once, then tests cases in source order.
+   * Bodies share one block scope and fall through to the next body in source
+   * order, matching the spec's jump table shape.
+   */
+  private lowerSwitch(node: AstNode, labels: readonly string[] = []): void {
+    const discriminant = this.lowerExpression(asNode(node.discriminant)!);
+    const previousScope = this.currentScopeId;
+    const switchScope = this.scopeAt(node, 'block');
+    if (switchScope !== undefined) {
+      this.currentScopeId = switchScope;
+      this.initializeScope(switchScope);
+    }
+
+    const cases = asNodes(node.cases);
+    const testBlocks = cases.map(() => this.createBlock());
+    const bodyBlocks = cases.map(() => this.createBlock());
+    const exitBlock = this.createBlock();
+
+    // The default body is the fallback target; every test still runs when it sits
+    // before or after the default case.
+    let defaultBlock = exitBlock.id;
+    for (let index = 0; index < cases.length; index++) {
+      if (asNode(cases[index]!.test) === undefined) {
+        defaultBlock = bodyBlocks[index]!.id;
+        break;
+      }
+    }
+
+    if (testBlocks.length === 0) {
+      this.terminate({ op: 'JMP', targetBlock: exitBlock.id });
+    } else {
+      this.terminate({ op: 'JMP', targetBlock: testBlocks[0]!.id });
+    }
+
+    for (let index = 0; index < cases.length; index++) {
+      this.current = testBlocks[index]!;
+      this.reachable = true;
+      const nextBlock = index + 1 < cases.length ? testBlocks[index + 1]!.id : defaultBlock;
+      const test = asNode(cases[index]!.test);
+      if (test === undefined) {
+        this.terminate({ op: 'JMP', targetBlock: nextBlock });
+        continue;
+      }
+      const value = this.lowerExpression(test);
+      const equal = this.alloc();
+      this.emit({ op: 'SEQ', dst: equal, a: discriminant, b: value });
+      this.terminate({
+        op: 'JMP_IF_FALSE',
+        condSlot: equal,
+        thenBlock: bodyBlocks[index]!.id,
+        elseBlock: nextBlock,
+      });
+    }
+
+    this.pushJumpTarget({
+      labels,
+      kind: 'switch',
+      breakBlock: exitBlock.id,
+      continueBlock: null,
+      finallyDepth: this.finallyStack.length,
+    });
+    for (let index = 0; index < cases.length; index++) {
+      this.current = bodyBlocks[index]!;
+      this.reachable = true;
+      for (const statement of asNodes(cases[index]!.consequent)) {
+        if (!this.reachable) break;
+        this.lowerStatement(statement);
+      }
+      if (this.reachable) {
+        const nextBlock = index + 1 < cases.length ? bodyBlocks[index + 1]!.id : exitBlock.id;
+        this.terminate({ op: 'JMP', targetBlock: nextBlock });
+      }
+    }
+    this.popJumpTarget();
+
+    this.current = exitBlock;
+    this.reachable = true;
+    this.currentScopeId = previousScope;
+  }
+
+  /**
+   * Chains of labels are peeled onto one target. Iteration statements and
+   * `switch` accept the labels directly; any other statement gets its own exit.
+   */
+  private lowerLabeled(node: AstNode): void {
+    const labels: string[] = [];
+    let inner = node;
+    while (inner.type === 'LabeledStatement') {
+      const label = asNode(inner.label);
+      if (label !== undefined) labels.push(String(label.name));
+      const body = asNode(inner.body);
+      if (body === undefined) {
+        throw new UnsupportedSyntaxError(inner.type, startOf(inner), 'missing labeled statement');
+      }
+      inner = body;
+    }
+
+    switch (inner.type) {
+      case 'WhileStatement':
+        this.lowerWhile(inner, labels);
+        return;
+      case 'DoWhileStatement':
+        this.lowerDoWhile(inner, labels);
+        return;
+      case 'ForStatement':
+        this.lowerFor(inner, labels);
+        return;
+      case 'ForOfStatement':
+        this.lowerForOf(inner, labels);
+        return;
+      case 'SwitchStatement':
+        this.lowerSwitch(inner, labels);
+        return;
+      default: {
+        const exitBlock = this.createBlock();
+        this.pushJumpTarget({
+          labels,
+          kind: 'label',
+          breakBlock: exitBlock.id,
+          continueBlock: null,
+          finallyDepth: this.finallyStack.length,
+        });
+        this.lowerStatement(inner);
+        this.popJumpTarget();
+        if (this.reachable) this.terminate({ op: 'JMP', targetBlock: exitBlock.id });
+        this.current = exitBlock;
+        this.reachable = true;
+      }
+    }
+  }
+
+  private lowerWhile(node: AstNode, labels: readonly string[] = []): void {
     const testBlock = this.createBlock();
     const bodyBlock = this.createBlock();
     const exitBlock = this.createBlock();
@@ -703,17 +880,23 @@ class FunctionBuilder {
 
     this.current = bodyBlock;
     this.reachable = true;
-    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    this.pushJumpTarget({
+      labels,
+      kind: 'loop',
+      breakBlock: exitBlock.id,
+      continueBlock: testBlock.id,
+      finallyDepth: this.finallyStack.length,
+    });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
-    this.loops.pop();
+    this.popJumpTarget();
     if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
 
     this.current = exitBlock;
     this.reachable = true;
   }
 
-  private lowerDoWhile(node: AstNode): void {
+  private lowerDoWhile(node: AstNode, labels: readonly string[] = []): void {
     const bodyBlock = this.createBlock();
     const testBlock = this.createBlock();
     const exitBlock = this.createBlock();
@@ -721,10 +904,16 @@ class FunctionBuilder {
 
     this.current = bodyBlock;
     this.reachable = true;
-    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    this.pushJumpTarget({
+      labels,
+      kind: 'loop',
+      breakBlock: exitBlock.id,
+      continueBlock: testBlock.id,
+      finallyDepth: this.finallyStack.length,
+    });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
-    this.loops.pop();
+    this.popJumpTarget();
     if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
 
     this.current = testBlock;
@@ -741,7 +930,7 @@ class FunctionBuilder {
     this.reachable = true;
   }
 
-  private lowerFor(node: AstNode): void {
+  private lowerFor(node: AstNode, labels: readonly string[] = []): void {
     const previousScope = this.currentScopeId;
     const loopScope = this.scopeAt(node, 'block');
     if (loopScope !== undefined) {
@@ -779,10 +968,16 @@ class FunctionBuilder {
 
     this.current = bodyBlock;
     this.reachable = true;
-    this.loops.push({ breakBlock: exitBlock.id, continueBlock: copyBlock.id });
+    this.pushJumpTarget({
+      labels,
+      kind: 'loop',
+      breakBlock: exitBlock.id,
+      continueBlock: copyBlock.id,
+      finallyDepth: this.finallyStack.length,
+    });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
-    this.loops.pop();
+    this.popJumpTarget();
     if (this.reachable) this.terminate({ op: 'JMP', targetBlock: copyBlock.id });
 
     // Per-iteration bindings get a fresh cell holding the pre-update value, so
@@ -819,7 +1014,7 @@ class FunctionBuilder {
    * on every step. Leaving the loop early does not call `iterator.return()`,
    * which is a known divergence from native semantics.
    */
-  private lowerForOf(node: AstNode): void {
+  private lowerForOf(node: AstNode, labels: readonly string[] = []): void {
     if (node.await === true) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'for await');
     }
@@ -901,10 +1096,16 @@ class FunctionBuilder {
     this.currentScopeId = loopScope ?? previousScope;
     this.lowerForOfHead(left, element, loopScope);
 
-    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    this.pushJumpTarget({
+      labels,
+      kind: 'loop',
+      breakBlock: exitBlock.id,
+      continueBlock: testBlock.id,
+      finallyDepth: this.finallyStack.length,
+    });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
-    this.loops.pop();
+    this.popJumpTarget();
     if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
 
     this.current = exitBlock;

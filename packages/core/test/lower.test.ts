@@ -195,7 +195,8 @@ describe('lowering: unsupported syntax', () => {
   }
 
   it('rejects constructs outside the v0 subset', () => {
-    expect(unsupported('switch (1) { default: out = 1; }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('a: { continue a; }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('a: { break; }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C extends null {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C { m() { super.x = 1; } }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = { m() { return super.x; } };')).toBeInstanceOf(UnsupportedSyntaxError);

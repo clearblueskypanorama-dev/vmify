@@ -258,11 +258,24 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **알려진 차이:** 이름 재할당은 native의 런타임 `TypeError` 대신 lowering에서 거부한다. `function.name`은 VM 함수 값에서 `undefined`다(기존 한계).
 
-## 13. 예정된 장
+## 13. `switch`·레이블
+
+| 결정 | 내용 |
+| :--- | :--- |
+| 테스트 순서 | discriminant를 한 번 평가하고, 케이스 테스트를 소스 순서대로 `SEQ`(엄격 동등) + `JMP_IF_FALSE`로 연결한다. `default` 위치와 무관하게 모든 테스트를 평가한다 |
+| 본문 | 케이스 본문은 소스 순서대로 연결되어 fallthrough한다. `break`는 switch exit으로, `continue`는 바깥 루프로 간다 |
+| 스코프 | 케이스 본문은 switch 노드 시작의 공유 `block` 스코프를 쓴다. discriminant는 바깥, 케이스 테스트는 안쪽에서 평가하므로 뒤 케이스의 `let`은 TDZ다 |
+| 레이블 | 연속 레이블을 벗겨 반복문·`switch` 점프 타깃에 붙인다. 그 외 문장은 자체 exit 블록을 갖는 `label` 타깃으로 감싼다 |
+| 점프 종류 | 라벨 없는 `break`는 `loop`·`switch`만, `continue`는 `loop`만 대상으로 한다. 라벨 점프는 이름으로 찾고, 루프가 아닌 레이블로의 `continue`는 거부한다 |
+| `finally` | 점프 타깃이 진입 시점 `finally` 깊이를 기록하고, `break`/`continue`는 그보다 안쪽 finalizer만 실행한다 |
+
+**→ 기존 `finally` 버그를 함께 고쳤다.** 이전에는 `break`/`continue`가 모든 finalizer를 실행해서, `try { while (...) { break; } ... } finally {...}`에서 루프 밖 `finally`가 조기에 실행됐다. 이제 타깃 깊이까지만 실행하므로 native와 순서가 같다.
+
+## 14. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 14. 함정 코퍼스
+## 15. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

@@ -160,7 +160,7 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 - **미처리:** async 프레임에서 핸들러가 없으면 호출자로 전파하지 않고 capability를 거부한다(`async function f(){ throw 1 }`이 동기적으로 던지지 않는 규칙).
 - **정지 시 스택:** `await`는 async 함수 본문에만 올 수 있어 정지 시점의 실행 스택은 async 프레임 하나다. 중첩 async 호출은 각자 독립 실행 스택을 쓴다.
 - **`finally` 복제와의 관계:** 사본마다 독립적인 resume 블록이 생기므로 `await`가 `finally` 안에 있어도 동작한다. 대신 사본 수만큼 코드가 늘어난다. 완료 스택은 여전히 미도입이다.
-- **범위:** async 화살표·함수 표현식(named 포함)을 지원한다. 화살표의 `this`는 생성 시점 값으로 클로저에 보관하고 호출 시 사용한다. VM 클로저는 호스트 함수가 아니므로 `.then(vmFunction)`처럼 네이티브 API에 콜백으로 넘길 수 없다(기존 한계).
+- **범위:** async 화살표·함수 표현식(named 포함)을 지원한다. 화살표의 `this`는 생성 시점 값으로 클로저에 보관하고 호출 시 사용한다. (VM 클로저의 호스트 콜백 전달은 §18에서 실제 JS 함수 + `WeakMap` 모델로 해결됐다.)
 
 **→ 구현 현황 (2026-12-02):** `try/catch/finally`를 지원한다. 백엔드가 블록 워드 오프셋과 핸들러 표를 생성하고, 인터프리터가 `try/catch`로 감싼 루프에서 예외를 받아 가장 안쪽 핸들러로 점프한다. 핸들러가 없으면 프레임을 pop하며 호출자로 전파한다.
 
@@ -350,6 +350,15 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 **→ 호스트 재진입은 독립 실행 스택을 쓴다.** `RUNTIME_CONTRACT.md` §2.2가 요구하는 모델과 같다. 기존 `drive`가 재진입해도 프레임 배열이 분리되므로 안전하다. 클로저가 `context`를 보유하므로 실행이 끝난 뒤 timers/promise가 호출해도 동작한다.
 
 **알려진 차이:** `function.name`은 빈 문자열, `length`는 0이다(`VmFunction`에 원래 길이 메타데이터가 없음). `Function.prototype.toString`은 래퍼 소스를 보여준다. 호스트 호출마다 새 실행 스택을 쓰므로 `maxCallDepth`가 경계마다 새로 시작한다.
+
+### 18.1 Phase 1 감사 수정 사항 (2026-12-02)
+
+| 항목 | 원인 | 결정 |
+| :--- | :--- | :--- |
+| `RegExp` 리터럴 | `oxc-parser`의 `Literal.regex`는 `type`이 없는 평면 객체라 `asNode`가 무시했고, 상수 풀에 `new RegExp`를 공유하면 `.lastIndex`가 오염됨 | `lower/expressions.ts`에서 `node.regex`를 직접 읽고, `RegisterBackend`가 `kind: 'regexp'`를 전용 `NEW_REGEXP`(id 86)로 내려 핫 `CONST`에 분기 없이 매 평가 새 인스턴스를 생성 |
+| 원시값 `delete` | `Reflect.deleteProperty`가 비객체에서 `TypeError`를 던져 `delete (1).a`가 네이티브(`true`)와 불일치 | `DEL_PROP`에서 `null`/`undefined`만 `TypeError`로 거르고 나머지는 `Object(target)` 박싱 후 삭제 |
+| 중첩 핸들러 선택 | `handlerAt`이 `handler.tryStart >= best.tryStart`로 판정해, 시작 블록이 같은 `[inner, outer]`에서 바깥 핸들러가 예외를 가로챔 | 구간 길이(`tryEnd - tryStart`)가 엄격히 좁은 핸들러를 우선하고, 동일 구간이면 앞쪽(innermost-first, `IR.md` §2)을 유지 |
+| 중복 `case` 방지 | 상속 도입 시 이전 4워드 `case Op.MAKE_CLASS:`가 데드 코드로 잔존 | 데드 arm 제거 및 `regressions.test.ts`에 `vm.ts` 내 중복 `case Op.*` 정적 검사 추가 |
 
 ## 19. 예정된 장
 

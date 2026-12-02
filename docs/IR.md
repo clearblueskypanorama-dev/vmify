@@ -78,7 +78,7 @@ export interface ExceptionEntry {
 ### 3.1 상수·이동·전역·렉시컬 셀
 | Opcode | 피연산자 | 의미 및 엣지 케이스 |
 | :--- | :--- | :--- |
-| `CONST` | `dst, constIdx` | `slots[dst] = consts[constIdx]`. `-0`과 `NaN` 비트/값 정확히 보존. `regexp`는 실행 시 새 `RegExp` 인스턴스 생성. |
+| `CONST` | `dst, constIdx` | `slots[dst] = consts[constIdx]`. `-0`과 `NaN` 비트/값 정확히 보존. `regexp` 상수는 백엔드에서 전용 `NEW_REGEXP`(id 86)로 내려 실행 시마다 새 `RegExp` 인스턴스를 생성한다(`lastIndex` 비공유, 핫 `CONST` 무분기). |
 | `MOV` | `dst, src` | `slots[dst] = slots[src]`. |
 | `LOAD_UNINIT` | `dst` | `slots[dst] = TDZ_SENTINEL` (`let`/`const` 초기화 전 마킹). |
 | `CHECK_TDZ` | `src` | `slots[src] === TDZ_SENTINEL`이면 `ReferenceError` 발생. |
@@ -114,7 +114,7 @@ export interface ExceptionEntry {
 | `OBJ_SPREAD` | `obj, src` | `src`의 own enumerable 문자열·심볼 키를 own-key 순서로 `CreateDataProperty` 복사한다. getter는 한 번 실행하고, own `__proto__` 키도 데이터 프로퍼티로 남는다. `null`/`undefined`는 무시한다. |
 | `GET_PROP` | `dst, obj, key` | `slots[dst] = slots[obj][slots[key]]` (`null`/`undefined` 시 `TypeError`, getter 실행 재진입 안전). |
 | `SET_PROP` | `obj, key, val` | `strict` 모드 런타임에서 `slots[obj][slots[key]] = slots[val]` (읽기 전용·비확장 객체 시 `strict`면 `TypeError`, `sloppy`면 조용히 무시). |
-| `DEL_PROP` | `dst, obj, key` | `slots[dst] = delete slots[obj][slots[key]]` (**반환 boolean 보존**; `strict`에서 configurable=false 삭제 시 `TypeError`). |
+| `DEL_PROP` | `dst, obj, key` | `slots[dst] = delete slots[obj][slots[key]]` (**반환 boolean 보존**; `null`/`undefined`는 `TypeError`, 원시값은 `Object(target)` 박싱 후 삭제해 `delete (1).a === true`와 `strict` `delete "abc"[0]` `TypeError`를 네이티브와 일치). |
 | `GET_KEYS` | `dst, obj` | `for..in`용 열거 가능 프로퍼티 키 배열 수집 (프로토타입 체인 포함, 중복 제거). |
 
 ### 3.4 함수·호출·컨텍스트
@@ -215,6 +215,7 @@ export interface ExceptionEntry {
 | :--- | :--- |
 | `W` | 핸들러가 쓰는 슬롯 번호 |
 | `R` | 슬롯 번호이며, 핸들러가 그 **값**을 읽는다 |
+| `RW` | 핸들러가 값을 읽고 갱신해 다시 쓰는 슬롯 번호 (`INC`/`DEC`, `XOR_USHR`, `ROTL`, `ADD_JMP`) |
 | `N` | 슬롯 번호 자체(역참조하지 않음). `CALL.argStart`, `ARR_NEW.startSlot` |
 | `C` | 상수 풀 인덱스 |
 | `I` | 즉시값 |

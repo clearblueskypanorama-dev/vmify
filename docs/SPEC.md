@@ -14,8 +14,8 @@
 | [THREAT_MODEL.md](./THREAT_MODEL.md) | 공격자 계층·가정(Kerckhoffs)·예산·비목표, Decoy 한계, 탐지/대응 분리 |
 | [BENCH_GATES.md](./BENCH_GATES.md) | `1.0×` 기준선, Phase 1 디스패처 스파이크 게이트(`G-1`), 동기 압축 및 함수당 팽창 예산(`G-2`), Phase별 게이트 |
 | [PHASE0_SPIKE.md](./PHASE0_SPIKE.md) | Phase 0 `G-0` 스파이크 결과(`oxc-parser` 스코프/TDZ 미제공), 기준선 측정, V8 스택 깊이 |
-| [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 측정(런타임 코어·인코딩 확정, 기준선 미달 기록) |
-| [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별로 구현 직전에 채우는 결정 기록(INC/DEC, TDZ, 전역, 셀 수명) |
+| [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 실측(런타임 코어·인코딩 확정, `ns/op` 기준선 및 전체 파이프라인 재측정) |
+| [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별 구현 결정 기록(INC/DEC, TDZ, 전역, 예외, async, 클래스, 이터레이터, 네이티브 콜백 등) |
 | `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`) |
 
 ---
@@ -57,11 +57,12 @@ vmify/
     ├── core/                   # 컴파일러 파이프라인 & 런타임 이미터 (@vmify/core)
     │   └── src/
     │       ├── frontend/       # 파싱, 선택적 타겟 추출, AST Desugaring
-    │       ├── ir/             # 정규화 CFG IR, 스코프/TDZ/클로저 셀 분석, 예외 테이블
+    │       ├── isa/            # 단일 ISA 스펙(spec.ts) & 바이트코드 구조 검증기(validate.ts)
+    │       ├── ir/             # AST 유틸(ast.ts), 스코프 분석(scope.ts), CFG IR 타입, 모듈형 lower/
     │       ├── mesh/           # Loop-Aware 파티셔너, 슬롯 퍼뮤테이션, 파이버 슬라이서, 불변 지문 체인
     │       ├── mutation/       # 슈퍼오퍼레이터 탐색·융합, ADD_I32 한정 MBA/변이, ISA 랜덤화
     │       ├── backends/       # VmBackend 인터페이스, RegisterBackend, StackBackend(Phase 2.5)
-    │       ├── runtime/        # 트리쉐이킹 런타임, 동적 팩토리, 트램펄린, 동기 LZSS/바이트코드 패커
+    │       ├── runtime/        # 워드 인코더(encode.ts), 타입/값/강제변환/핸들러, 레지스터 VM(vm.ts) 및 이미터
     │       └── index.ts        # Public API: obfuscate(code, options)
     ├── cli/                    # CLI 도구 (@vmify/cli)
     └── bench/                  # 3축 검증 스위트 (시맨틱·계약 테스트, G-1 스파이크, 크기·정적 지표)
@@ -104,7 +105,7 @@ flowchart TD
 
 ## 4. 3단계 프리셋 매트릭스 (성능 축 / 보안·호환성 축 분리)
 
-> 속도·크기·팽창 배수 수치는 모두 **잠정 목표(Provisional)**이며, **Phase 1 스파이크 게이트(`G-1`)** 완료 후 실측치로 확정한다. (`1.0× = 비난독화 네이티브 JS`)
+> **기준선 상태**: Phase 1 `G-1` 실측([PHASE1_SPIKE.md](./PHASE1_SPIKE.md), [BENCH_GATES.md](./BENCH_GATES.md) §2.3)으로 **단일 인터프리터 속도 기준선(`ns/op` 주 지표 + 네이티브 `1.0×` 보조 배수)을 확정**했다. 크기·팽창 배수 및 다중 노드 프리셋 수치는 **Phase 2 (`G-2`) 이미터·패커 구현 후 실측 확정**한다.
 
 ### 4.1 성능·크기 축 (Performance & Size Axis)
 
@@ -115,7 +116,8 @@ flowchart TD
 | **동기 압축 (LZSS > 1KB)** | 활성 | 활성 | 활성 |
 | **고정 런타임 크기 (min+gzip, 잠정)** | **≤ 5 KB** | **5 ~ 10 KB** | 10 ~ 20 KB |
 | **함수 1개당 팽창 배수 (min+gzip, 잠정)** | **≤ 2.0×** | **≤ 3.0×** | ≤ 5.0× |
-| **핫 루프 속도 (네이티브 `1.0×` 대비, 잠정)** | **≤ 15×** | **15 ~ 30×** | 30 ~ 80× |
+| **단일 VM 명령 비용 (`G-1` 확정 주 지표)** | **≤ 14~15 ns/op** (트리셰이킹 시 ≤ 11 ns/op 지향) | **≤ 15~20 ns/op** | ≤ 30+ ns/op |
+| **핫 루프 속도 (네이티브 `1.0×` 대비, 워크로드별)** | 배열 스캔 **≤ 15×** / 정수 해시 **≤ 40×** (`G-1` 확정) | 배열 스캔 **15 ~ 25×** / 정수 해시 **35 ~ 50×** (잠정) | **30 ~ 80×+** (잠정) |
 
 ### 4.2 보안·시맨틱·도구 호환성 축 (Security & Compatibility Axis)
 
@@ -169,6 +171,8 @@ flowchart TD
   - **`for await`·최상위 `await` 완료(2026-12-02):** `for await`는 `Symbol.asyncIterator`를 우선 쓰고 없으면 `Symbol.iterator`로 폴백하며, 각 step을 `AWAIT`로 기다린다. sync 폴백의 값은 한 번 더 await해 `AsyncFromSyncIterator`와 맞춘다. 모듈에 함수 밖 `await`/`for await`가 있으면 엔트리를 async로 빌드해 `runVm`이 Promise를 반환한다. 새 opcode 없이 기존 `AWAIT`·`CALL_ARGS`로 조립한다. 상세는 [VM_REFERENCE.md](./VM_REFERENCE.md) §16.
   - **`iterator.return()` 완료(2026-12-02):** `finally`와 iterator close를 하나의 abrupt-action 스택으로 합쳐 `break`/`continue`/`return`이 안쪽부터 실행한다. 본문·head 예외는 합성 예외 엔트리로 close 후 rethrow하고, close 오류는 삼킨다. 정상 종료 결과는 `REQUIRE_OBJECT`로 객체 여부를 검사한다. `next()` 자체의 예외는 close하지 않는다(native와 같음). 구현 중 `functionValue`의 캡처 셀 창 예약 누락과 중첩 finally `return`의 바깥 finally 누락도 함께 고쳤다. 상세는 [VM_REFERENCE.md](./VM_REFERENCE.md) §17.
   - **네이티브 콜백 완료(2026-12-02):** VM 함수 값을 실제 JS 함수로 바꾸고 메타데이터는 `WeakMap`에 둔다. 호스트 콜백(`Array.prototype.map`·`filter`·`reduce`·`sort`, `Promise.then/catch`, `setTimeout`, `bind`/`call`/`apply`)이 VM 함수를 직접 호출하면 독립 실행 스택으로 실행되고, async면 Promise를 반환한다. VM 내부 호출은 메타를 직접 써서 래퍼 홉이 없다. 상세는 [VM_REFERENCE.md](./VM_REFERENCE.md) §18.
+  - **Phase 1 감사 버그 수정 & 모듈 분할 완료(2026-12-02):** 중복 데드 `Op.MAKE_CLASS` arm 제거, `RegExp` 리터럴 lowering + `NEW_REGEXP`(id 86, 매 평가 신규 인스턴스), `DEL_PROP` 원시값 박싱, `handlerAt` 중첩 구간 폭 기반 선택 수정(615/615 테스트 통과). 이어서 `ir/lower.ts`(2,901 LOC)를 비순환 `ir/lower/` 8개 모듈 + 공용 `ir/ast.ts`로, `runtime/vm.ts`(1,586 LOC)를 `runtime/{types,values,coerce,handlers,vm}.ts` 5개 모듈로 분할(핫 `switch` 인라인 유지, `spike:dispatcher` 무회귀).
+  - **Phase 1 잔여 연결 항목 (Phase 2 진입 전 또는 Phase 2 초입):** Public API `obfuscate()` / 선택적 가상화(`"use vmify"`) / 독립 JS 런타임 이미터 배선, `RegisterBackend`의 `VmBackend`(`mineSuperoperators`·`compileNode`) 인터페이스 연결 및 정수 `ADD_I32`/자동 슈퍼오퍼 융합.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).
   - **스코프 오라클(2026-12-02):** `eslint-scope` 차등 비교 + 네이티브 `Function.length` + 동작 관찰로 검증한다. 이 오라클이 `switch` 스코프, 명명 함수 표현식, 구조분해 `paramCount`, 클래스 내부 이름 바인딩 누락을 실제로 잡았다.

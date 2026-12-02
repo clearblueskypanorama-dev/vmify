@@ -152,6 +152,7 @@ flowchart TD
   - **
 ew 완료(2026-12-02):** 네이티브 생성자는 Reflect.construct로 처리한다. VM 함수 생성은 아직 거부한다.
   - **예외(try/catch) 완료(2026-12-02):** 블록→핸들러 표를 백엔드가 생성하고, 인터프리터가 예외를 받아 가장 안쪽 핸들러로 점프한다. 핸들러가 없으면 프레임을 pop하며 호출자로 전파한다. inally는 완료 스택 설계(VM_REFERENCE §5)에 따라 다음 슬라이스로 남긴다.
+  - **inally 완료(2026-12-02):** lowering 시점 복제로 구현했다. 정상 완료·eturn·reak·continue·예외 각 경로에 finalizer를 복제하고, 예외 경로는 finally 후 재던지기 블록을 쓴다. AWAIT 도입 시 완료 스택 방식으로 재검토한다.
   - **클로저 완료(2026-12-02):** 캡처된 바인딩은 1-슬롯 셀로 승격한다. `CELL_NEW`/`CELL_GET`/`CELL_SET`/`MAKE_CLOSURE`로 캡처 체인을 전달하고, 중간 함수도 셀을 나른다. `for (let)`의 반복 바인딩은 update 직전에 새 셀을 만들어 클로저가 본 값을 보존하며, `continue`가 그 지점으로 간다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).

@@ -273,6 +273,35 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'catch body runs after a later statement fails',
     code: 'let log = ""; try { log += "a"; null.x; log += "b"; } catch (e) { log += "c"; } out = log;',
   },
+  // finally
+  {
+    name: 'finally runs on normal completion',
+    code: 'let log = ""; try { log += "a"; } finally { log += "b"; } out = log;',
+  },
+  {
+    name: 'finally runs before a return',
+    code: 'let g = ""; function f() { try { return 1; } finally { g = "f"; } } out = f() + ":" + g;',
+  },
+  {
+    name: 'return in finally overrides',
+    code: 'function f() { try { return 1; } finally { return 2; } } out = f();',
+  },
+  {
+    name: 'finally runs while an exception propagates',
+    code: 'let log = ""; try { try { throw "x"; } finally { log += "i"; } } catch (e) { log += e; } out = log;',
+  },
+  {
+    name: 'catch plus finally',
+    code: 'let log = ""; try { throw "e"; } catch (e) { log += "c"; } finally { log += "f"; } out = log;',
+  },
+  {
+    name: 'break inside try runs finally',
+    code: 'let log = ""; for (let i = 0; i < 3; i++) { try { if (i === 1) break; log += i; } finally { log += "f"; } } out = log;',
+  },
+  {
+    name: 'finally does not swallow normal flow',
+    code: 'let log = ""; try { log += "a"; } finally { log += "b"; } log += "c"; out = log;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

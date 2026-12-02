@@ -118,6 +118,7 @@ class FunctionBuilder {
   private readonly cellSlots = new Map<number, number>();
   private readonly capturedSlots: number[] = [];
   private readonly exceptions: ExceptionEntry[] = [];
+  private readonly finallyStack: AstNode[] = [];
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
 
@@ -230,6 +231,7 @@ class FunctionBuilder {
     // closure that captures a sibling (mutual recursion) sees an existing cell.
     for (const binding of scopeBindings) {
       if (cellBindings?.has(binding.id) !== true) continue;
+      if (this.cellSlots.has(binding.id)) continue;
       const cellSlot = this.alloc();
       this.cellSlots.set(binding.id, cellSlot);
       if (binding.tdz) {
@@ -339,7 +341,8 @@ class FunctionBuilder {
       case 'ReturnStatement': {
         const argument = asNode(node.argument);
         const value = argument === undefined ? this.undefinedSlot() : this.lowerExpression(argument);
-        this.terminate({ op: 'RET', valSlot: value });
+        this.runEnclosingFinalizers();
+        if (this.reachable) this.terminate({ op: 'RET', valSlot: value });
         this.reachable = false;
         return;
       }
@@ -377,6 +380,8 @@ class FunctionBuilder {
         if (target === undefined) {
           throw new UnsupportedSyntaxError(node.type, startOf(node), 'break/continue outside a loop');
         }
+        this.runEnclosingFinalizers();
+        if (!this.reachable) return;
         this.terminate({
           op: 'JMP',
           targetBlock: node.type === 'BreakStatement' ? target.breakBlock : target.continueBlock,
@@ -391,66 +396,137 @@ class FunctionBuilder {
 
   private lowerTry(node: AstNode): void {
     const finalizer = asNode(node.finalizer);
-    if (finalizer !== undefined) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'try/finally is not lowered yet');
-    }
     const handler = asNode(node.handler);
-    if (handler === undefined) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'try without catch');
+    if (finalizer === undefined && handler === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'try without catch or finally');
     }
-    const param = asNode(handler.param);
+    const param = handler === undefined ? undefined : asNode(handler.param);
     if (param !== undefined && param.type !== 'Identifier') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'catch parameter must be an identifier');
     }
+
+    // `finally` is duplicated at each exit rather than run from a shared block.
+    // That keeps the runtime free of completion records; it becomes a problem only
+    // when `await` lands inside a finalizer (each copy would need a resume point).
+    if (finalizer !== undefined) this.finallyStack.push(finalizer);
 
     const tryEntry = this.createBlock();
     this.terminate({ op: 'JMP', targetBlock: tryEntry.id });
     this.current = tryEntry;
     this.reachable = true;
     const startId = tryEntry.id;
-    const block = asNode(node.block);
-    if (block !== undefined) this.lowerStatement(block);
+    const body = asNode(node.block);
+    if (body !== undefined) this.lowerStatement(body);
     const lastBodyId = this.blocks[this.blocks.length - 1]!.id;
 
-    const catchBlock = this.createBlock();
+    const catchBlock = handler !== undefined ? this.createBlock() : undefined;
+    const rethrowBlock = finalizer !== undefined ? this.createBlock() : undefined;
     const afterBlock = this.createBlock();
-    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
 
-    const catchScope = this.scopeAt(handler, 'catch');
-    let catchSlot: number | null = null;
-    if (param !== undefined) {
-      if (catchScope === undefined) {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing catch scope');
-      }
-      const binding = this.bindingByName(catchScope, String(param.name));
-      if (binding === undefined) {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing catch binding');
-      }
-      catchSlot = this.slotFor(binding);
+    if (this.reachable) {
+      if (finalizer !== undefined) this.runFinalizerOnce(finalizer);
+      this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+    }
+    if (finalizer !== undefined) this.finallyStack.pop();
+
+    if (catchBlock !== undefined) {
+      const catchSlot = this.bindCatchBlock(handler!, catchBlock);
+      this.exceptions.push({
+        tryStartBlock: startId,
+        tryEndBlock: lastBodyId,
+        catchBlock: catchBlock.id,
+        catchSlot,
+        finallyBlock: null,
+      });
+    } else if (rethrowBlock !== undefined) {
+      const exceptionSlot = this.alloc();
+      this.exceptions.push({
+        tryStartBlock: startId,
+        tryEndBlock: lastBodyId,
+        catchBlock: rethrowBlock.id,
+        catchSlot: exceptionSlot,
+        finallyBlock: null,
+      });
+      this.lowerRethrowBlock(rethrowBlock, finalizer!, exceptionSlot);
     }
 
-    this.current = catchBlock;
-    this.reachable = true;
-    if (catchScope !== undefined) {
-      const previousScope = this.currentScopeId;
-      this.currentScopeId = catchScope;
-      this.initializeScope(catchScope);
-      this.currentScopeId = previousScope;
+    if (catchBlock !== undefined) {
+      if (finalizer !== undefined) this.finallyStack.push(finalizer);
+      this.current = catchBlock;
+      this.reachable = true;
+      const catchScope = this.scopeAt(handler!, 'catch');
+      if (catchScope !== undefined) {
+        const previousScope = this.currentScopeId;
+        this.currentScopeId = catchScope;
+        this.initializeScope(catchScope);
+        this.currentScopeId = previousScope;
+      }
+      const catchBody = asNode(handler!.body);
+      if (catchBody !== undefined) this.lowerStatement(catchBody);
+      const lastCatchId = this.blocks[this.blocks.length - 1]!.id;
+      if (this.reachable) {
+        if (finalizer !== undefined) this.runFinalizerOnce(finalizer);
+        this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+      }
+      if (finalizer !== undefined) {
+        this.finallyStack.pop();
+        if (rethrowBlock !== undefined) {
+          const exceptionSlot = this.alloc();
+          this.exceptions.push({
+            tryStartBlock: catchBlock.id,
+            tryEndBlock: lastCatchId,
+            catchBlock: rethrowBlock.id,
+            catchSlot: exceptionSlot,
+            finallyBlock: null,
+          });
+          this.lowerRethrowBlock(rethrowBlock, finalizer, exceptionSlot);
+        }
+      }
     }
-    const catchBody = asNode(handler.body);
-    if (catchBody !== undefined) this.lowerStatement(catchBody);
-    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
 
     this.current = afterBlock;
     this.reachable = true;
+  }
 
-    this.exceptions.push({
-      tryStartBlock: startId,
-      tryEndBlock: lastBodyId,
-      catchBlock: catchBlock.id,
-      catchSlot,
-      finallyBlock: null,
-    });
+  /** Runs every enclosing finalizer, innermost first, before an abrupt jump. */
+  private runEnclosingFinalizers(): void {
+    if (this.finallyStack.length === 0) return;
+    const saved = this.finallyStack.splice(0, this.finallyStack.length);
+    for (let index = saved.length - 1; index >= 0; index--) {
+      this.lowerStatement(saved[index]!);
+      if (!this.reachable) break;
+    }
+    this.finallyStack.push(...saved);
+  }
+
+  /** Runs `finalizer` once at the current point, without letting it re-enter itself. */
+  private runFinalizerOnce(finalizer: AstNode): void {
+    const index = this.finallyStack.lastIndexOf(finalizer);
+    const saved = this.finallyStack.splice(index >= 0 ? index : 0, this.finallyStack.length);
+    this.lowerStatement(finalizer);
+    this.finallyStack.push(...saved);
+  }
+
+  private lowerRethrowBlock(block: BasicBlock, finalizer: AstNode, exceptionSlot: number): void {
+    this.current = block;
+    this.reachable = true;
+    this.runFinalizerOnce(finalizer);
+    if (this.reachable) this.terminate({ op: 'THROW', errSlot: exceptionSlot });
+  }
+
+  /** Allocates the handler's catch slot and records the parameter binding. */
+  private bindCatchBlock(handler: AstNode, _block: BasicBlock): number | null {
+    const param = asNode(handler.param);
+    if (param === undefined) return null;
+    const catchScope = this.scopeAt(handler, 'catch');
+    if (catchScope === undefined) {
+      throw new UnsupportedSyntaxError(handler.type, startOf(handler), 'missing catch scope');
+    }
+    const binding = this.bindingByName(catchScope, String(param.name));
+    if (binding === undefined) {
+      throw new UnsupportedSyntaxError(handler.type, startOf(handler), 'missing catch binding');
+    }
+    return this.slotFor(binding);
   }
 
   private lowerIf(node: AstNode): void {    const test = this.lowerExpression(asNode(node.test)!);

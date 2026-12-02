@@ -1,6 +1,18 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
 import { Op, type Opcode } from './isa.js';
 
+export interface VmBlockStart {
+  readonly id: number;
+  readonly offset: number;
+}
+
+export interface VmHandler {
+  readonly tryStart: number;
+  readonly tryEnd: number;
+  readonly catchOffset: number;
+  readonly catchSlot: number | null;
+}
+
 export interface VmFunction {
   code: Uint16Array;
   consts: readonly unknown[];
@@ -9,6 +21,10 @@ export interface VmFunction {
   paramCount: number;
   /** Slots where captured cells are installed when the frame is created. */
   capturedSlots: readonly number[];
+  /** Block starts, sorted by word offset. */
+  blocks?: readonly VmBlockStart[];
+  /** Catch handlers, innermost last for equal starts. */
+  handlers?: readonly VmHandler[];
 }
 
 export interface VmProgram {
@@ -132,6 +148,8 @@ export function runVm(
   let pc = 0;
 
   for (;;) {
+    try {
+    for (;;) {
     const op = code[pc]! as Opcode;
     if (counters !== undefined) {
       counters[op] = (counters[op] ?? 0) + 1;
@@ -671,8 +689,63 @@ export function runVm(
       }
       default: {
         assertNever(op);
-      }    }
+      }
+      }
+      }
+    } catch (thrown) {
+      for (;;) {
+        const blockId = blockIdAt(frame.fn, pc);
+        const handler = blockId === undefined ? undefined : handlerAt(frame.fn, blockId);
+        if (handler !== undefined) {
+          if (handler.catchSlot !== null) slots[handler.catchSlot] = thrown;
+          pc = handler.catchOffset;
+          break;
+        }
+        frames.pop();
+        const caller = frames[frames.length - 1];
+        if (caller === undefined) throw thrown;
+        frame = caller;
+        code = caller.fn.code;
+        consts = caller.fn.consts;
+        slots = caller.slots;
+        thisVal = caller.thisVal;
+        pc = caller.pc > 0 ? caller.pc - 1 : 0;
+      }
+      continue;
+    }
   }
+}
+
+/** Finds the block containing `pc`, or undefined when the pc is out of range. */
+function blockIdAt(fn: VmFunction, pc: number): number | undefined {
+  const blocks = fn.blocks;
+  if (blocks === undefined || blocks.length === 0) return undefined;
+  let low = 0;
+  let high = blocks.length - 1;
+  let found: number | undefined;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const entry = blocks[mid]!;
+    if (entry.offset <= pc) {
+      found = entry.id;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
+}
+
+/** Innermost catch handler covering `blockId`, or undefined. */
+function handlerAt(fn: VmFunction, blockId: number): VmHandler | undefined {
+  const handlers = fn.handlers;
+  if (handlers === undefined) return undefined;
+  let best: VmHandler | undefined;
+  for (const handler of handlers) {
+    if (blockId < handler.tryStart || blockId > handler.tryEnd) continue;
+    if (best === undefined || handler.tryStart >= best.tryStart) best = handler;
+  }
+  return best;
 }
 
 function assertNever(value: never): never {

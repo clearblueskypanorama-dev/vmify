@@ -59,7 +59,30 @@ function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
     for (const op of block.ops) emitOp(assembler, module, fn, block.id, op);
     emitTerminator(assembler, fn, block.id, block.terminator, labels);
   }
-  return assembler.finish();
+
+  const blocks = fn.blocks.map((block) => ({
+    id: block.id,
+    offset: assembler.offsetOf(labels.get(block.id)!) ?? 0,
+  }));
+  const handlers = fn.exceptions.map((entry) => {
+    if (entry.finallyBlock !== null) {
+      throw new UnsupportedIrError('END_FINALLY', fn.id, entry.tryStartBlock);
+    }
+    const catchLabel = labels.get(entry.catchBlock ?? -1);
+    const catchOffset = catchLabel === undefined ? undefined : assembler.offsetOf(catchLabel);
+    if (catchOffset === undefined) {
+      throw new Error(`function ${String(fn.id)} exception entry has no catch block offset`);
+    }
+    return {
+      tryStart: entry.tryStartBlock,
+      tryEnd: entry.tryEndBlock,
+      catchOffset,
+      catchSlot: entry.catchSlot,
+    };
+  });
+
+  const assembled = assembler.finish();
+  return { ...assembled, blocks, handlers };
 }
 
 function labelFor(labels: Map<number, number>, blockId: number, fn: FunctionIR, from: number): number {

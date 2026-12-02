@@ -229,6 +229,34 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'for-let body mutation and continue',
     code: 'function make() { let fns = []; for (let i = 0; i < 4; i++) { function f() { return i; } fns[fns.length] = f; if (i === 1) { i = 2; continue; } } return fns; } let a = make(); out = a.length + ":" + a[0]() + "," + a[1]() + "," + a[2]();',
   },
+
+  // exceptions
+  { name: 'catch handles a thrown value', code: 'try { throw 1; } catch (e) { out = e; }' },
+  {
+    name: 'catch handles a TypeError from an operation',
+    code: 'try { null.x; } catch (e) { out = e.constructor.name; }',
+  },
+  { name: 'try body completes normally', code: 'try { out = 1; } catch (e) { out = 2; }' },
+  {
+    name: 'exception crosses a call boundary',
+    code: 'function boom() { throw "x"; } try { boom(); } catch (e) { out = e; }',
+  },
+  {
+    name: 'nested try picks the inner handler',
+    code: 'try { try { throw 1; } catch (e) { out = "inner"; } } catch (e) { out = "outer"; }',
+  },
+  {
+    name: 'unhandled exception propagates out',
+    code: 'function boom() { throw "y"; } boom(); out = 1;',
+  },
+  {
+    name: 'catch binding shadows an outer name',
+    code: 'let e = "outer"; try { throw "inner"; } catch (e) { out = e; }',
+  },
+  {
+    name: 'catch body runs after a later statement fails',
+    code: 'let log = ""; try { log += "a"; null.x; log += "b"; } catch (e) { log += "c"; } out = log;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

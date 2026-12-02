@@ -149,6 +149,7 @@ flowchart TD
   - **차등 오라클 완료(2026-12-02):** `packages/core/test/differential.test.ts`가 같은 스니펫을 네이티브와 VM에서 실행해 `{ 값, 던진 에러 생성자 }`를 비교한다. 같은 realm `with` 샌드박스로 격리하고, 컴파일 결정성(2회 동일 바이트코드)도 함께 검사한다. 코퍼스 84건.
   - **객체·프로퍼티 완료(2026-12-02):** 객체/배열 리터럴과 멤버 읽기·쓰기·복합할당·증감, `in`, `delete`, 문자열 프로퍼티를 지원한다. ISA에 `OBJ_NEW`/`ARR_NEW`/`GET_PROP`/`SET_PROP`/`DEL_PROP`/`IN`을 추가했고, `null`/`undefined` 프로퍼티 접근은 `TypeError`로 네이티브와 일치한다.
   - **동적 호출 완료(2026-12-02):** `CALL`(callee 슬롯)·`CALL_METHOD`(수신자 바인딩)·`GET_THIS`·`MAKE_FUNCTION`을 추가했다. 함수 선언은 스코프 진입에서 함수 값으로 초기화되어 호이스팅되고, 정적으로 증명된 호출은 `CALL_DIRECT`로 내린다. `Math.floor`, 배열/문자열 메서드, `this` 사용 메서드가 동작한다.
+  - **예외(try/catch) 완료(2026-12-02):** 블록→핸들러 표를 백엔드가 생성하고, 인터프리터가 예외를 받아 가장 안쪽 핸들러로 점프한다. 핸들러가 없으면 프레임을 pop하며 호출자로 전파한다. inally는 완료 스택 설계(VM_REFERENCE §5)에 따라 다음 슬라이스로 남긴다.
   - **클로저 완료(2026-12-02):** 캡처된 바인딩은 1-슬롯 셀로 승격한다. `CELL_NEW`/`CELL_GET`/`CELL_SET`/`MAKE_CLOSURE`로 캡처 체인을 전달하고, 중간 함수도 셀을 나른다. `for (let)`의 반복 바인딩은 update 직전에 새 셀을 만들어 클로저가 본 값을 보존하며, `continue`가 그 지점으로 간다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).

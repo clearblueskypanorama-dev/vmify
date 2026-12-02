@@ -251,6 +251,10 @@ export class Assembler {
     return this;
   }
 
+  offsetOf(labelId: number): number | undefined {
+    return this.labels.get(labelId);
+  }
+
   finish(): AssembledCode {
     for (const fixup of this.fixups) {
       const target = this.labels.get(fixup.label);

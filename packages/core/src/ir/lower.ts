@@ -1,5 +1,5 @@
 import { analyzeScopes, type BindingInfo, type ReferenceInfo, type ScopeGraph } from './scope.js';
-import type { BasicBlock, ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from './types.js';
+import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTerminator, ModuleIR } from './types.js';
 
 /**
  * AST down to `FunctionIR` for the v0 subset.
@@ -117,6 +117,7 @@ class FunctionBuilder {
   private readonly slots = new Map<number, number>();
   private readonly cellSlots = new Map<number, number>();
   private readonly capturedSlots: number[] = [];
+  private readonly exceptions: ExceptionEntry[] = [];
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
 
@@ -162,7 +163,7 @@ class FunctionBuilder {
       localCount: this.nextRegister,
       capturedCells: this.capturedSlots,
       blocks: this.blocks,
-      exceptions: [],
+      exceptions: this.exceptions,
     };
   }
 
@@ -297,7 +298,7 @@ class FunctionBuilder {
     this.emit({ op: 'MOV', dst: this.slotFor(binding), src: value });
   }
 
-  private scopeAt(node: AstNode, kind: 'block' | 'function'): number | undefined {
+  private scopeAt(node: AstNode, kind: 'block' | 'function' | 'catch'): number | undefined {
     const start = startOf(node);
     return this.scopes.scopes.find((entry) => entry.kind === kind && entry.start === start)?.id;
   }
@@ -345,6 +346,19 @@ class FunctionBuilder {
       case 'IfStatement':
         this.lowerIf(node);
         return;
+      case 'ThrowStatement': {
+        const argument = asNode(node.argument);
+        if (argument === undefined) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing thrown value');
+        }
+        const value = this.lowerExpression(argument);
+        this.terminate({ op: 'THROW', errSlot: value });
+        this.reachable = false;
+        return;
+      }
+      case 'TryStatement':
+        this.lowerTry(node);
+        return;
       case 'WhileStatement':
         this.lowerWhile(node);
         return;
@@ -375,8 +389,71 @@ class FunctionBuilder {
     }
   }
 
-  private lowerIf(node: AstNode): void {
-    const test = this.lowerExpression(asNode(node.test)!);
+  private lowerTry(node: AstNode): void {
+    const finalizer = asNode(node.finalizer);
+    if (finalizer !== undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'try/finally is not lowered yet');
+    }
+    const handler = asNode(node.handler);
+    if (handler === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'try without catch');
+    }
+    const param = asNode(handler.param);
+    if (param !== undefined && param.type !== 'Identifier') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'catch parameter must be an identifier');
+    }
+
+    const tryEntry = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: tryEntry.id });
+    this.current = tryEntry;
+    this.reachable = true;
+    const startId = tryEntry.id;
+    const block = asNode(node.block);
+    if (block !== undefined) this.lowerStatement(block);
+    const lastBodyId = this.blocks[this.blocks.length - 1]!.id;
+
+    const catchBlock = this.createBlock();
+    const afterBlock = this.createBlock();
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+
+    const catchScope = this.scopeAt(handler, 'catch');
+    let catchSlot: number | null = null;
+    if (param !== undefined) {
+      if (catchScope === undefined) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing catch scope');
+      }
+      const binding = this.bindingByName(catchScope, String(param.name));
+      if (binding === undefined) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing catch binding');
+      }
+      catchSlot = this.slotFor(binding);
+    }
+
+    this.current = catchBlock;
+    this.reachable = true;
+    if (catchScope !== undefined) {
+      const previousScope = this.currentScopeId;
+      this.currentScopeId = catchScope;
+      this.initializeScope(catchScope);
+      this.currentScopeId = previousScope;
+    }
+    const catchBody = asNode(handler.body);
+    if (catchBody !== undefined) this.lowerStatement(catchBody);
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+
+    this.current = afterBlock;
+    this.reachable = true;
+
+    this.exceptions.push({
+      tryStartBlock: startId,
+      tryEndBlock: lastBodyId,
+      catchBlock: catchBlock.id,
+      catchSlot,
+      finallyBlock: null,
+    });
+  }
+
+  private lowerIf(node: AstNode): void {    const test = this.lowerExpression(asNode(node.test)!);
     const thenBlock = this.createBlock();
     const elseBlock = this.createBlock();
     const joinBlock = this.createBlock();

@@ -103,4 +103,10 @@ describe('PreparedModule (M2.1c)', () => {
     expect(a).toEqual(b);
     expect(() => prepareIR(FULL, { mode: 'full', maxCallDepth: 0 })).toThrow(/maxCallDepth/);
   });
+
+  it('rejects script sourceType in full mode instead of silently promoting to module', () => {
+    expect(() => prepareIR('var x = 1;', { mode: 'full', sourceType: 'script' })).toThrow(
+      /only module mode/i,
+    );
+  });
 });

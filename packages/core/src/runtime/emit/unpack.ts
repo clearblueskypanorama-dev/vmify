@@ -1,20 +1,25 @@
 /**
  * Emits the synchronous decoder for `PackedProgram`. The wire format mirrors
  * `pack/serialize.ts`; keep both in step when a function field is added.
+ * The LZSS loop is only included when `compressed` is true (`BENCH_GATES.md` §3.1).
  */
-export function emitUnpackDecoder(): string[] {
-  return [
-    '  const _u = (s, key, z) => {',
+export function emitUnpackDecoder(compressed: boolean): string[] {
+  const lines = [
+    '  const _u = (s, key) => {',
     '    const b = []; let v = 0, nb = 0;',
     "    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c === 61) break; const d = c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 71 : c >= 48 && c <= 57 ? c + 4 : c === 43 ? 62 : 63; v = ((v << 6) | d) & 0xffffff; nb += 6; if (nb >= 8) { nb -= 8; b.push((v >> nb) & 255); } }",
-    '    let st = key >>> 0;',
+    '    let st = (key >>> 0) || 1831565813;',
     '    for (let i = 0; i < b.length; i++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; b[i] ^= st & 255; }',
     '    let src = Uint8Array.from(b);',
-    '    if (z) {',
-    '      const o = []; let i = 0;',
-    '      while (i < src.length) { const f = src[i++]; for (let k = 0; k < 8 && i < src.length; k++) { if (f & (1 << k)) o.push(src[i++]); else { const lo = src[i++], hi = src[i++]; const off = lo | ((hi >> 4) << 8), len = (hi & 15) + 3; for (let j = 0; j < len; j++) o.push(o[o.length - off]); } } }',
-    '      src = Uint8Array.from(o);',
-    '    }',
+  ];
+  if (compressed) {
+    lines.push(
+      '    const o = []; let i = 0;',
+      '    while (i < src.length) { const f = src[i++]; for (let k = 0; k < 8 && i < src.length; k++) { if (f & (1 << k)) o.push(src[i++]); else { const lo = src[i++], hi = src[i++]; const off = lo | ((hi >> 4) << 8), len = (hi & 15) + 3; for (let j = 0; j < len; j++) o.push(o[o.length - off]); } } }',
+      '    src = Uint8Array.from(o);',
+    );
+  }
+  lines.push(
     '    let p = 0;',
     '    const rv = () => { let x = 0, sh = 0; for (;;) { const c = src[p++]; x |= (c & 127) << sh; if (!(c & 128)) return x >>> 0; sh += 7; } };',
     '    const rs = () => { const n = rv(), a = []; for (let i = 0; i < n; i++) a.push(String.fromCharCode(rv())); return a.join(""); };',
@@ -27,5 +32,6 @@ export function emitUnpackDecoder(): string[] {
     '    if (rv() !== 1) throw new RangeError("unsupported packed version");',
     '    const fc = rv(), fs = []; for (let i = 0; i < fc; i++) fs.push(rf()); return fs;',
     '  };',
-  ];
+  );
+  return lines;
 }

@@ -159,7 +159,7 @@ interface CallFrame {
 ## 5. 동기 패커 계약 (`M2.1a`)
 
 1. **동기 초기화**: `emitStandaloneRuntime(..., { packed })`의 디코더는 `eval`/`new Function`/비동기 API 없이 실행 전에 `_P`를 완성한다(`INV-T1`).
-2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10이 정본이다. 버전 불일치·truncation·잘못된 back-distance는 `RangeError`로 즉시 실패한다.
+2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10이 정본이다. 참조 디코더(`unpackProgram`)는 버전 불일치·truncation·잘못된 back-distance를 `RangeError`로 즉시 실패시키며, 에미트된 런타임 `_u`는 최소 크기 유지를 위해 버전 검사만 수행한다.
 3. **키의 성격**: `key = deriveSubSeed(seed, 'pack')`은 번들에 포함된다. 이는 정적 분석 비용을 올리는 난독화이지 기밀성이 아니다.
 4. **등가성**: `packProgram`은 압축 결과가 원본보다 작을 때만 LZSS를 사용하고, literal 경로와 동일한 `VmProgram` 의미를 보존해야 한다. `emitter-parity`가 모든 opcode 픽스처를 literal/packed 두 경로로 실행해 이를 검증한다.
 5. **결정성**: 같은 seed·같은 `VmProgram`은 같은 payload를 만들고, 다른 seed는 다른 payload를 만든다. 패스별 키는 `deriveSubSeed`로 분리한다.

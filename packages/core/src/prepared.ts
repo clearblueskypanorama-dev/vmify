@@ -163,7 +163,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
   const root = asNode(parsed.program)!;
 
   if (mode === 'full') {
-    const { module } = lowerProgram(root, { sourceType: 'module' });
+    const { module } = lowerProgram(root, { sourceType });
     return {
       schemaVersion: SCHEMA_VERSION,
       sourceType,

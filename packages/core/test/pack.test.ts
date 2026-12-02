@@ -75,6 +75,13 @@ describe('packer primitives', () => {
     expect(deriveSubSeed(7, 'pack')).not.toBe(deriveSubSeed(7, 'router'));
     expect(deriveSubSeed(7, 'pack')).not.toBe(deriveSubSeed(8, 'pack'));
   });
+
+  it('guards xorshift32 against the zero fixed point', () => {
+    const sample = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    const masked = xorStream(sample, 0);
+    expect(masked).not.toEqual(sample);
+    expect(xorStream(masked, 0)).toEqual(sample);
+  });
 });
 
 describe('program serialization', () => {
@@ -179,4 +186,74 @@ describe('packed standalone runtime', () => {
       expect(packedSandbox.out).toEqual(vmSandbox.out);
     });
   }
+
+  it('executes LZSS-compressed packed runtime and omits LZSS loop when uncompressed', async () => {
+    const many = Array.from(
+      { length: 120 },
+      (_, index) =>
+        `function f${String(index)}(x) { let s = x; for (let j = 0; j < 4; j++) s = (s * 3 + j) | 0; return s; }`,
+    ).join('\n');
+    const program = programOf(`${many}\nout = f0(1) + f119(2);`);
+    const packed = packProgram(program, { seed: 3 });
+    expect(packed.compressed).toBe(true);
+    const code = emitStandaloneRuntime(program, { runtimeFnName: '__pack_lzss', packed });
+    expect(code).toContain('o[o.length - off]');
+
+    const factory = new Function(`${code}\nreturn __pack_lzss;`) as () => (
+      id: number,
+      args: unknown[],
+      thisValue: unknown,
+      env?: unknown,
+    ) => unknown;
+    const vmSandbox = Object.create(globalThis) as Record<string, unknown>;
+    vmSandbox.out = undefined;
+    runVm(program, 0, [], { globals: vmSandbox });
+
+    const packedSandbox = Object.create(globalThis) as Record<string, unknown>;
+    packedSandbox.out = undefined;
+    factory()(0, [], undefined, packedSandbox);
+    expect(packedSandbox.out).toBe(vmSandbox.out);
+
+    const tinyProgram = programOf('out = 1 + 2;');
+    const tinyPacked = packProgram(tinyProgram, { seed: 3 });
+    expect(tinyPacked.compressed).toBe(false);
+    const tinyCode = emitStandaloneRuntime(tinyProgram, {
+      runtimeFnName: '__pack_plain',
+      packed: tinyPacked,
+    });
+    expect(tinyCode).not.toContain('o[o.length - off]');
+  });
+
+  it('executes packed mesh programs with cross-node jump, catch and await', async () => {
+    const meshSources = [
+      `let s = 0; for (let i = 0; i < 8; i++) s += i * 3; out = s;`,
+      `let s = 0; try { for (let i = 0; i < 8; i++) { if (i === 5) throw new Error("boom"); s += i; } } catch (e) { s = -1; } out = s;`,
+      `let s = 0; for (let i = 0; i < 4; i++) s += await Promise.resolve(i + 1); out = s;`,
+    ];
+    for (const source of meshSources) {
+      const program = compileMeshModule(moduleOf(source));
+      expect(program.functions.some((fn) => fn.nodes !== undefined)).toBe(true);
+      const packed = packProgram(program, { seed: 9 });
+      const code = emitStandaloneRuntime(program, { runtimeFnName: '__pack_mesh', packed });
+      const factory = new Function(`${code}\nreturn __pack_mesh;`) as () => (
+        id: number,
+        args: unknown[],
+        thisValue: unknown,
+        env?: unknown,
+      ) => unknown;
+
+      const vmSandbox = Object.create(globalThis) as Record<string, unknown>;
+      vmSandbox.out = undefined;
+      let vm = runVm(program, 0, [], { globals: vmSandbox });
+      if (isPromise(vm)) vm = await vm;
+
+      const packedSandbox = Object.create(globalThis) as Record<string, unknown>;
+      packedSandbox.out = undefined;
+      let emitted = factory()(0, [], undefined, packedSandbox);
+      if (isPromise(emitted)) emitted = await emitted;
+
+      expect(emitted).toEqual(vm);
+      expect(packedSandbox.out).toEqual(vmSandbox.out);
+    }
+  });
 });

@@ -43,9 +43,9 @@ export function emitStandaloneRuntime(
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
   if (options.packed !== undefined) {
-    lines.push(...emitUnpackDecoder());
+    lines.push(...emitUnpackDecoder(options.packed.compressed));
     lines.push(
-      `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)}, ${options.packed.compressed ? '1' : '0'});`,
+      `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)});`,
     );
   } else {
     lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);

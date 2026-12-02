@@ -99,7 +99,9 @@ export interface ExceptionEntry {
 | `LT` / `LTE` / `GT` / `GTE` | `dst, a, b` | 호스트 JS 관계 비교 위임. |
 | `IN` | `dst, key, obj` | 호스트 JS `slots[key] in slots[obj]` 위임 (프로토타입 체인 탐색, 비객체 시 `TypeError`). |
 | `INSTANCEOF` | `dst, lhs, rhs` | 호스트 JS `slots[lhs] instanceof slots[rhs]` 위임 (`Symbol.hasInstance` 준수). |
-| `NEG` / `POS` / `NOT` / `BIT_NOT` / `TYPEOF` / `VOID` | `dst, src` | 호스트 JS 단항 연산 위임 (`-0`은 `NEG(0)`으로 정확히 생성). |
+| `NEG` / `POS` / `NOT` / `BIT_NOT` / `TYPEOF` / `VOID` | `dst, src` | 호스트 JS 단항 연산 위임 (`-0`은 `NEG(0)`으로 정확히 생성). `VOID`는 `src`를 평가한 뒤 `dst`에 `undefined`를 쓴다. |
+| `INC` / `DEC` | `target` | `target`을 `ToNumeric`한 뒤 ±1 해서 되쓴다. 전위형이며 식의 값은 새 값이다. `BigInt`는 `BigInt`로 유지하고 `Symbol`은 `TypeError`. |
+| `POST_INC` / `POST_DEC` | `dst, target` | `dst`에 `ToNumeric(old)`를, `target`에 새 값을 쓴다. 변환은 **쓰기 전에** 끝나야 하며, 후위 식의 값은 `dst`다. |
 
 ### 3.3 객체·배열·프로퍼티
 | Opcode | 피연산자 | 의미 및 엣지 케이스 |

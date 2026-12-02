@@ -33,6 +33,8 @@ export interface ScopeInfo {
   parentId: number | null;
   functionId: number | null;
   strict: boolean;
+  /** Source offset of the node that opened this scope; -1 for the global scope. */
+  start: number;
 }
 
 export interface BindingInfo {
@@ -160,9 +162,10 @@ class ScopeBuilder {
     parentId: number | null,
     functionId: number | null,
     strict: boolean,
+    start = -1,
   ): number {
     const id = this.scopes.length;
-    this.scopes.push({ id, kind, parentId, functionId, strict });
+    this.scopes.push({ id, kind, parentId, functionId, strict, start });
     return id;
   }
 
@@ -233,6 +236,7 @@ class ScopeBuilder {
           scopeId,
           this.currentScope(scopeId).functionId,
           this.currentScope(scopeId).strict,
+          typeof node.start === 'number' ? node.start : -1,
         );
         for (const statement of asNodes(node.body)) this.visit(statement, blockScope);
         return;
@@ -284,15 +288,18 @@ class ScopeBuilder {
           scopeId,
           this.currentScope(scopeId).functionId,
           this.currentScope(scopeId).strict,
+          typeof node.start === 'number' ? node.start : -1,
         );
         for (const switchCase of asNodes(node.cases)) this.visit(switchCase, switchScope);
         return;
       }
-      case 'CatchClause': {        const catchScope = this.createScope(
+      case 'CatchClause': {
+        const catchScope = this.createScope(
           'catch',
           scopeId,
           this.currentScope(scopeId).functionId,
           this.currentScope(scopeId).strict,
+          typeof node.start === 'number' ? node.start : -1,
         );
         const param = asNode(node.param);
         if (param !== undefined) this.declarePattern(param, catchScope, 'catch');
@@ -453,6 +460,7 @@ class ScopeBuilder {
           scopeId,
           this.currentScope(scopeId).functionId,
           this.currentScope(scopeId).strict,
+          typeof node.start === 'number' ? node.start : -1,
         );
         for (const declarator of asNodes(node.declarations)) {
           const id = asNode(declarator.id);
@@ -472,7 +480,7 @@ class ScopeBuilder {
   }
 
   private visitClass(node: AstNode, scopeId: number): void {
-    const classScope = this.createScope('class', scopeId, this.currentScope(scopeId).functionId, true);
+    const classScope = this.createScope('class', scopeId, this.currentScope(scopeId).functionId, true, typeof node.start === 'number' ? node.start : -1);
     // A class body always has an inner binding for its own name, so
     // `class A { m() { return A; } }` resolves to the class even after the outer
     // `A` binding is reassigned.
@@ -598,12 +606,12 @@ class ScopeBuilder {
     let enclosingScopeId = outerScopeId;
     const expressionName = asNode(node.id);
     if (node.type === 'FunctionExpression' && expressionName !== undefined) {
-      enclosingScopeId = this.createScope('function-name', outerScopeId, outer.functionId, strict);
+      enclosingScopeId = this.createScope('function-name', outerScopeId, outer.functionId, strict, typeof node.start === 'number' ? node.start : -1);
       this.declare(enclosingScopeId, String(expressionName.name), 'function');
     }
 
     const functionId = this.functions.length;
-    const functionScope = this.createScope('function', enclosingScopeId, functionId, strict);
+    const functionScope = this.createScope('function', enclosingScopeId, functionId, strict, typeof node.start === 'number' ? node.start : -1);
 
     const params = asNodes(node.params);
     let simple = true;

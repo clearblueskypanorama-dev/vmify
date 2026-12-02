@@ -134,6 +134,18 @@ function emitOp(
     case 'VOID':
       assembler.loadConst(op.dst, undefined);
       return;
+    case 'INC':
+      assembler.inc(op.target);
+      return;
+    case 'DEC':
+      assembler.dec(op.target);
+      return;
+    case 'POST_INC':
+      assembler.postInc(op.dst, op.target);
+      return;
+    case 'POST_DEC':
+      assembler.postDec(op.dst, op.target);
+      return;
     case 'CALL_DIRECT':
       assembler.callDirect(op.dst, op.fnId, op.argCount, op.argStartSlot);
       return;

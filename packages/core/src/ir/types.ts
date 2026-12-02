@@ -49,6 +49,10 @@ export type IrOp =
   | { op: 'BIT_NOT'; dst: number; src: number }
   | { op: 'TYPEOF'; dst: number; src: number }
   | { op: 'VOID'; dst: number; src: number }
+  | { op: 'INC'; target: number }
+  | { op: 'DEC'; target: number }
+  | { op: 'POST_INC'; dst: number; target: number }
+  | { op: 'POST_DEC'; dst: number; target: number }
   // 3.3 Objects, Arrays, Properties
   | { op: 'OBJ_NEW'; dst: number }
   | { op: 'ARR_NEW'; dst: number; count: number; startSlot: number }

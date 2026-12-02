@@ -214,6 +214,9 @@ function emitOp(
     case 'MAKE_CLOSURE':
       assembler.makeClosure(op.dst, op.fnId, op.cellCount, op.cellStartSlot);
       return;
+    case 'NEW':
+      assembler.construct(op.dst, op.ctor, op.argCount, op.argStartSlot);
+      return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);
   }

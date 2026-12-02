@@ -197,6 +197,10 @@ export class Assembler {
     return this.emit(Op.MAKE_CLOSURE, dst, fnId, cellCount, cellStartSlot);
   }
 
+  construct(dst: number, ctor: number, argCount: number, argStart: number): this {
+    return this.emit(Op.NEW, dst, ctor, argCount, argStart);
+  }
+
   ret(src: number): this {
     return this.emit(Op.RET, src);
   }

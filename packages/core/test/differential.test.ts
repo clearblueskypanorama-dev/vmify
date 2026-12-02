@@ -230,6 +230,22 @@ const CORPUS: { name: string; code: string }[] = [
     code: 'function make() { let fns = []; for (let i = 0; i < 4; i++) { function f() { return i; } fns[fns.length] = f; if (i === 1) { i = 2; continue; } } return fns; } let a = make(); out = a.length + ":" + a[0]() + "," + a[1]() + "," + a[2]();',
   },
 
+  // constructors
+  {
+    name: 'new with a message',
+    code: 'try { throw new TypeError("boom"); } catch (e) { out = e.message; }',
+  },
+  {
+    name: 'new Error constructor name',
+    code: 'try { throw new RangeError("r"); } catch (e) { out = e.constructor.name; }',
+  },
+  { name: 'new Array length', code: 'out = new Array(3).length;' },
+  { name: 'new Date is an object', code: 'out = typeof new Date(0);' },
+  {
+    name: 'calling a non-constructor throws',
+    code: 'try { new Math.floor(1); } catch (e) { out = e.constructor.name; }',
+  },
+
   // exceptions
   { name: 'catch handles a thrown value', code: 'try { throw 1; } catch (e) { out = e; }' },
   {

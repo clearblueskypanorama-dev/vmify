@@ -99,6 +99,7 @@ export const OPS = {
   CELL_GET: { id: 65, operands: ['W', 'R'], flow: 'next' },
   CELL_SET: { id: 66, operands: ['R', 'R'], flow: 'next' },
   MAKE_CLOSURE: { id: 67, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
+  NEW: { id: 68, operands: ['W', 'R', 'I', 'N'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

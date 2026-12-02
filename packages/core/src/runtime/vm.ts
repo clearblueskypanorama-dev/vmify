@@ -381,6 +381,23 @@ export function runVm(
         pc += 5;
         break;
       }
+      case Op.NEW: {
+        const dst = code[pc + 1]!;
+        const ctor = slots[code[pc + 2]!];
+        const argCount = code[pc + 3]!;
+        const argStart = code[pc + 4]!;
+        if (ctor instanceof VmClosure) {
+          throw new TypeError('constructing virtualized functions is not supported yet');
+        }
+        if (typeof ctor !== 'function') {
+          throw new TypeError(`${String(ctor)} is not a constructor`);
+        }
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
+        slots[dst] = Reflect.construct(ctor as new (...args: unknown[]) => unknown, callArgs);
+        pc += 5;
+        break;
+      }
       case Op.JMP: {
         pc = code[pc + 1]!;
         break;

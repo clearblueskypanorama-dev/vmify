@@ -658,6 +658,8 @@ class FunctionBuilder {
         return this.lowerUpdate(node);
       case 'CallExpression':
         return this.lowerCall(node);
+      case 'NewExpression':
+        return this.lowerNew(node);
       case 'ObjectExpression':
         return this.lowerObject(node);
       case 'ArrayExpression':
@@ -1064,6 +1066,25 @@ class FunctionBuilder {
       return;
     }
     this.writeBinding(binding, value);
+  }
+
+  private lowerNew(node: AstNode): number {
+    const callee = asNode(node.callee);
+    if (callee === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing constructor');
+    }
+    const args = asNodes(node.arguments);
+    for (const argument of args) {
+      if (argument.type === 'SpreadElement') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread arguments');
+      }
+    }
+    const ctor = this.lowerExpression(callee);
+    const values = args.map((argument) => this.lowerExpression(argument));
+    const argStart = this.contiguous(values);
+    const dst = this.alloc();
+    this.emit({ op: 'NEW', dst, ctor, argCount: values.length, argStartSlot: argStart });
+    return dst;
   }
 
   private lowerCall(node: AstNode): number {

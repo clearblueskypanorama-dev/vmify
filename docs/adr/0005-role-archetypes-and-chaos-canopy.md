@@ -109,6 +109,8 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
     | `prepareIR` | `sourceType`, `mode` (`selective`/`full`), `selector`, `maxCallDepth` |
     | `synthesizeFromIR` | `seed`, `preset`, `nodeCount`, `preserveMetadata`, `packaging` |
 
+  - **`PreparedModule` 스키마 (`schemaVersion: 1`, `M2.1c`)**: `{ schemaVersion, sourceType, mode, source, runtimeInsertOffset, module, targets[], maxCallDepth }`. `module`/`targets[].module`의 상수는 JSON-safe 태그로 인코딩하며, `number.value`는 문자열로 `NaN`/`Infinity`/`-Infinity`/`-0`을 보존한다. `prepareIR`는 AST/`ScopeGraph`를 저장하지 않고, `synthesizeFromIR`는 **JSON 왕복본에서도 동일 바이트**를 낸다. 구현은 `packages/core/src/prepared.ts`이며 `obfuscate = synthesizeFromIR(prepareIR(...))`다.
+
 - **운용 제약 (`INV-T1`)**: 2단계 서버/엣지 합성은 엄격 CSP(`script-src 'self'`/`'nonce-...'`)를 100% 통과하며 V8 풀스피드를 유지한다. 단, HTTP 로드(`import()`/`<script>`)는 비동기이므로 **동기 함수는 세션 초기 번들 서빙 또는 백그라운드 프리페치**로만 갱신하고, 실행 중 온디맨드 페치는 `async` 함수(`await` 이후)에만 허용한다.
 
 ---
@@ -124,7 +126,7 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
 ### 6. 경계 재작성 규칙 및 단계적 구현 순서 (`P2-1`)
 
 - 함수당 단일 코드 버퍼 전제를 다중 노드 슬라이스로 전환할 때의 **edge-closed region 분할과 블록 참조 5종 재작성 규칙**(`JMP`/`JMP_IF_FALSE`, `ExceptionEntry`, `finally` 완료 스택, `AWAIT`, `CALL` 반환 시 `(nodeId, pc)` 복원)은 [IR.md](../IR.md) §4.7을 정규 계약으로 삼는다.
-- 가장 큰 두 위험(`P2-1` 메쉬 배선, `P2-3` 혼돈 수풀)을 격리하기 위해 Phase 2 구현은 `M2.0`(2노드 메쉬 배선·교차 코퍼스) → `M2.1`(패커·크기 게이트·`PreparedModule`) → `M2.2`(아키타입·`π_k`·브릿지) → `M2.3`(Chaos Canopy v1) → `M2.4`(`NodePool` pin) → `M2.5`(`env` 브릿지·2단계 API) 순서로 진행한다([SPEC.md](../SPEC.md) §5).
+- 가장 큰 두 위험(`P2-1` 메쉬 배선, `P2-3` 혼돈 수풀)을 격리하기 위해 Phase 2 구현은 `M2.0`(2노드 메쉬 배선·교차 코퍼스) → `M2.1`(패커·크기 게이트·`PreparedModule`) → `M2.2`(아키타입·`π_k`·브릿지) → `M2.3`(Chaos Canopy v1) → `M2.4`(`NodePool` pin) → `M2.5`(`env` 브릿지·2단계 서버 경로; API 자체는 `M2.1c`) 순서로 진행한다([SPEC.md](../SPEC.md) §5).
 
 ---
 

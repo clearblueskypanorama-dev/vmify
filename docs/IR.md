@@ -110,6 +110,8 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `OBJ_NEW` | `dst` | `slots[dst] = {}`. |
 | `ARR_NEW` | `dst, count, startSlot` | `slots[dst] = [slots[startSlot], ..., slots[startSlot+count-1]]`. |
+| `ARR_PUSH` | `array, src` | `slots[array].push(slots[src])`. spread 인자·원소를 런타임 배열에 덧붙인다. |
+| `OBJ_SPREAD` | `obj, src` | `src`의 own enumerable 문자열·심볼 키를 own-key 순서로 `CreateDataProperty` 복사한다. getter는 한 번 실행하고, own `__proto__` 키도 데이터 프로퍼티로 남는다. `null`/`undefined`는 무시한다. |
 | `GET_PROP` | `dst, obj, key` | `slots[dst] = slots[obj][slots[key]]` (`null`/`undefined` 시 `TypeError`, getter 실행 재진입 안전). |
 | `SET_PROP` | `obj, key, val` | `strict` 모드 런타임에서 `slots[obj][slots[key]] = slots[val]` (읽기 전용·비확장 객체 시 `strict`면 `TypeError`, `sloppy`면 조용히 무시). |
 | `DEL_PROP` | `dst, obj, key` | `slots[dst] = delete slots[obj][slots[key]]` (**반환 boolean 보존**; `strict`에서 configurable=false 삭제 시 `TypeError`). |
@@ -125,6 +127,9 @@ export interface ExceptionEntry {
 | `CALL_DIRECT` | `dst, fnId, argCount, argStartSlot` | 프런트엔드가 **정적으로 확정한** VM 함수 직접 호출. 동적 `CALL`과 달리 callee 슬롯이 없다. 대상 함수가 재할당되지 않고 최상위 함수 선언임이 증명된 경우에만 생성한다. |
 | `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). 가상 프레임이면 `frame.newTarget = undefined`. |
 | `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). 가상 프레임이면 `frame.newTarget = ctor`. |
+| `CALL_ARGS` | `dst, callee, thisVal, args` | 런타임 인자 배열로 호출한다. `callee`가 VM 함수면 `thisVal`을 `this`로 프레임을 push하고(화살표는 클로저의 `this`), 네이티브면 `callee.apply(thisVal, args)`. spread 호출 경로다. |
+| `NEW_ARGS` | `dst, ctor, args` | 런타임 인자 배열로 `new`. spread 생성자 호출 경로이며 `NEW`와 같은 생성 규칙을 따른다. |
+| `SUPER_CALL_ARGS` | `dst, args` | `super(...args)`. `SUPER_CALL`과 같지만 인자를 런타임 배열에서 읽는다. |
 | `MAKE_CLASS` | `dst, ctor, parent, nameConst` | `ctor`(없으면 `null`)·부모 클래스(없으면 `null`)·새 `prototype` 객체를 묶은 `VmClass` 값을 만든다. 부모의 prototype·클래스 값에 프로토타입 체인을 연결하고 `prototype.constructor`는 자기 자신을 가리킨다. |
 | `GET_SUPER` | `dst, key` | `Object.getPrototypeOf(frame.home)`에서 `key`를 읽고 receiver는 현재 `thisVal`로 쓴다. `super.prop` 읽기. |
 | `CALL_SUPER` | `dst, key, argCount, argStartSlot` | `super.m(...)`. `GET_SUPER`와 같은 조회로 메서드를 얻고 현재 `thisVal`로 호출한다. |

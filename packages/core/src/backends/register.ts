@@ -175,6 +175,12 @@ function emitOp(
     case 'ARR_NEW':
       assembler.arrNew(op.dst, op.count, op.startSlot);
       return;
+    case 'ARR_PUSH':
+      assembler.arrPush(op.array, op.src);
+      return;
+    case 'OBJ_SPREAD':
+      assembler.objSpread(op.obj, op.src);
+      return;
     case 'GET_PROP':
       assembler.getProp(op.dst, op.obj, op.key);
       return;
@@ -216,6 +222,15 @@ function emitOp(
       return;
     case 'NEW':
       assembler.construct(op.dst, op.ctor, op.argCount, op.argStartSlot);
+      return;
+    case 'CALL_ARGS':
+      assembler.callArgs(op.dst, op.callee, op.thisVal, op.args);
+      return;
+    case 'NEW_ARGS':
+      assembler.newArgs(op.dst, op.ctor, op.args);
+      return;
+    case 'SUPER_CALL_ARGS':
+      assembler.superCallArgs(op.dst, op.args);
       return;
     case 'MAKE_CLASS':
       assembler.makeClass(

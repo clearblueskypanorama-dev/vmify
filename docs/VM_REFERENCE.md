@@ -238,7 +238,6 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 | 배열 패턴 rest | `ARRAY_REST`가 `start`부터 `length`까지 **숫자 인덱스**로 모은다. 기존 배열 패턴과 같은 규칙이라 배열·문자열·유사 배열은 일치하고 `Map`/`Set` 같은 임의 이터러블은 빈 배열이 된다 |
 | 객체 패턴 rest | `OBJECT_REST`가 own enumerable 문자열·심볼 키를 `Reflect.ownKeys` 순서로 복사하고, 먼저 평가한 키(계산 키 포함)는 제외한다. 원시값은 박싱하고 `null`/`undefined`는 `TypeError` |
 | 적용 범위 | 변수 선언, 함수 매개변수, `catch` 매개변수, 대입 구조분해, `for-of` 헤드 |
-| 거부 | 호출·배열·객체 리터럴의 spread(`f(...a)`, `[...a]`, `{...o}`)는 계속 거부한다 |
 
 **→ 객체 rest 제외 키는 평가 시점 값을 쓴다.** 계산 키를 두 번 평가하지 않도록, 패턴을 왼쪽부터 훑으며 키 슬롯을 모아 두었다가 rest에서 제외 배열로 넘긴다. 숫자 키는 런타임에서 문자열 프로퍼티 키로 정규화한다.
 
@@ -271,11 +270,26 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **→ 기존 `finally` 버그를 함께 고쳤다.** 이전에는 `break`/`continue`가 모든 finalizer를 실행해서, `try { while (...) { break; } ... } finally {...}`에서 루프 밖 `finally`가 조기에 실행됐다. 이제 타깃 깊이까지만 실행하므로 native와 순서가 같다.
 
-## 14. 예정된 장
+## 14. spread
+
+| 결정 | 내용 |
+| :--- | :--- |
+| 호출 인자 | spread가 하나라도 있으면 인자를 런타임 배열로 조립한다(`ARR_NEW` + `ARR_PUSH`). callee·receiver·computed key를 먼저 평가한 뒤 인자를 소스 순서대로 채운다 |
+| 호출 opcode | `CALL_ARGS`(direct·method), `NEW_ARGS`(`new`), `SUPER_CALL_ARGS`(`super()`)만 추가했다. 메서드 호출은 `GET_PROP`/`GET_SUPER`로 함수를 먼저 얻고 receiver를 `thisVal`로 넘긴다 |
+| `this` | direct 호출은 `undefinedSlot()`, 메서드는 receiver, 화살표는 클로저가 캡처한 `this`를 쓴다(기존 `CALL`/`CALL_METHOD`와 동일) |
+| 배열 spread | **이터레이터 프로토콜**을 lowering에서 직접 편다. 구조분해의 숫자 인덱스 방식과 다르며, VM 클로저 이터레이터도 `CALL_METHOD`로 호출되므로 동작한다 |
+| 객체 spread | own enumerable 문자열·심볼을 own-key 순서로 `CreateDataProperty` 복사한다. getter는 한 번 실행되고, own `__proto__` 키는 데이터 프로퍼티로 남는다. `null`/`undefined`는 무시한다(객체 rest는 `TypeError`) |
+| 빠른 경로 | spread가 없는 호출·`new`·배열 리터럴은 기존 고정 인자 창(`argStartSlot`)과 `ARR_NEW`를 그대로 써서 바이트코드가 변하지 않는다 |
+
+**→ 배열 spread를 런타임 헬퍼(`for...of`)로 처리하면 VM 클로저 이터레이터가 깨진다.** 호스트 엔진은 `VmClosure`를 callable로 보지 않으므로 `source is not iterable`이 된다. `for-of` lowering과 같은 인라인 루프로 옮겨 VM·네이티브 이터레이터를 모두 지원한다.
+
+**알려진 차이:** spread로 조기 종료할 때 `iterator.return()`을 부르지 않는 점은 `for-of`와 같다. VM 클로저를 이터레이터로 쓰는 경우 `next()`는 정상 호출되지만, 네이티브 콜백으로 넘기는 것은 여전히 지원하지 않는다.
+
+## 15. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 15. 함정 코퍼스
+## 16. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

@@ -131,6 +131,14 @@ export class Assembler {
     return this.emit(Op.ARR_NEW, dst, count, startSlot);
   }
 
+  arrPush(array: number, src: number): this {
+    return this.emit(Op.ARR_PUSH, array, src);
+  }
+
+  objSpread(obj: number, src: number): this {
+    return this.emit(Op.OBJ_SPREAD, obj, src);
+  }
+
   getProp(dst: number, obj: number, key: number): this {
     return this.emit(Op.GET_PROP, dst, obj, key);
   }
@@ -161,6 +169,10 @@ export class Assembler {
 
   call(dst: number, callee: number, argCount: number, argStart: number): this {
     return this.emit(Op.CALL, dst, callee, argCount, argStart);
+  }
+
+  callArgs(dst: number, callee: number, thisVal: number, args: number): this {
+    return this.emit(Op.CALL_ARGS, dst, callee, thisVal, args);
   }
 
   callMethod(
@@ -195,6 +207,14 @@ export class Assembler {
 
   superCall(dst: number, argCount: number, argStart: number): this {
     return this.emit(Op.SUPER_CALL, dst, argCount, argStart);
+  }
+
+  newArgs(dst: number, ctor: number, args: number): this {
+    return this.emit(Op.NEW_ARGS, dst, ctor, args);
+  }
+
+  superCallArgs(dst: number, args: number): this {
+    return this.emit(Op.SUPER_CALL_ARGS, dst, args);
   }
 
   setThis(src: number): this {

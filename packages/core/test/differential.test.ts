@@ -971,6 +971,136 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'nested object rest',
     code: 'const { a, nested: { b, ...nr }, ...rest } = { a: 1, nested: { b: 2, c: 3 }, d: 4 }; out = a + b + nr.c + rest.d;',
   },
+
+  // spread
+  {
+    name: 'call spread passes array elements',
+    code: 'const f = function (a, b, c) { return a + b + c; }; const xs = [1, 2, 3]; out = f(...xs);',
+  },
+  {
+    name: 'call spread between normal arguments',
+    code: 'const f = function (a, b, c, d) { return a + ":" + b + ":" + c + ":" + d; }; out = f(0, ...[1, 2], 9);',
+  },
+  {
+    name: 'call spread of a string',
+    code: 'const f = function (a, b, c) { return a + b + c; }; out = f(..."abc");',
+  },
+  {
+    name: 'call spread of a set',
+    code: 'const f = function (a, b) { return a + b; }; out = f(...new Set([1, 2]));',
+  },
+  {
+    name: 'call spread uses the iterator protocol',
+    code: 'const iterable = { [Symbol.iterator]: function () { let i = 0; return { next: function () { i++; return i <= 2 ? { value: i, done: false } : { value: undefined, done: true }; } }; } }; const f = function (a, b) { return a + b; }; out = f(...iterable);',
+  },
+  {
+    name: 'call spread of a non-iterable throws',
+    code: 'const f = function (a) { return a; }; out = f(...1);',
+  },
+  {
+    name: 'call spread of a plain object throws',
+    code: 'const f = function (a) { return a; }; out = f(...{ a: 1 });',
+  },
+  {
+    name: 'method spread keeps the receiver',
+    code: 'const o = { n: 2, add: function (a, b) { return this.n + a + b; } }; out = o.add(...[3, 4]);',
+  },
+  {
+    name: 'computed method spread keeps the receiver',
+    code: 'const o = { n: 5, m: function (x) { return this.n * x; } }; const k = "m"; out = o[k](...[2]);',
+  },
+  {
+    name: 'method computed key and spread arguments evaluate in order',
+    code: 'let log = ""; const o = { m: function (x) { return log + x; } }; out = o[log += "k"](...[log += "a"]) + ":" + log;',
+  },
+  {
+    name: 'new spread forwards arguments',
+    code: 'class C { constructor(a, b) { this.s = a + b; } } out = new C(...[1, 2]).s;',
+  },
+  {
+    name: 'new spread between normal arguments',
+    code: 'class C { constructor(a, b, c) { this.s = a + b + c; } } out = new C(0, ...[1, 2]).s;',
+  },
+  {
+    name: 'new spread on a native constructor',
+    code: 'out = new Array(...[1, 2, 3]).length;',
+  },
+  {
+    name: 'super spread forwards constructor arguments',
+    code: 'class P { constructor(a, b) { this.s = a + b; } } class C extends P { constructor(...args) { super(...args); this.n = args.length; } } const o = new C(...[1, 2]); out = o.s + ":" + o.n;',
+  },
+  {
+    name: 'super method spread keeps this',
+    code: 'class P { add(a, b) { return this.base + a + b; } } class C extends P { constructor() { super(); this.base = 10; } run(...xs) { return super.add(...xs); } } out = new C().run(1, 2);',
+  },
+  {
+    name: 'array spread builds elements in order',
+    code: 'const xs = [2, 3]; out = [1, ...xs, 4].join(",");',
+  },
+  {
+    name: 'array spread of a string',
+    code: 'out = [..."abc"].join("|");',
+  },
+  {
+    name: 'array spread of a set',
+    code: 'out = [...new Set([1, 2, 2, 3])].join(",");',
+  },
+  {
+    name: 'array spread uses the iterator protocol',
+    code: 'const iterable = { [Symbol.iterator]: function () { let i = 0; return { next: function () { i++; return i <= 2 ? { value: i, done: false } : { value: undefined, done: true }; } }; } }; out = [...iterable].join(",");',
+  },
+  {
+    name: 'array spread of an array of holes fills undefined',
+    code: 'out = [...Array(2)].length + ":" + (0 in [...Array(2)]);',
+  },
+  {
+    name: 'array spread of a non-iterable throws',
+    code: 'out = [...1];',
+  },
+  {
+    name: 'array spread nested in another spread',
+    code: 'const xs = [1, 2]; out = [...[...xs], 3].join(",");',
+  },
+  {
+    name: 'object spread copies own enumerable properties',
+    code: 'const o = { a: 1, ...{ b: 2, c: 3 } }; out = o.a + o.b + o.c;',
+  },
+  {
+    name: 'object spread later properties overwrite',
+    code: 'const o = { a: 1, ...{ a: 2, b: 3 } }; out = o.a + ":" + o.b;',
+  },
+  {
+    name: 'object spread copies symbol keys',
+    code: 'const s = Symbol("s"); const src = { [s]: 1, a: 2 }; const o = { a: 0, ...src }; out = o.a + ":" + o[s];',
+  },
+  {
+    name: 'object spread creates an own __proto__ property',
+    code: 'const src = JSON.parse(\'{"__proto__": {"x": 1}}\'); const o = { ...src }; out = (Object.getPrototypeOf(o) === Object.prototype) + ":" + o.__proto__.x;',
+  },
+  {
+    name: 'object spread reads through getters',
+    code: 'const proto = {}; const src = Object.create(proto); Object.defineProperty(src, "a", { get: Object.getPrototypeOf, enumerable: true }); const o = { ...src }; out = (o.a === proto) + ":" + ("a" in o);',
+  },
+  {
+    name: 'object spread skips non-enumerable properties',
+    code: 'const src = {}; Object.defineProperty(src, "hidden", { value: 1, enumerable: false }); src.shown = 2; const o = { ...src }; out = ("hidden" in o) + ":" + o.shown;',
+  },
+  {
+    name: 'object spread ignores inherited properties',
+    code: 'const proto = { a: 1 }; const src = Object.create(proto); src.b = 2; const o = { ...src }; out = o.b + ":" + ("a" in o);',
+  },
+  {
+    name: 'object spread skips null and undefined',
+    code: 'const o = { ...null, ...undefined, a: 1 }; out = o.a;',
+  },
+  {
+    name: 'object spread of a primitive string',
+    code: 'const o = { ..."ab" }; out = o[0] + o[1];',
+  },
+  {
+    name: 'object spread keeps source order with later properties',
+    code: 'const o = { a: 1, ...{ b: 2 }, c: 3, ...{ d: 4 } }; out = o.a + o.b + o.c + o.d;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

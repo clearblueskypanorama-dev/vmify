@@ -129,6 +129,26 @@ function superBaseOf(home: unknown): object | null {
 }
 
 /**
+ * Object spread copies own enumerable keys in own-key order (strings, then
+ * symbols) and creates data properties, so a source's own `__proto__` key stays
+ * an ordinary key. `null`/`undefined` sources are skipped.
+ */
+function copyDataProperties(target: Record<PropertyKey, unknown>, source: unknown): void {
+  if (source === null || source === undefined) return;
+  const from = Object(source) as Record<PropertyKey, unknown>;
+  for (const key of Reflect.ownKeys(from)) {
+    const descriptor = Object.getOwnPropertyDescriptor(from, key);
+    if (descriptor === undefined || !descriptor.enumerable) continue;
+    Object.defineProperty(target, key, {
+      value: from[key],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+}
+
+/**
  * A class value: the optional VM constructor closure plus the prototype that
  * `new` instances inherit from. `prototype` and `name` are real properties so
  * `GET_PROP`/`SET_PROP` reach them without extra opcodes.
@@ -483,6 +503,37 @@ function drive(
         pc += 5;
         break;
       }
+      case Op.CALL_ARGS: {
+        // Spread call: the argument list was assembled at runtime, so `this`
+        // comes from a slot instead of the call-site shape.
+        const dst = code[pc + 1]!;
+        const callee = slots[code[pc + 2]!];
+        const thisArg = slots[code[pc + 3]!];
+        const callArgs = slots[code[pc + 4]!] as unknown[];
+        if (callee instanceof VmClosure) {
+          const target = program.functions[callee.fnId];
+          const boundThis = target?.isArrow === true ? callee.thisVal : thisArg;
+          if (target?.isAsync === true) {
+            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis, callee.home);
+            pc += 5;
+            break;
+          }
+          frame.pc = pc + 5;
+          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells, undefined, callee.home);
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
+        }
+        if (typeof callee !== 'function') {
+          throw new TypeError(`${String(callee)} is not a function`);
+        }
+        slots[dst] = (callee as (...callArgs: unknown[]) => unknown).apply(thisArg, callArgs);
+        pc += 5;
+        break;
+      }
       case Op.CALL_METHOD: {
         const dst = code[pc + 1]!;
         const receiver = slots[code[pc + 2]!];
@@ -652,6 +703,46 @@ function drive(
         pc = 0;
         break;
       }
+      case Op.SUPER_CALL_ARGS: {
+        const dst = code[pc + 1]!;
+        const callArgs = slots[code[pc + 2]!] as unknown[];
+        const owner = frame.ctorClass;
+        if (owner === null) {
+          throw new TypeError('super() is only valid in a derived constructor');
+        }
+        if (frame.superCalled) {
+          throw new ReferenceError('Super constructor may only be called once');
+        }
+        frame.superCalled = true;
+        if (owner.parent === null) {
+          throw new TypeError('super() is only valid in a derived constructor');
+        }
+        let target: VmClass | null = owner.parent;
+        while (target !== null && target.ctor === null) target = target.parent;
+        if (target === null || target.ctor === null) {
+          slots[dst] = thisVal;
+          pc += 3;
+          break;
+        }
+        const targetCtor = target.ctor;
+        frame.pc = pc + 3;
+        frame = enter(
+          targetCtor.fnId,
+          callArgs,
+          dst,
+          thisVal,
+          targetCtor.cells,
+          thisVal,
+          targetCtor.home,
+          target,
+        );
+        code = frame.fn.code;
+        consts = frame.fn.consts;
+        slots = frame.slots;
+        thisVal = frame.thisVal;
+        pc = 0;
+        break;
+      }
       case Op.SET_THIS: {
         const value = slots[code[pc + 1]!];
         if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
@@ -761,6 +852,47 @@ function drive(
         }
         slots[dst] = Reflect.construct(ctor as new (...args: unknown[]) => unknown, callArgs);
         pc += 5;
+        break;
+      }
+      case Op.NEW_ARGS: {
+        const dst = code[pc + 1]!;
+        const ctor = slots[code[pc + 2]!];
+        const callArgs = slots[code[pc + 3]!] as unknown[];
+        if (ctor instanceof VmClosure) {
+          throw new TypeError('constructing virtualized functions is not supported yet');
+        }
+        if (isVmClass(ctor)) {
+          const instance = Object.create(ctor.prototype) as object;
+          let owner: VmClass | null = ctor;
+          while (owner !== null && owner.ctor === null) owner = owner.parent;
+          if (owner === null || owner.ctor === null) {
+            slots[dst] = instance;
+            pc += 4;
+            break;
+          }
+          frame.pc = pc + 4;
+          frame = enter(
+            owner.ctor.fnId,
+            callArgs,
+            dst,
+            instance,
+            owner.ctor.cells,
+            instance,
+            owner.ctor.home,
+            owner,
+          );
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
+        }
+        if (typeof ctor !== 'function') {
+          throw new TypeError(`${String(ctor)} is not a constructor`);
+        }
+        slots[dst] = Reflect.construct(ctor as new (...args: unknown[]) => unknown, callArgs);
+        pc += 4;
         break;
       }
       case Op.JMP: {
@@ -1053,6 +1185,14 @@ function drive(
         pc += 2;
         break;
       }
+      case Op.OBJ_SPREAD: {
+        copyDataProperties(
+          slots[code[pc + 1]!] as Record<PropertyKey, unknown>,
+          slots[code[pc + 2]!],
+        );
+        pc += 3;
+        break;
+      }
       case Op.ARR_NEW: {
         const count = code[pc + 2]!;
         const start = code[pc + 3]!;
@@ -1060,6 +1200,11 @@ function drive(
         for (let i = 0; i < count; i++) array.push(slots[start + i]);
         slots[code[pc + 1]!] = array;
         pc += 4;
+        break;
+      }
+      case Op.ARR_PUSH: {
+        (slots[code[pc + 1]!] as unknown[]).push(slots[code[pc + 2]!]);
+        pc += 3;
         break;
       }
       case Op.GET_PROP: {

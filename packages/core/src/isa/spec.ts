@@ -110,6 +110,11 @@ export const OPS = {
   REST_ARGS: { id: 76, operands: ['W', 'I'], flow: 'next' },
   ARRAY_REST: { id: 77, operands: ['W', 'R', 'I'], flow: 'next' },
   OBJECT_REST: { id: 78, operands: ['W', 'R', 'R'], flow: 'next' },
+  ARR_PUSH: { id: 79, operands: ['R', 'R'], flow: 'next' },
+  OBJ_SPREAD: { id: 80, operands: ['R', 'R'], flow: 'next' },
+  CALL_ARGS: { id: 81, operands: ['W', 'R', 'R', 'R'], flow: 'next' },
+  NEW_ARGS: { id: 82, operands: ['W', 'R', 'R'], flow: 'next' },
+  SUPER_CALL_ARGS: { id: 83, operands: ['W', 'R'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

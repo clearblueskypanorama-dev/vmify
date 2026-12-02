@@ -222,6 +222,14 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async switch resumes inside a case',
     code: 'async function f(x) { switch (x) { case 1: out = (await 1) + 1; break; default: out = 9; } } __done = f(1);',
   },
+  {
+    name: 'async call spread awaits the result',
+    code: 'async function f(a, b) { await null; return a + b; } __done = f(...[1, 2]);',
+  },
+  {
+    name: 'async method spread keeps this after resuming',
+    code: 'class C { constructor() { this.n = 3; } async m(a) { await null; return this.n + a; } } __done = new C().m(...[4]);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

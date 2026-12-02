@@ -56,6 +56,8 @@ export type IrOp =
   // 3.3 Objects, Arrays, Properties
   | { op: 'OBJ_NEW'; dst: number }
   | { op: 'ARR_NEW'; dst: number; count: number; startSlot: number }
+  | { op: 'ARR_PUSH'; array: number; src: number }
+  | { op: 'OBJ_SPREAD'; obj: number; src: number }
   | { op: 'GET_PROP'; dst: number; obj: number; key: number }
   | { op: 'SET_PROP'; obj: number; key: number; val: number }
   | { op: 'DEL_PROP'; dst: number; obj: number; key: number }
@@ -76,6 +78,9 @@ export type IrOp =
       argStartSlot: number;
     }
   | { op: 'NEW'; dst: number; ctor: number; argCount: number; argStartSlot: number }
+  | { op: 'CALL_ARGS'; dst: number; callee: number; thisVal: number; args: number }
+  | { op: 'NEW_ARGS'; dst: number; ctor: number; args: number }
+  | { op: 'SUPER_CALL_ARGS'; dst: number; args: number }
   | { op: 'NEW_TARGET'; dst: number }
   | { op: 'MAKE_CLASS'; dst: number; ctor: number; parent: number; nameConstIdx: number }
   | { op: 'GET_SUPER'; dst: number; key: number }

@@ -216,9 +216,9 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('const f = function g() { [g] = [1]; };')).toBeInstanceOf(
       UnsupportedSyntaxError,
     );
-    expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('out = [...other];')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('out = f(...args);')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = { ...other };')).toBeUndefined();
+    expect(unsupported('out = [...other];')).toBeUndefined();
+    expect(unsupported('out = f(...args);')).toBeUndefined();
     expect(unsupported('out = tag`x`;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = [1, , 3];')).toBeInstanceOf(UnsupportedSyntaxError);
   });

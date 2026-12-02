@@ -10,11 +10,11 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * function expressions and arrows, destructuring in declarations, parameters,
  * `catch` and assignment, `for-of`, template literals, classes with
  * `extends`/`super` over VM classes, rest parameters or rest elements in
- * patterns, and named function expressions. Spread in calls, arrays and object
- * literals, tagged templates, `extends null`, class fields, private members,
- * getter/setter, static blocks and `super` assignment are rejected with
- * `UnsupportedSyntaxError`; extending a non-VM constructor is a runtime
- * `TypeError`.
+ * patterns, named function expressions, and spread in calls, `new`, array
+ * literals and object literals. Tagged templates, `extends null`, class fields,
+ * private members, getter/setter, static blocks and `super` assignment are
+ * rejected with `UnsupportedSyntaxError`; extending a non-VM constructor is a
+ * runtime `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -1448,8 +1448,13 @@ class FunctionBuilder {
     const dst = this.alloc();
     this.emit({ op: 'OBJ_NEW', dst });
     for (const property of asNodes(node.properties)) {
+      if (property.type === 'SpreadElement') {
+        const source = this.lowerExpression(asNode(property.argument)!);
+        this.emit({ op: 'OBJ_SPREAD', obj: dst, src: source });
+        continue;
+      }
       if (property.type !== 'Property') {
-        throw new UnsupportedSyntaxError(property.type, startOf(property), 'spread is not supported');
+        throw new UnsupportedSyntaxError(property.type, startOf(property), 'unsupported property');
       }
       if (property.kind !== 'init') {
         throw new UnsupportedSyntaxError(property.type, startOf(property), `${String(property.kind)} property`);
@@ -1473,15 +1478,25 @@ class FunctionBuilder {
     if (Array.isArray(rawElements) && rawElements.length !== elements.length) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'array hole');
     }
+    // Without spread the elements fit one contiguous window; keep that path.
+    if (!elements.some((element) => element.type === 'SpreadElement')) {
+      const values = elements.map((element) => this.lowerExpression(element));
+      const start = this.contiguous(values);
+      const dst = this.alloc();
+      this.emit({ op: 'ARR_NEW', dst, count: values.length, startSlot: start });
+      return dst;
+    }
+    const dst = this.alloc();
+    this.emit({ op: 'ARR_NEW', dst, count: 0, startSlot: this.contiguous([]) });
     for (const element of elements) {
       if (element.type === 'SpreadElement') {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread element');
+        const source = this.lowerExpression(asNode(element.argument)!);
+        this.appendIterable(dst, source);
+        continue;
       }
+      const value = this.lowerExpression(element);
+      this.emit({ op: 'ARR_PUSH', array: dst, src: value });
     }
-    const values = elements.map((element) => this.lowerExpression(element));
-    const start = this.contiguous(values);
-    const dst = this.alloc();
-    this.emit({ op: 'ARR_NEW', dst, count: values.length, startSlot: start });
     return dst;
   }
 
@@ -1880,12 +1895,14 @@ class FunctionBuilder {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing constructor');
     }
     const args = asNodes(node.arguments);
-    for (const argument of args) {
-      if (argument.type === 'SpreadElement') {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread arguments');
-      }
-    }
+    const hasSpread = args.some((argument) => argument.type === 'SpreadElement');
     const ctor = this.lowerExpression(callee);
+    if (hasSpread) {
+      const argList = this.lowerArgumentList(args);
+      const dst = this.alloc();
+      this.emit({ op: 'NEW_ARGS', dst, ctor, args: argList });
+      return dst;
+    }
     const values = args.map((argument) => this.lowerExpression(argument));
     const argStart = this.contiguous(values);
     const dst = this.alloc();
@@ -2057,15 +2074,18 @@ class FunctionBuilder {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing callee');
     }
     const args = asNodes(node.arguments);
-    for (const argument of args) {
-      if (argument.type === 'SpreadElement') {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread arguments');
-      }
-    }
+    const hasSpread = args.some((argument) => argument.type === 'SpreadElement');
 
     // `super(...)` reuses the instance created by `new`; SET_THIS keeps later
     // reads of `this` pointing at whatever the parent constructor returned.
     if (callee.type === 'Super') {
+      if (hasSpread) {
+        const argList = this.lowerArgumentList(args);
+        const dst = this.alloc();
+        this.emit({ op: 'SUPER_CALL_ARGS', dst, args: argList });
+        this.emit({ op: 'SET_THIS', src: dst });
+        return dst;
+      }
       const values = args.map((argument) => this.lowerExpression(argument));
       const argStart = this.contiguous(values);
       const dst = this.alloc();
@@ -2082,6 +2102,17 @@ class FunctionBuilder {
       const receiverNode = asNode(callee.object);
       if (receiverNode !== undefined && receiverNode.type === 'Super') {
         const key = this.memberKey(callee);
+        if (hasSpread) {
+          // Look the method up first so a super getter runs before the arguments.
+          const method = this.alloc();
+          this.emit({ op: 'GET_SUPER', dst: method, key });
+          const thisArg = this.alloc();
+          this.emit({ op: 'GET_THIS', dst: thisArg });
+          const argList = this.lowerArgumentList(args);
+          const dst = this.alloc();
+          this.emit({ op: 'CALL_ARGS', dst, callee: method, thisVal: thisArg, args: argList });
+          return dst;
+        }
         const values = args.map((argument) => this.lowerExpression(argument));
         const argStart = this.contiguous(values);
         const dst = this.alloc();
@@ -2096,6 +2127,14 @@ class FunctionBuilder {
       }
       const receiver = this.lowerExpression(receiverNode!);
       const key = this.memberKey(callee);
+      if (hasSpread) {
+        const method = this.alloc();
+        this.emit({ op: 'GET_PROP', dst: method, obj: receiver, key });
+        const argList = this.lowerArgumentList(args);
+        const dst = this.alloc();
+        this.emit({ op: 'CALL_ARGS', dst, callee: method, thisVal: receiver, args: argList });
+        return dst;
+      }
       const values = args.map((argument) => this.lowerExpression(argument));
       const argStart = this.contiguous(values);
       const dst = this.alloc();
@@ -2110,7 +2149,7 @@ class FunctionBuilder {
       return dst;
     }
 
-    if (callee.type === 'Identifier') {
+    if (!hasSpread && callee.type === 'Identifier') {
       // Fast path: a top-level function declaration that is never reassigned.
       const reference = this.references.get(startOf(callee));
       const binding = reference?.bindingId == null ? undefined : this.bindings.get(reference.bindingId);
@@ -2131,11 +2170,109 @@ class FunctionBuilder {
     }
 
     const calleeValue = this.lowerExpression(callee);
+    if (hasSpread) {
+      const argList = this.lowerArgumentList(args);
+      const dst = this.alloc();
+      this.emit({
+        op: 'CALL_ARGS',
+        dst,
+        callee: calleeValue,
+        thisVal: this.undefinedSlot(),
+        args: argList,
+      });
+      return dst;
+    }
     const values = args.map((argument) => this.lowerExpression(argument));
     const argStart = this.contiguous(values);
     const dst = this.alloc();
     this.emit({ op: 'CALL', dst, callee: calleeValue, argCount: values.length, argStartSlot: argStart });
     return dst;
+  }
+
+  /** Materializes a call's arguments as an array in source order. */
+  private lowerArgumentList(args: readonly AstNode[]): number {
+    const list = this.alloc();
+    this.emit({ op: 'ARR_NEW', dst: list, count: 0, startSlot: this.contiguous([]) });
+    for (const argument of args) {
+      if (argument.type === 'SpreadElement') {
+        const source = this.lowerExpression(asNode(argument.argument)!);
+        this.appendIterable(list, source);
+        continue;
+      }
+      const value = this.lowerExpression(argument);
+      this.emit({ op: 'ARR_PUSH', array: list, src: value });
+    }
+    return list;
+  }
+
+  /**
+   * Appends every value of `source` to `target` through the iterator protocol.
+   *
+   * Iterating here rather than in the runtime keeps VM-defined iterables
+   * working: `next()` may be a `VmClosure`, which only `CALL_METHOD` can call.
+   * Like `for-of`, leaving early never calls `iterator.return()`.
+   */
+  private appendIterable(target: number, source: number): void {
+    const builtinSymbol = this.alloc();
+    this.emit({
+      op: 'LOAD_GLOBAL',
+      dst: builtinSymbol,
+      nameConstIdx: this.module.addConstant({ kind: 'string', value: 'Symbol' }),
+    });
+    const iteratorKey = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: iteratorKey,
+      obj: builtinSymbol,
+      key: this.constantSlot({ kind: 'string', value: 'iterator' }),
+    });
+    const iterator = this.alloc();
+    this.emit({
+      op: 'CALL_METHOD',
+      dst: iterator,
+      obj: source,
+      key: iteratorKey,
+      argCount: 0,
+      argStartSlot: this.contiguous([]),
+    });
+    const nextKey = this.constantSlot({ kind: 'string', value: 'next' });
+    const doneKey = this.constantSlot({ kind: 'string', value: 'done' });
+    const valueKey = this.constantSlot({ kind: 'string', value: 'value' });
+
+    const testBlock = this.createBlock();
+    const bodyBlock = this.createBlock();
+    const exitBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = testBlock;
+    this.reachable = true;
+    const step = this.alloc();
+    this.emit({
+      op: 'CALL_METHOD',
+      dst: step,
+      obj: iterator,
+      key: nextKey,
+      argCount: 0,
+      argStartSlot: this.contiguous([]),
+    });
+    const done = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: done, obj: step, key: doneKey });
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: done,
+      thenBlock: exitBlock.id,
+      elseBlock: bodyBlock.id,
+    });
+
+    this.current = bodyBlock;
+    this.reachable = true;
+    const value = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: value, obj: step, key: valueKey });
+    this.emit({ op: 'ARR_PUSH', array: target, src: value });
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = exitBlock;
+    this.reachable = true;
   }
 }
 

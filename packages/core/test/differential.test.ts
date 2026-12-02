@@ -302,6 +302,50 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'finally does not swallow normal flow',
     code: 'let log = ""; try { log += "a"; } finally { log += "b"; } log += "c"; out = log;',
   },
+
+  // function expressions and arrows
+  {
+    name: 'anonymous function expression',
+    code: 'let f = function () { return 3; }; out = f();',
+  },
+  {
+    name: 'immediately invoked function expression',
+    code: 'out = (function (x) { return x + 1; })(2);',
+  },
+  { name: 'concise arrow body', code: 'let f = (x) => x + 1; out = f(2);' },
+  { name: 'block arrow body', code: 'let f = (a, b) => { return a * b; }; out = f(3, 4);' },
+  {
+    name: 'immediately invoked arrow',
+    code: 'out = ((x) => x * 3)(3);',
+  },
+  {
+    name: 'function expression closure keeps state',
+    code: 'function make() { let n = 0; return function () { n += 1; return n; }; } let c = make(); c(); out = c();',
+  },
+  {
+    name: 'arrow captures the loop binding',
+    code: 'function make() { let a = []; for (let i = 0; i < 3; i++) { a[i] = () => i; } return a; } let a = make(); out = a[0]() + "," + a[1]() + "," + a[2]();',
+  },
+  {
+    name: 'function expression uses its receiver',
+    code: 'let o = { x: 2, m: function () { return this.x; } }; out = o.m();',
+  },
+  {
+    name: 'arrow uses the enclosing this',
+    code: 'let o = { x: 5, m: function () { return (() => this.x)(); } }; out = o.m();',
+  },
+  {
+    name: 'arrow passed to another VM function',
+    code: 'function apply(f, x) { return f(x); } out = apply((x) => x * 2, 21);',
+  },
+  {
+    name: 'function expression as an object property',
+    code: 'let o = { m: function (x) { return x * 2; } }; out = o.m(4);',
+  },
+  {
+    name: 'function expression sees an uninitialized binding',
+    code: 'let f = function () { return x; }; try { f(); } catch (e) { out = e.constructor.name; } let x = 1;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

@@ -200,7 +200,9 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('for (const x of []) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const { a } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('const f = () => 1;')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const f = function g() { return 1; };')).toBeInstanceOf(
+      UnsupportedSyntaxError,
+    );
     expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = [1, , 3];')).toBeInstanceOf(UnsupportedSyntaxError);
   });

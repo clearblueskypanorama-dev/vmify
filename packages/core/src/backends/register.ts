@@ -82,7 +82,7 @@ function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
   });
 
   const assembled = assembler.finish();
-  return { ...assembled, blocks, handlers, isAsync: fn.isAsync };
+  return { ...assembled, blocks, handlers, isAsync: fn.isAsync, isArrow: fn.isArrow };
 }
 
 function labelFor(labels: Map<number, number>, blockId: number, fn: FunctionIR, from: number): number {

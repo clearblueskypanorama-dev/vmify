@@ -166,6 +166,18 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'then continues the returned promise',
     code: 'async function f() { await 1; return 2; } __done = f().then(record);',
   },
+  {
+    name: 'async arrow with a concise body',
+    code: 'let f = async (x) => (await null) + x; __done = f(2);',
+  },
+  {
+    name: 'async arrow captures an outer binding',
+    code: 'let base = 5; let f = async () => { await null; return base; }; __done = f();',
+  },
+  {
+    name: 'async arrow keeps the enclosing this',
+    code: 'let o = { x: 7, m: function () { return (async () => { await null; return this.x; })(); } }; __done = o.m();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

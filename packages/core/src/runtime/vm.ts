@@ -27,6 +27,8 @@ export interface VmFunction {
   handlers?: readonly VmHandler[];
   /** True when calls run on a resumable async execution. */
   isAsync?: boolean;
+  /** True for arrow functions, which use the `this` captured at creation. */
+  isArrow?: boolean;
 }
 
 export interface VmProgram {
@@ -89,6 +91,8 @@ export class VmClosure {
   constructor(
     readonly fnId: number,
     readonly cells: readonly Cell[] = [],
+    /** Creation-time `this`, used when this closure is an arrow function. */
+    readonly thisVal: unknown = undefined,
   ) {}
 }
 
@@ -386,13 +390,15 @@ function drive(
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (callee instanceof VmClosure) {
-          if (program.functions[callee.fnId]?.isAsync === true) {
-            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, undefined);
+          const target = program.functions[callee.fnId];
+          const boundThis = target?.isArrow === true ? callee.thisVal : undefined;
+          if (target?.isAsync === true) {
+            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis);
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(callee.fnId, callArgs, dst, undefined, callee.cells);
+          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -420,13 +426,15 @@ function drive(
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (method instanceof VmClosure) {
-          if (program.functions[method.fnId]?.isAsync === true) {
-            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, receiver);
+          const target = program.functions[method.fnId];
+          const callThis = target?.isArrow === true ? method.thisVal : receiver;
+          if (target?.isAsync === true) {
+            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis);
             pc += 6;
             break;
           }
           frame.pc = pc + 6;
-          frame = enter(method.fnId, callArgs, dst, receiver, method.cells);
+          frame = enter(method.fnId, callArgs, dst, callThis, method.cells);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -447,7 +455,7 @@ function drive(
         break;
       }
       case Op.MAKE_FUNCTION: {
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!);
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, [], thisVal);
         pc += 3;
         break;
       }
@@ -476,7 +484,7 @@ function drive(
         const start = code[pc + 4]!;
         const cells: Cell[] = [];
         for (let i = 0; i < count; i++) cells.push(slots[start + i] as Cell);
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells);
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells, thisVal);
         pc += 5;
         break;
       }

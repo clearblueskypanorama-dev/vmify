@@ -2,12 +2,13 @@ import { analyzeScopes, type BindingInfo, type ReferenceInfo, type ScopeGraph } 
 import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTerminator, ModuleIR } from './types.js';
 
 /**
- * AST down to `FunctionIR` for the v0 subset.
+ * AST to `FunctionIR` for the v0 subset.
  *
- * Supported: expressions, variables, `return`, blocks, `if`/`while`/`do-while`/
- * `for`, unlabeled `break`/`continue`, and direct calls to never-reassigned
- * top-level function declarations. Objects, closures, `try`, async and dynamic
- * calls land in later slices and are rejected with `UnsupportedSyntaxError`.
+ * Supported: expressions, variables and TDZ, control flow, objects/arrays,
+ * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
+ * native constructors, async functions, and anonymous function expressions and
+ * arrows. Named function expressions, classes, destructuring, `for-of` and
+ * template literals are rejected with `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -95,6 +96,7 @@ class ModuleBuilder {
   readonly constants: ConstantValue[] = [];
   readonly functions: FunctionIR[] = [];
   readonly functionIdByBinding = new Map<number, number>();
+  readonly functionIdByStart = new Map<number, number>();
   readonly reassignedBindings = new Set<number>();
   /** functionId → binding ids captured from an outer function, sorted. */
   readonly capturedByFunction = new Map<number, number[]>();
@@ -122,6 +124,7 @@ class FunctionBuilder {
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
   private isAsync = false;
+  private isArrow = false;
 
   constructor(
     private readonly module: ModuleBuilder,
@@ -142,8 +145,11 @@ class FunctionBuilder {
     paramCount: number,
     body: readonly AstNode[],
     isAsync = false,
+    isArrow = false,
+    bodyExpression: AstNode | undefined = undefined,
   ): FunctionIR {
     this.isAsync = isAsync;
+    this.isArrow = isArrow;
     this.current = this.createBlock();
     // Parameters occupy the first slots, in declaration order.
     for (const binding of this.scopes.bindings) {
@@ -156,16 +162,21 @@ class FunctionBuilder {
       this.capturedSlots.push(slot);
     }
     this.initializeScope(this.scopeId);
-    this.lowerStatements(body);
-    if (this.reachable) {
-      this.terminate({ op: 'RET', valSlot: this.undefinedSlot() });
+    if (bodyExpression !== undefined) {
+      const value = this.lowerExpression(bodyExpression);
+      this.terminate({ op: 'RET', valSlot: value });
+    } else {
+      this.lowerStatements(body);
+      if (this.reachable) {
+        this.terminate({ op: 'RET', valSlot: this.undefinedSlot() });
+      }
     }
     return {
       id: this.functionId,
       name,
       strict,
       isAsync: this.isAsync,
-      isArrow: false,
+      isArrow: this.isArrow,
       usesArguments: false,
       isMappedArguments: false,
       paramCount,
@@ -747,6 +758,16 @@ class FunctionBuilder {
         return this.lowerNew(node);
       case 'AwaitExpression':
         return this.lowerAwait(node);
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression': {
+        const fnId = this.module.functionIdByStart.get(startOf(node));
+        if (fnId === undefined) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing function id');
+        }
+        const dst = this.alloc();
+        this.functionValue(fnId, dst);
+        return dst;
+      }
       case 'ObjectExpression':
         return this.lowerObject(node);
       case 'ArrayExpression':
@@ -1261,15 +1282,21 @@ class FunctionBuilder {
   }
 }
 
-function collectFunctionDeclarations(node: AstNode, out: AstNode[]): void {
-  if (node.type === 'FunctionDeclaration') out.push(node);
+function collectFunctions(node: AstNode, out: AstNode[]): void {
+  if (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  ) {
+    out.push(node);
+  }
   for (const value of Object.values(node)) {
     const child = asNode(value);
     if (child !== undefined) {
-      collectFunctionDeclarations(child, out);
+      collectFunctions(child, out);
       continue;
     }
-    for (const entry of asNodes(value)) collectFunctionDeclarations(entry, out);
+    for (const entry of asNodes(value)) collectFunctions(entry, out);
   }
 }
 
@@ -1310,20 +1337,30 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
   const module = new ModuleBuilder();
   const statements = asNodes(root.body);
 
-  // Function ids first: calls need the target id before bodies are lowered.
-  const declarationNodes: AstNode[] = [];
-  collectFunctionDeclarations(root, declarationNodes);
-  const declarations: { node: AstNode; fnId: number }[] = [];
-  declarationNodes.forEach((statement, index) => {
-    const id = asNode(statement.id);
+  // Function ids first: calls and function values need the target id before
+  // bodies are lowered. Declarations, expressions and arrows share the table.
+  const functionNodes: AstNode[] = [];
+  collectFunctions(root, functionNodes);
+  const functions: { node: AstNode; fnId: number }[] = [];
+  functionNodes.forEach((node, index) => {
+    const fnId = index + 1;
+    functions.push({ node, fnId });
+    module.functionIdByStart.set(startOf(node), fnId);
+
+    if (node.type === 'FunctionExpression' && asNode(node.id) !== undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'named function expression');
+    }
+    if (node.type !== 'FunctionDeclaration') return;
+
+    const id = asNode(node.id);
     if (id === undefined) {
-      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'anonymous function declaration');
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'anonymous function declaration');
     }
     const innerScope = scopes.scopes.find(
-      (entry) => entry.kind === 'function' && entry.start === startOf(statement),
+      (entry) => entry.kind === 'function' && entry.start === startOf(node),
     );
     if (innerScope === undefined || innerScope.parentId === null) {
-      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'missing function scope');
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing function scope');
     }
     const binding = scopes.bindings.find(
       (entry) =>
@@ -1332,10 +1369,8 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         entry.kind === 'function',
     );
     if (binding === undefined) {
-      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'missing function binding');
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing function binding');
     }
-    const fnId = index + 1;
-    declarations.push({ node: statement, fnId });
     module.functionIdByBinding.set(binding.id, fnId);
     const assigned = scopes.references.some(
       (reference) => reference.bindingId === binding.id && reference.isWrite,
@@ -1346,13 +1381,13 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
   // Map scope-graph function ids to lowering function ids, then propagate captures
   // down the function chain so every intermediate frame carries the cell.
   const lowerIdByScopeFn = new Map<number, number>();
-  for (const declaration of declarations) {
+  for (const entry of functions) {
     const innerScope = scopes.scopes.find(
-      (entry) => entry.kind === 'function' && entry.start === startOf(declaration.node),
+      (scope) => scope.kind === 'function' && scope.start === startOf(entry.node),
     );
-    const info = scopes.functions.find((entry) => entry.scopeId === innerScope?.id);
+    const info = scopes.functions.find((scopeFn) => scopeFn.scopeId === innerScope?.id);
     if (innerScope !== undefined && info !== undefined) {
-      lowerIdByScopeFn.set(info.id, declaration.fnId);
+      lowerIdByScopeFn.set(info.id, entry.fnId);
     }
   }
   const parentLower = new Map<number, number>([[0, -1]]);
@@ -1405,19 +1440,22 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     ).build('<module>', true, 0, 0, statements),
   );
 
-  for (const declaration of declarations) {
+  for (const entry of functions) {
     const functionScope = scopes.scopes.find(
-      (entry) => entry.kind === 'function' && entry.start === startOf(declaration.node),
+      (scope) => scope.kind === 'function' && scope.start === startOf(entry.node),
     );
     if (functionScope === undefined) {
-      throw new UnsupportedSyntaxError(declaration.node.type, startOf(declaration.node), 'missing function scope');
+      throw new UnsupportedSyntaxError(entry.node.type, startOf(entry.node), 'missing function scope');
     }
-    const info = scopes.functions.find((entry) => entry.scopeId === functionScope.id);
+    const info = scopes.functions.find((scopeFn) => scopeFn.scopeId === functionScope.id);
     if (info === undefined) {
-      throw new UnsupportedSyntaxError(declaration.node.type, startOf(declaration.node), 'missing function info');
+      throw new UnsupportedSyntaxError(entry.node.type, startOf(entry.node), 'missing function info');
     }
-    const body = asNode(declaration.node.body);
-    const bodyStatements = body === undefined ? [] : asNodes(body.body);
+    const body = asNode(entry.node.body);
+    const isBlock = body?.type === 'BlockStatement';
+    const bodyStatements = isBlock ? asNodes(body.body) : [];
+    const bodyExpression = body !== undefined && !isBlock ? body : undefined;
+    const isArrow = entry.node.type === 'ArrowFunctionExpression';
     module.functions.push(
       new FunctionBuilder(
         module,
@@ -1425,15 +1463,17 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         references,
         bindings,
         functionScope.id,
-        declaration.fnId,
-        module.capturedByFunction.get(declaration.fnId) ?? [],
+        entry.fnId,
+        module.capturedByFunction.get(entry.fnId) ?? [],
       ).build(
-        String(asNode(declaration.node.id)?.name ?? 'anonymous'),
+        String(asNode(entry.node.id)?.name ?? (isArrow ? '<arrow>' : 'anonymous')),
         info.strict,
         info.totalParams,
         info.paramCount,
         bodyStatements,
         info.isAsync,
+        isArrow,
+        bodyExpression,
       ),
     );
   }

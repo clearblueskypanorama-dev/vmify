@@ -78,12 +78,12 @@ export function rewriteMeshFunction(
     );
   }
 
-  const globalToNode = (blockId: number): number => {
-    const entry = located.get(blockId);
+  const locate = (target: number): LocatedBlock => {
+    const entry = located.get(target);
     if (entry === undefined) {
-      throw new Error(`mesh: function ${String(fn.id)} block ${String(blockId)} is not in a node`);
+      throw new Error(`mesh: function ${String(fn.id)} block ${String(target)} is not in a node`);
     }
-    return entry.node;
+    return entry;
   };
 
   let bridgeCount = 0;
@@ -106,76 +106,54 @@ export function rewriteMeshFunction(
     return local;
   };
 
-  const retarget = (block: BasicBlock, sourceNode: number, targetGlobal: number): IrTerminator => {
-    const targetNode = globalToNode(targetGlobal);
-    const local = located.get(targetGlobal)!.local;
-    if (targetNode === sourceNode) return { op: 'JMP', targetBlock: local };
-    return { op: 'MESH_JUMP', targetNodeId: targetNode, targetBlock: local };
+  /** Local block id for an edge, inserting a bridge when it leaves the node. */
+  const edgeOf = (sourceNode: number, loopDepth: number, target: number): number => {
+    const entry = locate(target);
+    return entry.node === sourceNode
+      ? entry.local
+      : addBridge(sourceNode, loopDepth, entry.node, entry.local);
+  };
+
+  const retarget = (sourceNode: number, targetGlobal: number): IrTerminator => {
+    const entry = locate(targetGlobal);
+    return entry.node === sourceNode
+      ? { op: 'JMP', targetBlock: entry.local }
+      : { op: 'MESH_JUMP', targetNodeId: entry.node, targetBlock: entry.local };
   };
 
   for (const original of fn.blocks) {
-    const sourceNode = globalToNode(original.id);
+    const sourceNode = locate(original.id).node;
     const copy = blocks[sourceNode]![located.get(original.id)!.local]!;
     const depth = loopDepths.get(original.id) ?? original.loopDepth;
     const term = original.terminator;
     switch (term.op) {
       case 'JMP':
-        copy.terminator = retarget(original, sourceNode, term.targetBlock);
+        copy.terminator = retarget(sourceNode, term.targetBlock);
         break;
       case 'JMP_IF_FALSE': {
-        const thenNode = globalToNode(term.thenBlock);
-        const elseNode = globalToNode(term.elseBlock);
-        const thenBlock =
-          thenNode === sourceNode
-            ? located.get(term.thenBlock)!.local
-            : addBridge(sourceNode, depth, thenNode, located.get(term.thenBlock)!.local);
-        const elseBlock =
-          elseNode === sourceNode
-            ? located.get(term.elseBlock)!.local
-            : addBridge(sourceNode, depth, elseNode, located.get(term.elseBlock)!.local);
         copy.terminator = {
           op: 'JMP_IF_FALSE',
           condSlot: term.condSlot,
-          thenBlock,
-          elseBlock,
+          thenBlock: edgeOf(sourceNode, depth, term.thenBlock),
+          elseBlock: edgeOf(sourceNode, depth, term.elseBlock),
         };
         break;
       }
       case 'AWAIT': {
-        const resumeNode = globalToNode(term.resumeBlock);
-        const resumeBlock =
-          resumeNode === sourceNode
-            ? located.get(term.resumeBlock)!.local
-            : addBridge(
-                sourceNode,
-                depth,
-                resumeNode,
-                located.get(term.resumeBlock)!.local,
-              );
         copy.terminator = {
           op: 'AWAIT',
           dstSlot: term.dstSlot,
           promiseSlot: term.promiseSlot,
-          resumeBlock,
+          resumeBlock: edgeOf(sourceNode, depth, term.resumeBlock),
         };
         break;
       }
       case 'END_FINALLY': {
-        const nextNode = globalToNode(term.nextBlock);
-        const nextBlock =
-          nextNode === sourceNode
-            ? located.get(term.nextBlock)!.local
-            : addBridge(
-                sourceNode,
-                depth,
-                nextNode,
-                located.get(term.nextBlock)!.local,
-              );
-        copy.terminator = { op: 'END_FINALLY', nextBlock };
+        copy.terminator = { op: 'END_FINALLY', nextBlock: edgeOf(sourceNode, depth, term.nextBlock) };
         break;
       }
       case 'MESH_JUMP':
-        copy.terminator = retarget(original, sourceNode, term.targetBlock);
+        copy.terminator = retarget(sourceNode, term.targetBlock);
         break;
       case 'RET':
       case 'THROW':

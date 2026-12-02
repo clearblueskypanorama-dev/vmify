@@ -45,19 +45,20 @@ export interface CompileOptions {
 
 export { collectUsedOpcodes };
 
+function validateOrThrow(functions: readonly VmFunction[], label: string): void {
+  const issues = validateProgram({ functions });
+  if (issues.length === 0) return;
+  const first = issues[0]!;
+  throw new Error(
+    `${label} produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+  );
+}
+
 export function compileModule(module: ModuleIR, options: CompileOptions = {}): VmProgram {
   const fuse = options.fuse ?? true;
   const enabledSuperops = fuse ? new Set<string>(PHASE1_SUPEROPS) : new Set<string>();
   const functions = module.functions.map((fn) => compileFunction(module, fn, enabledSuperops));
-  if (options.validate !== false) {
-    const issues = validateProgram({ functions });
-    if (issues.length > 0) {
-      const first = issues[0]!;
-      throw new Error(
-        `backend produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
-      );
-    }
-  }
+  if (options.validate !== false) validateOrThrow(functions, 'backend');
   return { functions };
 }
 
@@ -81,15 +82,7 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     const rewritten = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
     return compileMeshFunction(module, fn, rewritten.nodes, enabled);
   });
-  if (options.validate !== false) {
-    const issues = validateProgram({ functions });
-    if (issues.length > 0) {
-      const first = issues[0]!;
-      throw new Error(
-        `mesh backend produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
-      );
-    }
-  }
+  if (options.validate !== false) validateOrThrow(functions, 'mesh backend');
   return { functions };
 }
 
@@ -115,13 +108,7 @@ export class RegisterBackend implements VmBackend {
       ? new Set(superops.patterns.map((pattern) => pattern.name))
       : new Set<string>();
     const compiled = assignment.functions.map((fn) => compileFunction(module, fn, enabled));
-    const issues = validateProgram({ functions: compiled });
-    if (issues.length > 0) {
-      const first = issues[0]!;
-      throw new Error(
-        `RegisterBackend node ${String(assignment.nodeId)} produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
-      );
-    }
+    validateOrThrow(compiled, `RegisterBackend node ${String(assignment.nodeId)}`);
 
     const usedOpcodes = collectUsedOpcodes({ functions: compiled });
     const blockOffsets = new Map<string, number>();
@@ -156,6 +143,50 @@ export class RegisterBackend implements VmBackend {
   }
 }
 
+interface BlockEmission {
+  readonly module: ModuleIR;
+  readonly fn: FunctionIR;
+  readonly assembler: Assembler;
+  readonly labels: ReadonlyMap<number, number>;
+  readonly reads: ReadonlyMap<number, number> | undefined;
+  readonly enabledSuperops: ReadonlySet<string>;
+  readonly labelFor: (targetId: number, blockId: number) => number;
+  readonly emitTerminator: (terminator: IrTerminator, blockId: number) => void;
+  /** Prefix for "missing label" errors; the mesh path names its nodes. */
+  readonly errorPrefix?: string;
+}
+
+/**
+ * Places labels and emits every block of `fn`, with superoperator fusion when
+ * `reads` is present. Single-node and per-node emission differ only in how
+ * cross-block targets and terminators resolve, so both share this loop.
+ */
+function emitBlocks(emission: BlockEmission): void {
+  const { module, fn, assembler, labels, reads, enabledSuperops, labelFor, emitTerminator } =
+    emission;
+  const prefix = emission.errorPrefix ?? '';
+  for (let index = 0; index < fn.blocks.length; index++) {
+    const block = fn.blocks[index]!;
+    const label = labels.get(block.id);
+    if (label === undefined) {
+      throw new Error(`${prefix}missing label for block ${String(block.id)}`);
+    }
+    assembler.place(label);
+    const nextBlockId = index + 1 < fn.blocks.length ? fn.blocks[index + 1]!.id : null;
+    const emitOne = (op: IrOp): void => emitOp(assembler, module, fn, block.id, op);
+    if (reads !== undefined) {
+      emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
+        emitOp: emitOne,
+        emitTerminator: (terminator) => emitTerminator(terminator, block.id),
+        labelFor: (targetId) => labelFor(targetId, block.id),
+      });
+    } else {
+      for (const op of block.ops) emitOne(op);
+      emitTerminator(block.terminator, block.id);
+    }
+  }
+}
+
 function compileFunction(
   module: ModuleIR,
   fn: FunctionIR,
@@ -171,23 +202,17 @@ function compileFunction(
   for (const block of fn.blocks) labels.set(block.id, assembler.label());
   const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
 
-  for (let index = 0; index < fn.blocks.length; index++) {
-    const block = fn.blocks[index]!;
-    const label = labels.get(block.id);
-    if (label === undefined) throw new Error(`missing label for block ${String(block.id)}`);
-    assembler.place(label);
-    if (reads !== undefined) {
-      const nextBlockId = index + 1 < fn.blocks.length ? fn.blocks[index + 1]!.id : null;
-      emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
-        emitOp: (op) => emitOp(assembler, module, fn, block.id, op),
-        emitTerminator: (terminator) => emitTerminator(assembler, fn, block.id, terminator, labels),
-        labelFor: (targetId) => labelFor(labels, targetId, fn, block.id),
-      });
-    } else {
-      for (const op of block.ops) emitOp(assembler, module, fn, block.id, op);
-      emitTerminator(assembler, fn, block.id, block.terminator, labels);
-    }
-  }
+  emitBlocks({
+    module,
+    fn,
+    assembler,
+    labels,
+    reads,
+    enabledSuperops,
+    labelFor: (targetId, blockId) => labelFor(labels, targetId, fn, blockId),
+    emitTerminator: (terminator, blockId) =>
+      emitTerminator(assembler, fn, blockId, terminator, labels),
+  });
 
   const blocks = fn.blocks.map((block) => ({
     id: block.id,
@@ -240,45 +265,27 @@ function compileMeshFunction(
   const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
 
   views.forEach((view, nodeIndex) => {
-    const assembler = assemblers[nodeIndex]!;
-    const labels = labelsByNode[nodeIndex]!;
-    for (let index = 0; index < view.fn.blocks.length; index++) {
-      const block = view.fn.blocks[index]!;
-      const label = labels.get(block.id);
-      if (label === undefined) {
-        throw new Error(`mesh: missing label for block ${String(block.id)}`);
-      }
-      assembler.place(label);
-      const nextBlockId =
-        index + 1 < view.fn.blocks.length ? view.fn.blocks[index + 1]!.id : null;
-      if (reads !== undefined) {
-        emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
-          emitOp: (op) => emitOp(assembler, module, view.fn, block.id, op),
-          emitTerminator: (terminator) =>
-            emitMeshTerminator(
-              assembler,
-              view.fn,
-              block.id,
-              terminator,
-              labels,
-              labelsByNode,
-              nodeIndex,
-            ),
-          labelFor: (targetId) => labelFor(labels, targetId, view.fn, block.id),
-        });
-      } else {
-        for (const op of block.ops) emitOp(assembler, module, view.fn, block.id, op);
+    emitBlocks({
+      module,
+      fn: view.fn,
+      assembler: assemblers[nodeIndex]!,
+      labels: labelsByNode[nodeIndex]!,
+      reads,
+      enabledSuperops,
+      errorPrefix: 'mesh: ',
+      labelFor: (targetId, blockId) =>
+        labelFor(labelsByNode[nodeIndex]!, targetId, view.fn, blockId),
+      emitTerminator: (terminator, blockId) =>
         emitMeshTerminator(
-          assembler,
+          assemblers[nodeIndex]!,
           view.fn,
-          block.id,
-          block.terminator,
-          labels,
+          blockId,
+          terminator,
+          labelsByNode[nodeIndex]!,
           labelsByNode,
           nodeIndex,
-        );
-      }
-    }
+        ),
+    });
   });
 
   const handlersByNode: VmHandler[][] = views.map(() => []);

@@ -473,8 +473,11 @@ class ScopeBuilder {
 
   private visitClass(node: AstNode, scopeId: number): void {
     const classScope = this.createScope('class', scopeId, this.currentScope(scopeId).functionId, true);
+    // A class body always has an inner binding for its own name, so
+    // `class A { m() { return A; } }` resolves to the class even after the outer
+    // `A` binding is reassigned.
     const id = asNode(node.id);
-    if (node.type === 'ClassExpression' && id !== undefined) {
+    if (id !== undefined) {
       this.declare(classScope, String(id.name), 'class');
     }
     const superClass = asNode(node.superClass);

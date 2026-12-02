@@ -145,6 +145,7 @@ flowchart TD
   - **ISA 단일 선언·검증 완료(2026-12-01):** `packages/core/src/isa/`에 opcode 표(operand kind 포함)와 구조 검증기를 두어, opcode 추가 시 핸들러 누락이 빌드 실패가 된다. 상세는 [IR.md](./IR.md) §5.1.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).
+  - **스코프 오라클(2026-12-02):** `eslint-scope` 차등 비교 + 네이티브 `Function.length` + 동작 관찰로 검증한다. 이 오라클이 `switch` 스코프, 명명 함수 표현식, 구조분해 `paramCount`, 클래스 내부 이름 바인딩 누락을 실제로 잡았다.
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
   - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치 및 `decode/dispatch/slot/key` 비용 분해표 산출 → [BENCH_GATES.md](./BENCH_GATES.md) §2.3 상한 통과, 프리셋 목표치 확정.

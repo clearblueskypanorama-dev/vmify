@@ -16,5 +16,8 @@
   },
   "dependencies": {
     "oxc-parser": "^0.72.0"
+  },
+  "devDependencies": {
+    "eslint-scope": "^9.1.2"
   }
 }

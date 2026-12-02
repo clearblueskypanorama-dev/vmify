@@ -142,11 +142,14 @@ describe('@vmify/core scope analysis', () => {
     expect(graph.references.filter((reference) => reference.name === 'bar')).toHaveLength(1);
   });
 
-  it('resolves class names through the class binding', () => {
+  it('resolves class names through the inner class binding', () => {
     const graph = analyze('class A { m() { return A; } }');
     const a = graph.bindings.filter((binding) => binding.name === 'A');
-    expect(a).toHaveLength(1);
-    expect(resolveOf(graph, 'A')).toBe(a[0]!.id);
+    expect(a).toHaveLength(2);
+    const outer = a.find((binding) => graph.scopes[binding.scopeId]!.kind === 'global')!;
+    const inner = a.find((binding) => graph.scopes[binding.scopeId]!.kind === 'class')!;
+    expect(outer.id).not.toBe(inner.id);
+    expect(resolveOf(graph, 'A')).toBe(inner.id);
   });
 
   it('gives switch case bodies their own block scope', () => {

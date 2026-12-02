@@ -169,6 +169,8 @@ export interface ExceptionEntry {
 - **TDZ는 플래그만 기록한다.** `LOAD_UNINIT`/`CHECK_TDZ` 삽입 위치는 문장 순서가 필요하므로 lowering이 결정한다.
 - `super`, `with`, `import.meta`는 모델링하지 않고 `diagnostics`에 남긴다.
 
+**검증**: `eslint-scope`(ESLint의 ESTree 스코프 참조 구현)를 차등 오라클로 쓴다. 이름별 바인딩·참조·미해석 개수를 비교하며, 선언 식별자를 참조에서 제외하고 `range`를 주입해야 한다. `eslint-scope`가 모델링하지 않는 `fn.length`는 네이티브 `Function.length`로, `for (let)` 반복 신선도·mapped arguments·화살표 `this`는 네이티브 실행 관찰로 검증한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

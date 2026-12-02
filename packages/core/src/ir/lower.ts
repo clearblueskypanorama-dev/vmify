@@ -484,9 +484,93 @@ class FunctionBuilder {
         return this.lowerUpdate(node);
       case 'CallExpression':
         return this.lowerCall(node);
+      case 'ObjectExpression':
+        return this.lowerObject(node);
+      case 'ArrayExpression':
+        return this.lowerArray(node);
+      case 'MemberExpression':
+        return this.lowerMember(node);
       default:
         throw new UnsupportedSyntaxError(node.type, startOf(node), 'not lowered in v0');
     }
+  }
+
+  private contiguous(values: readonly number[]): number {
+    const start = this.alloc();
+    values.forEach((value, index) => {
+      this.emit({ op: 'MOV', dst: start + index, src: value });
+    });
+    return start;
+  }
+
+  private propertyKey(node: AstNode | undefined): number {
+    if (node === undefined) throw new UnsupportedSyntaxError('Property', 0, 'missing key');
+    if (node.type === 'Identifier') {
+      return this.constantSlot({ kind: 'string', value: String(node.name) });
+    }
+    if (node.type === 'Literal') {
+      if (typeof node.value === 'string') return this.constantSlot({ kind: 'string', value: node.value });
+      if (typeof node.value === 'number') return this.constantSlot({ kind: 'number', value: node.value });
+      if (typeof node.bigint === 'string') return this.constantSlot({ kind: 'bigint', value: node.bigint });
+    }
+    throw new UnsupportedSyntaxError(node.type, startOf(node), 'unsupported property key');
+  }
+
+  private memberKey(member: AstNode): number {
+    if (member.computed === true) return this.lowerExpression(asNode(member.property)!);
+    return this.propertyKey(asNode(member.property));
+  }
+
+  private lowerObject(node: AstNode): number {
+    const dst = this.alloc();
+    this.emit({ op: 'OBJ_NEW', dst });
+    for (const property of asNodes(node.properties)) {
+      if (property.type !== 'Property') {
+        throw new UnsupportedSyntaxError(property.type, startOf(property), 'spread is not supported');
+      }
+      if (property.kind !== 'init') {
+        throw new UnsupportedSyntaxError(property.type, startOf(property), `${String(property.kind)} property`);
+      }
+      if (property.method === true) {
+        throw new UnsupportedSyntaxError(property.type, startOf(property), 'method shorthand');
+      }
+      const key =
+        property.computed === true
+          ? this.lowerExpression(asNode(property.key)!)
+          : this.propertyKey(asNode(property.key));
+      const value = this.lowerExpression(asNode(property.value)!);
+      this.emit({ op: 'SET_PROP', obj: dst, key, val: value });
+    }
+    return dst;
+  }
+
+  private lowerArray(node: AstNode): number {
+    const rawElements = node.elements;
+    const elements = asNodes(rawElements);
+    if (Array.isArray(rawElements) && rawElements.length !== elements.length) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'array hole');
+    }
+    for (const element of elements) {
+      if (element.type === 'SpreadElement') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread element');
+      }
+    }
+    const values = elements.map((element) => this.lowerExpression(element));
+    const start = this.contiguous(values);
+    const dst = this.alloc();
+    this.emit({ op: 'ARR_NEW', dst, count: values.length, startSlot: start });
+    return dst;
+  }
+
+  private lowerMember(node: AstNode): number {
+    if (node.optional === true) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional chaining');
+    }
+    const object = this.lowerExpression(asNode(node.object)!);
+    const key = this.memberKey(node);
+    const dst = this.alloc();
+    this.emit({ op: 'GET_PROP', dst, obj: object, key });
+    return dst;
   }
 
   private lowerLiteral(node: AstNode): number {
@@ -552,6 +636,16 @@ class FunctionBuilder {
       this.lowerExpression(argument);
       return this.constantSlot({ kind: 'undefined' });
     }
+    if (operator === 'delete') {
+      if (argument.type !== 'MemberExpression') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'delete of a non-member');
+      }
+      const object = this.lowerExpression(asNode(argument.object)!);
+      const key = this.memberKey(argument);
+      const dst = this.alloc();
+      this.emit({ op: 'DEL_PROP', dst, obj: object, key });
+      return dst;
+    }
     if (operator === 'typeof' && argument.type === 'Identifier') {
       const reference = this.references.get(startOf(argument));
       if (reference !== undefined && reference.bindingId === null) {
@@ -576,6 +670,13 @@ class FunctionBuilder {
 
   private lowerBinary(node: AstNode): number {
     const operator = String(node.operator);
+    if (operator === 'in') {
+      const key = this.lowerExpression(asNode(node.left)!);
+      const object = this.lowerExpression(asNode(node.right)!);
+      const dst = this.alloc();
+      this.emit({ op: 'IN', dst, key, obj: object });
+      return dst;
+    }
     const opcode = BINARY_OP[operator];
     if (opcode === undefined) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `binary operator ${operator}`);
@@ -657,8 +758,12 @@ class FunctionBuilder {
 
   private lowerUpdate(node: AstNode): number {
     const argument = asNode(node.argument);
-    if (argument === undefined || argument.type !== 'Identifier') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'update target must be an identifier');
+    if (argument === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing update target');
+    }
+    if (argument.type === 'MemberExpression') return this.lowerMemberUpdate(node, argument);
+    if (argument.type !== 'Identifier') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'update target must be an identifier or member');
     }
     const target = this.assignableSlot(argument);
     const increment = node.operator === '++';
@@ -674,11 +779,55 @@ class FunctionBuilder {
     return dst;
   }
 
+  private lowerMemberUpdate(node: AstNode, member: AstNode): number {
+    const object = this.lowerExpression(asNode(member.object)!);
+    const key = this.memberKey(member);
+    const current = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: current, obj: object, key });
+    const increment = node.operator === '++';
+    const dst = this.alloc();
+    this.emit(
+      node.prefix === true
+        ? { op: increment ? 'INC' : 'DEC', target: current }
+        : { op: increment ? 'POST_INC' : 'POST_DEC', dst, target: current },
+    );
+    this.emit({ op: 'SET_PROP', obj: object, key, val: current });
+    if (node.prefix === true) {
+      this.emit({ op: 'MOV', dst, src: current });
+    }
+    return dst;
+  }
+
+  private lowerMemberAssignment(node: AstNode, member: AstNode): number {
+    const operator = String(node.operator);
+    const object = this.lowerExpression(asNode(member.object)!);
+    const key = this.memberKey(member);
+    if (operator === '=') {
+      const value = this.lowerExpression(asNode(node.right)!);
+      this.emit({ op: 'SET_PROP', obj: object, key, val: value });
+      return value;
+    }
+    const opcode = BINARY_OP[operator.slice(0, -1)];
+    if (opcode === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), `assignment operator ${operator}`);
+    }
+    const current = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: current, obj: object, key });
+    const right = this.lowerExpression(asNode(node.right)!);
+    const value = this.alloc();
+    this.emit({ op: opcode, dst: value, a: current, b: right } as IrOp);
+    this.emit({ op: 'SET_PROP', obj: object, key, val: value });
+    return value;
+  }
+
   private lowerAssignment(node: AstNode): number {
     const operator = String(node.operator);
     const left = asNode(node.left);
+    if (left !== undefined && left.type === 'MemberExpression') {
+      return this.lowerMemberAssignment(node, left);
+    }
     if (left === undefined || left.type !== 'Identifier') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'assignment target must be an identifier');
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'assignment target must be an identifier or member');
     }
     const reference = this.references.get(startOf(left));
     if (reference === undefined) {
@@ -765,10 +914,7 @@ class FunctionBuilder {
       }
     }
     const values = args.map((argument) => this.lowerExpression(argument));
-    const argStart = this.alloc();
-    values.forEach((value, index) => {
-      this.emit({ op: 'MOV', dst: argStart + index, src: value });
-    });
+    const argStart = this.contiguous(values);
     const dst = this.alloc();
     this.emit({ op: 'CALL_DIRECT', dst, fnId, argCount: values.length, argStartSlot: argStart });
     return dst;

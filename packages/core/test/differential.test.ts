@@ -158,6 +158,29 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'early return',
     code: 'function f(n) { if (n < 0) return "neg"; return "pos"; } out = f(1);',
   },
+
+  // objects, arrays and properties
+  { name: 'array literal length', code: 'out = [1, 2, 3].length;' },
+  { name: 'array index read', code: 'out = [10, 20][1];' },
+  { name: 'array index write', code: 'let a = [1, 2, 3]; a[1] = 5; out = a[1];' },
+  { name: 'array compound assignment', code: 'let a = [1]; a[0] += 2; out = a[0];' },
+  { name: 'object property read', code: 'let o = { a: 1 }; out = o.a;' },
+  { name: 'object property write', code: 'let o = { a: 1 }; o.a = 2; out = o.a;' },
+  { name: 'computed member write', code: 'let o = {}; o["k"] = 3; out = o.k;' },
+  { name: 'numeric key round trip', code: 'let o = {}; o[1] = "x"; out = o[1];' },
+  { name: 'nested property read', code: 'let o = { a: { b: 2 } }; out = o.a.b;' },
+  { name: 'shorthand property', code: 'let a = 4; let o = { a }; out = o.a;' },
+  { name: 'in operator', code: 'out = "x" in { x: 1 };' },
+  { name: 'delete removes property', code: 'let o = { a: 1 }; delete o.a; out = "a" in o;' },
+  { name: 'deleted property reads undefined', code: 'let o = { a: 1 }; delete o.a; out = o.a;' },
+  { name: 'string length', code: 'out = "abc".length;' },
+  { name: 'member postfix increment', code: 'let o = { a: 1 }; o.a++; out = o.a;' },
+  { name: 'member postfix result', code: 'let o = { a: 1 }; out = o.a++;' },
+  { name: 'member prefix increment', code: 'let o = { a: 1 }; out = ++o.a;' },
+  { name: 'computed key from variable', code: 'let o = { x: 1 }; let k = "x"; out = o[k];' },
+  { name: 'typeof object literal', code: 'out = typeof { a: 1 };' },
+  { name: 'null property read throws', code: 'out = null.x;' },
+  { name: 'undefined property read throws', code: 'let o; out = o.x;' },
 ];
 
 describe('differential: native vs lowered VM', () => {

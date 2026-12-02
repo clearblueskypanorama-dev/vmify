@@ -85,6 +85,12 @@ export const OPS = {
   POST_INC: { id: 51, operands: ['W', 'RW'], flow: 'next' },
   POST_DEC: { id: 52, operands: ['W', 'RW'], flow: 'next' },
   THROW: { id: 53, operands: ['R'], flow: 'throw' },
+  OBJ_NEW: { id: 54, operands: ['W'], flow: 'next' },
+  ARR_NEW: { id: 55, operands: ['W', 'I', 'N'], flow: 'next' },
+  GET_PROP: { id: 56, operands: ['W', 'R', 'R'], flow: 'next' },
+  SET_PROP: { id: 57, operands: ['R', 'R', 'R', 'I'], flow: 'next' },
+  DEL_PROP: { id: 58, operands: ['W', 'R', 'R', 'I'], flow: 'next' },
+  IN: { id: 59, operands: ['W', 'R', 'R'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

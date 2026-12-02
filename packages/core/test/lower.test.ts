@@ -208,7 +208,8 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('out = console.log(1);')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const f = () => 1;')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('out = {};')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = [1, , 3];')).toBeInstanceOf(UnsupportedSyntaxError);
   });
 
   it('rejects script source type', () => {

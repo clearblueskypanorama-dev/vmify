@@ -121,6 +121,30 @@ export class Assembler {
     return this.emit(Op.THROW, src);
   }
 
+  objNew(dst: number): this {
+    return this.emit(Op.OBJ_NEW, dst);
+  }
+
+  arrNew(dst: number, count: number, startSlot: number): this {
+    return this.emit(Op.ARR_NEW, dst, count, startSlot);
+  }
+
+  getProp(dst: number, obj: number, key: number): this {
+    return this.emit(Op.GET_PROP, dst, obj, key);
+  }
+
+  setProp(obj: number, key: number, value: number, strict: boolean): this {
+    return this.emit(Op.SET_PROP, obj, key, value, strict ? 1 : 0);
+  }
+
+  delProp(dst: number, obj: number, key: number, strict: boolean): this {
+    return this.emit(Op.DEL_PROP, dst, obj, key, strict ? 1 : 0);
+  }
+
+  hasProp(dst: number, key: number, obj: number): this {
+    return this.emit(Op.IN, dst, key, obj);
+  }
+
   len(dst: number, obj: number): this {
     return this.emit(Op.LEN, dst, obj);
   }

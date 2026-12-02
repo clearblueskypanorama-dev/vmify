@@ -494,6 +494,60 @@ export function runVm(
       case Op.THROW: {
         throw slots[code[pc + 1]!];
       }
+      case Op.OBJ_NEW: {
+        slots[code[pc + 1]!] = {};
+        pc += 2;
+        break;
+      }
+      case Op.ARR_NEW: {
+        const count = code[pc + 2]!;
+        const start = code[pc + 3]!;
+        const array: unknown[] = [];
+        for (let i = 0; i < count; i++) array.push(slots[start + i]);
+        slots[code[pc + 1]!] = array;
+        pc += 4;
+        break;
+      }
+      case Op.GET_PROP: {
+        const target = slots[code[pc + 2]!];
+        const key = slots[code[pc + 3]!] as PropertyKey;
+        if (target === null || target === undefined) {
+          throw new TypeError(`Cannot read properties of ${String(target)} (reading '${String(key)}')`);
+        }
+        slots[code[pc + 1]!] = (target as Record<PropertyKey, unknown>)[key];
+        pc += 4;
+        break;
+      }
+      case Op.SET_PROP: {
+        const target = slots[code[pc + 1]!];
+        const key = slots[code[pc + 2]!] as PropertyKey;
+        const value = slots[code[pc + 3]!];
+        const strict = code[pc + 4]! !== 0;
+        if (!Reflect.set(target as object, key, value) && strict) {
+          throw new TypeError(`Cannot assign to read only property '${String(key)}'`);
+        }
+        pc += 5;
+        break;
+      }
+      case Op.DEL_PROP: {
+        const target = slots[code[pc + 2]!];
+        const key = slots[code[pc + 3]!] as PropertyKey;
+        const strict = code[pc + 4]! !== 0;
+        const deleted = Reflect.deleteProperty(target as object, key);
+        if (!deleted && strict) {
+          throw new TypeError(`Cannot delete property '${String(key)}'`);
+        }
+        slots[code[pc + 1]!] = deleted;
+        pc += 5;
+        break;
+      }
+      case Op.IN: {
+        const key = slots[code[pc + 2]!] as PropertyKey;
+        const target = slots[code[pc + 3]!];
+        slots[code[pc + 1]!] = Reflect.has(target as object, key);
+        pc += 4;
+        break;
+      }
       default: {
         assertNever(op);
       }    }

@@ -146,6 +146,24 @@ function emitOp(
     case 'POST_DEC':
       assembler.postDec(op.dst, op.target);
       return;
+    case 'OBJ_NEW':
+      assembler.objNew(op.dst);
+      return;
+    case 'ARR_NEW':
+      assembler.arrNew(op.dst, op.count, op.startSlot);
+      return;
+    case 'GET_PROP':
+      assembler.getProp(op.dst, op.obj, op.key);
+      return;
+    case 'SET_PROP':
+      assembler.setProp(op.obj, op.key, op.val, fn.strict);
+      return;
+    case 'DEL_PROP':
+      assembler.delProp(op.dst, op.obj, op.key, fn.strict);
+      return;
+    case 'IN':
+      assembler.hasProp(op.dst, op.key, op.obj);
+      return;
     case 'CALL_DIRECT':
       assembler.callDirect(op.dst, op.fnId, op.argCount, op.argStartSlot);
       return;

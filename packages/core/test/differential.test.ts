@@ -346,6 +346,80 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'function expression sees an uninitialized binding',
     code: 'let f = function () { return x; }; try { f(); } catch (e) { out = e.constructor.name; } let x = 1;',
   },
+
+  // destructuring
+  { name: 'object destructuring', code: 'let { a, b } = { a: 1, b: 2 }; out = a + b;' },
+  { name: 'object destructuring renames', code: 'let { a: x, b: y } = { a: 3, b: 4 }; out = x * y;' },
+  { name: 'nested object destructuring', code: 'let { a: { b } } = { a: { b: 5 } }; out = b;' },
+  {
+    name: 'array destructuring',
+    code: 'let [a, b, c] = [1, 2, 3]; out = a + ":" + b + ":" + c;',
+  },
+  { name: 'array destructuring skips holes', code: 'let [a, , c] = [1, 2, 3]; out = a + c;' },
+  { name: 'array destructuring reads a string', code: 'let [a, b] = "hi"; out = a + b;' },
+  {
+    name: 'object default applies only when undefined',
+    code: 'let { a = 5, b = a + 1 } = { a: 2 }; out = a + "," + b;',
+  },
+  { name: 'nested default', code: 'let { a: { b } = { b: 9 } } = {}; out = b;' },
+  {
+    name: 'default source is evaluated lazily',
+    code: 'let log = ""; function note() { log += "n"; return 1; } let { a = note() } = { a: 0 }; out = a + ":" + log;',
+  },
+  {
+    name: 'computed destructuring key',
+    code: 'let log = ""; let k = "a"; let { [k]: v } = { a: 4 }; out = v;',
+  },
+  {
+    name: 'destructuring evaluates the source once',
+    code: 'let n = 0; function src() { n += 1; return { a: 1, b: 2 }; } let { a, b } = src(); out = n + ":" + (a + b);',
+  },
+  { name: 'var destructuring', code: 'var { a } = { a: 7 }; out = a;' },
+  { name: 'const destructuring', code: 'const { a } = { a: 8 }; out = a;' },
+  {
+    name: 'destructured binding captured by a closure',
+    code: 'let { a } = { a: 1 }; let f = () => a; a = 2; out = f();',
+  },
+  {
+    name: 'destructured binding is in TDZ for its own default',
+    code: 'try { let { a = a } = {}; } catch (e) { out = e.constructor.name; }',
+  },
+  {
+    name: 'pattern parameter',
+    code: 'function f({ x, y }) { return x * y; } out = f({ x: 2, y: 3 });',
+  },
+  {
+    name: 'array pattern parameter',
+    code: 'function f([a, b]) { return a - b; } out = f([5, 2]);',
+  },
+  {
+    name: 'default parameter',
+    code: 'function f(a, b = a + 1) { return b; } out = f(2); out2 = f(2, 9);',
+  },
+  {
+    name: 'default parameter with a pattern',
+    code: 'function f({ x = 1 } = {}) { return x; } out = f(); out2 = f({ x: 4 });',
+  },
+  {
+    name: 'later parameter is in TDZ inside a default',
+    code: 'function f(a = b, b = 2) { return a; } try { f(); } catch (e) { out = e.constructor.name; }',
+  },
+  {
+    name: 'pattern parameter sees an earlier parameter',
+    code: 'function f(a, { b = a * 2 } = {}) { return b; } out = f(3);',
+  },
+  {
+    name: 'destructured parameter captured by a closure',
+    code: 'function f({ a }) { return () => a; } out = f({ a: 6 })();',
+  },
+  {
+    name: 'catch parameter pattern',
+    code: 'try { throw { message: "boom" }; } catch ({ message }) { out = message; }',
+  },
+  {
+    name: 'catch array pattern',
+    code: 'try { throw [4, 5]; } catch ([a, b]) { out = a + b; }',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

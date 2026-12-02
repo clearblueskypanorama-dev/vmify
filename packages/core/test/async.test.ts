@@ -178,6 +178,14 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async arrow keeps the enclosing this',
     code: 'let o = { x: 7, m: function () { return (async () => { await null; return this.x; })(); } }; __done = o.m();',
   },
+  {
+    name: 'destructuring after await',
+    code: 'async function f() { let { a } = await { a: 3 }; return a; } __done = f();',
+  },
+  {
+    name: 'pattern parameter in an async function',
+    code: 'async function f({ a = 2 } = {}) { await null; return a; } __done = f();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

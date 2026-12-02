@@ -198,7 +198,13 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('switch (1) { default: out = 1; }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('for (const x of []) {}')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('const { a } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const { a, ...rest } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const [first, ...rest] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const [, ...rest] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('function f(...args) { return args; }')).toBeInstanceOf(
+      UnsupportedSyntaxError,
+    );
+    expect(unsupported('[a, b] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const f = function g() { return 1; };')).toBeInstanceOf(
       UnsupportedSyntaxError,

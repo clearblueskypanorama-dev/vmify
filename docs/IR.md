@@ -67,6 +67,8 @@ export interface ExceptionEntry {
 
 `ExceptionEntry[]`는 **선언 형태**이고, 백엔드는 여기서 런타임 조회 구조를 파생한다. 중첩 범위를 매번 선형 탐색하지 않도록 각 블록을 **가장 안쪽** 엔트리에 매핑한 `blockOwner`와, 엔트리마다 바깥 엔트리를 가리키는 `outer`를 만든다. `THROW`는 던진 블록으로 O(1) 조회하고 전파는 `outer`를 따라간다. 블록이 try 경계를 가로지르면(호출·`AWAIT` 포함) 분할한다. 근거는 [VM_REFERENCE.md](./VM_REFERENCE.md) §5.
 
+**매개변수 슬롯 규약:** 프레임은 인자를 슬롯 `0..totalParams-1`에 그대로 복사한다. 매개변수가 전부 단순 식별자면 각 바인딩이 그 슬롯을 직접 쓰고(`paramCount === totalParams`), 패턴이나 기본값이 하나라도 있으면 그 슬롯은 **staging**으로만 쓰고 본문 진입 전에 구조분해해 별도 바인딩 슬롯에 쓴다. 후자에서 `paramCount`는 `fn.length`만 뜻하며 슬롯 수와는 무관하다. 근거는 [VM_REFERENCE.md](./VM_REFERENCE.md) §7.
+
 ---
 
 ## 3. IR Opcode 의미표 (Semantics Table)

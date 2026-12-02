@@ -6,9 +6,10 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  *
  * Supported: expressions, variables and TDZ, control flow, objects/arrays,
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
- * native constructors, async functions, and anonymous function expressions and
- * arrows. Named function expressions, classes, destructuring, `for-of` and
- * template literals are rejected with `UnsupportedSyntaxError`.
+ * native constructors, async functions, anonymous function expressions and
+ * arrows, and destructuring in declarations, parameters and `catch`. Rest
+ * elements, assignment destructuring, named function expressions, classes,
+ * `for-of` and template literals are rejected with `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -125,6 +126,9 @@ class FunctionBuilder {
   private undefinedRegister: number | null = null;
   private isAsync = false;
   private isArrow = false;
+  /** Parameters destructured by the prologue; they start in TDZ until written. */
+  private stagedParams = false;
+  private readonly paramTdz = new Set<number>();
 
   constructor(
     private readonly module: ModuleBuilder,
@@ -147,13 +151,27 @@ class FunctionBuilder {
     isAsync = false,
     isArrow = false,
     bodyExpression: AstNode | undefined = undefined,
+    params: readonly AstNode[] = [],
   ): FunctionIR {
     this.isAsync = isAsync;
     this.isArrow = isArrow;
     this.current = this.createBlock();
-    // Parameters occupy the first slots, in declaration order.
-    for (const binding of this.scopes.bindings) {
-      if (binding.scopeId === this.scopeId && binding.kind === 'param') this.slotFor(binding);
+    this.stagedParams = params.some((param) => param.type !== 'Identifier');
+    if (this.stagedParams) {
+      // Simple layouts let the frame copy arguments straight into the parameter
+      // slots. A pattern or default needs the raw argument first, so keep slots
+      // 0..totalParams-1 as staging and destructure them in the prologue.
+      for (let index = 0; index < totalParams; index++) this.alloc();
+      for (const binding of this.scopes.bindings) {
+        if (binding.scopeId === this.scopeId && binding.kind === 'param') {
+          this.paramTdz.add(binding.id);
+        }
+      }
+    } else {
+      // Parameters occupy the first slots, in declaration order.
+      for (const binding of this.scopes.bindings) {
+        if (binding.scopeId === this.scopeId && binding.kind === 'param') this.slotFor(binding);
+      }
     }
     // Captured cells arrive through dedicated slots, in the callee's declared order.
     for (const bindingId of this.capturedBindings) {
@@ -162,6 +180,13 @@ class FunctionBuilder {
       this.capturedSlots.push(slot);
     }
     this.initializeScope(this.scopeId);
+    if (this.stagedParams) {
+      // Parameters initialize left to right, so a default may read earlier ones
+      // and a later one is still in TDZ.
+      for (let index = 0; index < params.length; index++) {
+        this.lowerPattern(params[index]!, index, this.scopeId);
+      }
+    }
     if (bodyExpression !== undefined) {
       const value = this.lowerExpression(bodyExpression);
       this.terminate({ op: 'RET', valSlot: value });
@@ -254,7 +279,7 @@ class FunctionBuilder {
       if (this.cellSlots.has(binding.id)) continue;
       const cellSlot = this.alloc();
       this.cellSlots.set(binding.id, cellSlot);
-      if (binding.tdz) {
+      if (binding.tdz || this.paramTdz.has(binding.id)) {
         const hole = this.alloc();
         this.emit({ op: 'LOAD_UNINIT', dst: hole });
         this.emit({ op: 'CELL_NEW', dst: cellSlot, initSrc: hole });
@@ -276,6 +301,12 @@ class FunctionBuilder {
         } else {
           this.emit({ op: 'MOV', dst: this.slotFor(binding), src: temp });
         }
+        continue;
+      }
+      if (this.paramTdz.has(binding.id)) {
+        // The prologue destructures the staged argument into this binding; a cell
+        // was already created with a TDZ value in pass 1.
+        if (cellSlot === undefined) this.emit({ op: 'LOAD_UNINIT', dst: this.slotFor(binding) });
         continue;
       }
       if (cellSlot !== undefined) {
@@ -421,8 +452,8 @@ class FunctionBuilder {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'try without catch or finally');
     }
     const param = handler === undefined ? undefined : asNode(handler.param);
-    if (param !== undefined && param.type !== 'Identifier') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'catch parameter must be an identifier');
+    if (param !== undefined && param.type === 'RestElement') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'catch parameter rest element');
     }
 
     // `finally` is duplicated at each exit rather than run from a shared block.
@@ -449,13 +480,14 @@ class FunctionBuilder {
     }
     if (finalizer !== undefined) this.finallyStack.pop();
 
+    let catchBinding: { slot: number; param: AstNode | undefined } | null = null;
     if (catchBlock !== undefined) {
-      const catchSlot = this.bindCatchBlock(handler!, catchBlock);
+      catchBinding = this.bindCatchBlock(handler!);
       this.exceptions.push({
         tryStartBlock: startId,
         tryEndBlock: lastBodyId,
         catchBlock: catchBlock.id,
-        catchSlot,
+        catchSlot: catchBinding?.slot ?? null,
         finallyBlock: null,
       });
     } else if (rethrowBlock !== undefined) {
@@ -480,6 +512,9 @@ class FunctionBuilder {
         this.currentScopeId = catchScope;
         this.initializeScope(catchScope);
         this.currentScopeId = previousScope;
+        if (catchBinding?.param !== undefined && catchBinding.param.type !== 'Identifier') {
+          this.lowerPattern(catchBinding.param, catchBinding.slot, catchScope);
+        }
       }
       const catchBody = asNode(handler!.body);
       if (catchBody !== undefined) this.lowerStatement(catchBody);
@@ -534,19 +569,23 @@ class FunctionBuilder {
     if (this.reachable) this.terminate({ op: 'THROW', errSlot: exceptionSlot });
   }
 
-  /** Allocates the handler's catch slot and records the parameter binding. */
-  private bindCatchBlock(handler: AstNode, _block: BasicBlock): number | null {
+  /** Allocates the slot that receives the thrown value for the handler. */
+  private bindCatchBlock(handler: AstNode): { slot: number; param: AstNode | undefined } | null {
     const param = asNode(handler.param);
     if (param === undefined) return null;
     const catchScope = this.scopeAt(handler, 'catch');
     if (catchScope === undefined) {
       throw new UnsupportedSyntaxError(handler.type, startOf(handler), 'missing catch scope');
     }
-    const binding = this.bindingByName(catchScope, String(param.name));
-    if (binding === undefined) {
-      throw new UnsupportedSyntaxError(handler.type, startOf(handler), 'missing catch binding');
+    if (param.type === 'Identifier') {
+      const binding = this.bindingByName(catchScope, String(param.name));
+      if (binding === undefined) {
+        throw new UnsupportedSyntaxError(handler.type, startOf(handler), 'missing catch binding');
+      }
+      return { slot: this.slotFor(binding), param };
     }
-    return this.slotFor(binding);
+    // A pattern keeps the raw thrown value here; the handler prologue destructures it.
+    return { slot: this.alloc(), param };
   }
 
   private lowerIf(node: AstNode): void {    const test = this.lowerExpression(asNode(node.test)!);
@@ -715,21 +754,141 @@ class FunctionBuilder {
     const targetScope = kind === 'var' ? this.scopeId : this.currentScopeId;
     for (const declarator of asNodes(node.declarations)) {
       const id = asNode(declarator.id);
-      if (id === undefined || id.type !== 'Identifier') {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), 'only simple identifier declarators');
-      }
-      const binding = this.bindingByName(targetScope, String(id.name));
-      if (binding === undefined) {
-        throw new UnsupportedSyntaxError(node.type, startOf(node), `no binding for ${String(id.name)}`);
+      if (id === undefined) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing declarator');
       }
       const init = asNode(declarator.init);
-      if (init !== undefined) {
-        const value = this.lowerExpression(init);
-        this.writeBinding(binding, value);
-      } else if (kind !== 'var') {
-        this.writeBinding(binding, this.undefinedSlot());
+      if (id.type === 'Identifier') {
+        const binding = this.bindingByName(targetScope, String(id.name));
+        if (binding === undefined) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), `no binding for ${String(id.name)}`);
+        }
+        if (init !== undefined) {
+          const value = this.lowerExpression(init);
+          this.writeBinding(binding, value);
+        } else if (kind !== 'var') {
+          this.writeBinding(binding, this.undefinedSlot());
+        }
+        continue;
       }
+      if (init === undefined) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'destructuring declaration needs an initializer');
+      }
+      this.lowerPattern(id, this.lowerExpression(init), targetScope);
     }
+  }
+
+  /**
+   * Writes a binding pattern from an already evaluated value.
+   *
+   * Array patterns index the source instead of running the iterator protocol:
+   * arrays, strings and array-likes match, arbitrary iterables do not. Rest
+   * elements need a length loop and are rejected for now.
+   */
+  private lowerPattern(pattern: AstNode, value: number, scopeId: number): void {
+    switch (pattern.type) {
+      case 'Identifier': {
+        const binding = this.bindingByName(scopeId, String(pattern.name));
+        if (binding === undefined) {
+          throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), `no binding for ${String(pattern.name)}`);
+        }
+        this.writeBinding(binding, value);
+        return;
+      }
+      case 'AssignmentPattern': {
+        this.lowerPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), scopeId);
+        return;
+      }
+      case 'ObjectPattern': {
+        for (const property of asNodes(pattern.properties)) {
+          if (property.type === 'RestElement') {
+            throw new UnsupportedSyntaxError(property.type, startOf(property), 'object rest element');
+          }
+          if (property.type !== 'Property') {
+            throw new UnsupportedSyntaxError(property.type, startOf(property), 'unsupported object pattern entry');
+          }
+          const key =
+            property.computed === true
+              ? this.lowerExpression(asNode(property.key)!)
+              : this.propertyKey(asNode(property.key));
+          const held = this.alloc();
+          this.emit({ op: 'GET_PROP', dst: held, obj: value, key });
+          const target = asNode(property.value);
+          if (target === undefined) {
+            throw new UnsupportedSyntaxError(property.type, startOf(property), 'missing pattern target');
+          }
+          this.lowerPattern(target, held, scopeId);
+        }
+        return;
+      }
+      case 'ArrayPattern': {
+        const rawElements = pattern.elements;
+        const elements = Array.isArray(rawElements) ? rawElements : [];
+        for (let index = 0; index < elements.length; index++) {
+          const element = asNode(elements[index]);
+          if (element === undefined) continue;
+          if (element.type === 'RestElement') {
+            throw new UnsupportedSyntaxError(element.type, startOf(element), 'array rest element');
+          }
+          const held = this.alloc();
+          this.emit({
+            op: 'GET_PROP',
+            dst: held,
+            obj: value,
+            key: this.constantSlot({ kind: 'number', value: index }),
+          });
+          this.lowerPattern(element, held, scopeId);
+        }
+        return;
+      }
+      case 'RestElement':
+        throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'rest element');
+      default:
+        throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'unsupported binding pattern');
+    }
+  }
+
+  /** `left = right`: the right side runs only when the value is undefined. */
+  private defaultedValue(pattern: AstNode, value: number): number {
+    const fallback = asNode(pattern.right);
+    if (fallback === undefined) {
+      throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'missing default value');
+    }
+    const isUndefined = this.alloc();
+    this.emit({ op: 'SEQ', dst: isUndefined, a: value, b: this.undefinedSlot() });
+    const useDefault = this.createBlock();
+    const useValue = this.createBlock();
+    const join = this.createBlock();
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: isUndefined,
+      thenBlock: useDefault.id,
+      elseBlock: useValue.id,
+    });
+
+    this.current = useDefault;
+    this.reachable = true;
+    const result = this.alloc();
+    const computed = this.lowerExpression(fallback);
+    this.emit({ op: 'MOV', dst: result, src: computed });
+    this.terminate({ op: 'JMP', targetBlock: join.id });
+
+    this.current = useValue;
+    this.reachable = true;
+    this.emit({ op: 'MOV', dst: result, src: value });
+    this.terminate({ op: 'JMP', targetBlock: join.id });
+
+    this.current = join;
+    this.reachable = true;
+    return result;
+  }
+
+  private patternTail(pattern: AstNode): AstNode {
+    const left = asNode(pattern.left);
+    if (left === undefined) {
+      throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'missing default target');
+    }
+    return left;
   }
 
   // ---- expressions --------------------------------------------------------
@@ -913,7 +1072,9 @@ class FunctionBuilder {
       return dst;
     }
     const source = this.slotFor(binding);
-    if (binding.tdz) this.emit({ op: 'CHECK_TDZ', src: source });
+    if (binding.tdz || this.paramTdz.has(binding.id)) {
+      this.emit({ op: 'CHECK_TDZ', src: source });
+    }
     // Copy into a fresh register: a later write must not change a value already read.
     const dst = this.alloc();
     this.emit({ op: 'MOV', dst, src: source });
@@ -1474,6 +1635,7 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         info.isAsync,
         isArrow,
         bodyExpression,
+        asNodes(entry.node.params),
       ),
     );
   }

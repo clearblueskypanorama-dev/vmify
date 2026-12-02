@@ -13,6 +13,7 @@ import {
   type ObfuscatePreset,
   type ObfuscateResult,
 } from './options.js';
+import { normalizeSeed } from './mutation/seed.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import type { VmFunction, VmProgram } from './runtime/types.js';
 
@@ -23,22 +24,8 @@ export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
 export * as mesh from './mesh/index.js';
 export * as mutation from './mutation/index.js';
+export * as pack from './pack/index.js';
 export * as runtime from './runtime/index.js';
-
-function normalizeSeed(seed: number | string | undefined): number {
-  if (typeof seed === 'number' && Number.isFinite(seed)) {
-    return seed >>> 0;
-  }
-  if (typeof seed === 'string') {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < seed.length; i++) {
-      h ^= seed.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    return h >>> 0;
-  }
-  return 0x5f3759df;
-}
 
 function relocateCode(code: Uint16Array, delta: number): Uint16Array {
   const relocated = new Uint16Array(code);

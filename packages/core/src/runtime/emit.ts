@@ -1,9 +1,11 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
+import type { PackedProgram } from '../pack/index.js';
 import { detectRuntimeFeatures } from './features.js';
 import { buildOpcodeCases } from './emit/cases.js';
 import { emitAsyncSupport, emitEntryPoint, emitFrame } from './emit/frame.js';
 import { emitPrelude } from './emit/prelude.js';
 import { serializeFunction } from './emit/serialize.js';
+import { emitUnpackDecoder } from './emit/unpack.js';
 import type { VmProgram } from './types.js';
 import { collectUsedOpcodes } from './used.js';
 
@@ -12,6 +14,11 @@ export interface EmitRuntimeOptions {
   runtimeFnName?: string;
   /** Maximum virtual call stack depth. Default: 9600. */
   maxCallDepth?: number;
+  /**
+   * Packed program payload. When present, the function table is decoded at
+   * startup instead of being emitted as literals.
+   */
+  packed?: PackedProgram;
 }
 
 /**
@@ -35,7 +42,14 @@ export function emitStandaloneRuntime(
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
-  lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
+  if (options.packed !== undefined) {
+    lines.push(...emitUnpackDecoder());
+    lines.push(
+      `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)}, ${options.packed.compressed ? '1' : '0'});`,
+    );
+  } else {
+    lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
+  }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   lines.push(...emitPrelude(features));
   lines.push(...emitFrame(features, buildOpcodeCases(used, features)));

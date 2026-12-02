@@ -81,6 +81,7 @@ IR Bytecode → Compact Varint 직렬화
 ```
 - 브라우저 내장 `DecompressionStream`은 비동기 전용이므로 동기 함수 계약(`INV-T1`) 위반 → **사용 금지**.
 - 중·대형 페이로드(> 1KB)에만 **초소형 순수 JS 동기 LZSS 디코더(~300~500B min)**를 노드별 트리셰이킹 규칙에 따라 조건부 포함한다.
+- **구현 파라미터 (`M2.1a`, 2026-12-03)**: `varint` 직렬화, LZSS window **4095** / match **3..18** / 8토큰 플래그, threshold **1024 B**, xorshift32 Rolling XOR(`deriveSubSeed(seed, 'pack')`), 표준 Base64. 압축 결과가 원본보다 작을 때만 채택하며, 포맷 정본은 [IR.md](./IR.md) §4.10이다.
 
 ### 3.2 크기·속도 예산 (`G-1` 속도 기준선 확정, 크기·다중 노드 수치는 `G-2` 실측 후 확정)
 

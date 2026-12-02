@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { collectUsedOpcodes, compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { OPS, type Opcode } from '../src/isa/spec.js';
+import { packProgram } from '../src/pack/index.js';
 import { Assembler, type BinaryOp, type UnaryOp } from '../src/runtime/encode.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
 import type { VmProgram } from '../src/runtime/types.js';
@@ -31,8 +32,11 @@ type EmittedRunner = (
   env?: unknown,
 ) => unknown;
 
-function emittedRunner(program: VmProgram): EmittedRunner {
-  const code = emitStandaloneRuntime(program, { runtimeFnName: RUNTIME_NAME });
+function emittedRunner(program: VmProgram, packed = false): EmittedRunner {
+  const code = emitStandaloneRuntime(program, {
+    runtimeFnName: RUNTIME_NAME,
+    ...(packed ? { packed: packProgram(program, { seed: 0x5eed }) } : {}),
+  });
   const factory = new Function(`${code}\nreturn ${RUNTIME_NAME};`) as () => EmittedRunner;
   return factory();
 }
@@ -109,8 +113,11 @@ async function runFixture(fixture: Fixture): Promise<void> {
   const vm = await settle(() => runVm(fixture.program, 0, args, { globals: sandbox }));
   const runner = emittedRunner(fixture.program);
   const emitted = await settle(() => runner(0, [...args], undefined, sandbox));
+  const packedRunner = emittedRunner(fixture.program, true);
+  const packed = await settle(() => packedRunner(0, [...args], undefined, makeSandbox()));
 
   expect(emitted, `${fixture.name}: emitted runtime diverged from runVm`).toEqual(vm);
+  expect(packed, `${fixture.name}: packed runtime diverged from runVm`).toEqual(vm);
   if ('threw' in fixture.expected) {
     expect(vm.threw, fixture.name).toBe(fixture.expected.threw);
   } else {
@@ -705,9 +712,16 @@ async function runSource(code: string): Promise<void> {
   const emitted = await settle(() => runner(0, [], undefined, emittedSandbox));
   const emittedOut = await settle(() => emittedSandbox.out);
 
+  const packedSandbox = makeSandbox();
+  const packedRunner = emittedRunner(program, true);
+  const packed = await settle(() => packedRunner(0, [], undefined, packedSandbox));
+  const packedOut = await settle(() => packedSandbox.out);
+
   expect(vm, 'runVm failed').toEqual({ value: undefined, threw: null });
   expect(emitted, 'emitted runtime failed').toEqual({ value: undefined, threw: null });
+  expect(packed, 'packed runtime failed').toEqual({ value: undefined, threw: null });
   expect(emittedOut.value).toEqual(vmOut.value);
+  expect(packedOut.value).toEqual(vmOut.value);
 }
 
 describe('emitter parity: source fixtures', () => {

@@ -264,6 +264,21 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **검증 범위**: 메쉬 노드 코드는 다른 노드에서 진입한 슬롯 상태를 국소적으로 증명할 수 없으므로 구조 검증(명령 경계·Mesh 대상·슬롯/상수 범위)만 수행하고, definite-assignment 데이터플로 검증은 단일 노드 코드에만 적용한다. 동작 동등성은 차등 코퍼스가 담당한다.
 - **기본 경로 불변**: `compileModule`/`obfuscate()`는 단일 노드 그대로이며, 메쉬는 `compileMeshModule`로만 진입한다. 단일 노드 직렬화 출력에는 `nodes`/`_nz`가 추가되지 않는다.
 
+### 4.10 동기 패커 와이어 포맷 (`M2.1a`)
+
+`pack/serialize.ts`가 `VmProgram`을 다음 바이트 스트림으로 직렬화하고, `runtime/emit/unpack.ts`가 같은 포맷을 standalone 런타임에서 재구성한다. `unpackProgram`은 테스트용 참조 디코더다.
+
+- **헤더**: `u8 version=1`, `varint functionCount`.
+- **함수**: `varint slotCount`, `paramCount`, `capturedSlots.length` + 각 슬롯, `u8 flags`(bit0 `isAsync`, bit1 `isArrow`, bit2 `nodes`).
+  - 단일 노드: `code`, `consts`, `blocks`, `handlers`.
+  - 메쉬: `varint nodeCount` + 노드별 `code`, `consts`, `blocks`, `handlers`.
+- **`code`**: `varint wordCount` + 워드별 `varint`.
+- **`blocks`**: `varint count` + `(varint id, varint offset)`.
+- **`handlers`**: `varint count` + `(tryStart, tryEnd, catchOffset, catchSlot+1, catchNode+1)`. `catchSlot+1 == 0`은 `null`, `catchNode+1 == 0`은 필드 없음.
+- **`consts`**: 태그(`undefined`/`null`/`false`/`true`/`number`/`string`/`bigint`/`regexp`) + 값. 숫자는 IEEE754 little-endian 8바이트로 `NaN`/`Infinity`/`-0`을 보존하고, 문자열은 UTF-16 코드 단위 `varint` 배열로 lone surrogate까지 보존한다.
+
+파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key, compressed)`로 함수 테이블을 만든다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

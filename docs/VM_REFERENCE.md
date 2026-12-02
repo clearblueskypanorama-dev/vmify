@@ -300,11 +300,27 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **알려진 차이:** 실제 Arguments exotic이 아니므로 `Object.prototype.toString.call(arguments)`는 `[object Object]`다. `Symbol.toStringTag`를 붙이면 own 심볼 키로 관측되므로 넣지 않았다. mapped arguments(슬로피 전용)는 지원하지 않는다.
 
-## 16. 예정된 장
+## 16. `for await`·최상위 `await`
+
+| 결정 | 내용 |
+| :--- | :--- |
+| `for await` | `iterable[Symbol.asyncIterator]`가 `null`/`undefined`면 `Symbol.iterator`로 폴백하고, 폴백 여부를 `syncFallback` 슬롯에 기록한다. 이터레이터 메서드는 이미 얻은 함수를 `CALL_ARGS`로 호출한다 |
+| step 대기 | `next()` 결과를 async·sync 모두 `AWAIT`로 기다린다. async 이터레이터는 Promise를, sync 이터레이터는 step 객체를 반환해도 같은 경로로 처리된다 |
+| 값 대기 | sync 폴백일 때만 `value`를 한 번 더 `AWAIT`한다. `AsyncFromSyncIterator`와 같아 `[Promise.resolve(1)]`이 `1`로 풀린다 |
+| 루프 구조 | 기존 `for-of`와 같은 test/body/exit 블록을 쓰고 `break`/`continue` 타깃도 동일하다. `AWAIT` terminator가 재개 블록을 만들 뿐이다 |
+| 최상위 `await` | 모듈 AST를 훑어 함수 밖 `AwaitExpression`/`for await`가 있으면 엔트리 함수를 `isAsync: true`로 빌드한다. 함수 본문은 자기 await를 소유하므로 탐색에서 건너뛴다 |
+| 실행 | `runVm`은 이미 async 엔트리를 `startAsync`로 실행하므로, 최상위 `await` 모듈은 Promise를 반환한다. 새 ISA·런타임 opcode는 없다 |
+| 거부 | async 함수 밖 `for await`는 lowering에서 거부한다(파서가 이미 막지만 방어) |
+
+**→ `for await`는 별도 opcode가 필요 없었다.** `AWAIT`가 terminator라 재개 지점을 블록으로 표현할 수 있어, 동기/비동기 이터레이터와 값 대기를 모두 기존 IR로 조립한다.
+
+**알려진 차이:** 조기 `break`/`return` 시 `iterator.return()`을 호출하지 않는 점은 `for-of`·spread와 같다. 최상위 `await` 모듈의 native 오라클은 data URL 모듈이다.
+
+## 17. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 17. 함정 코퍼스
+## 18. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

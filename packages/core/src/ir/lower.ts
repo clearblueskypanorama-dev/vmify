@@ -8,13 +8,14 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * labeled jumps, objects/arrays, direct and dynamic calls, closures with cells,
  * `try/catch/finally`, `new` for native constructors, async functions, anonymous
  * function expressions and arrows, destructuring in declarations, parameters,
- * `catch` and assignment, `for-of`, template literals, classes with
- * `extends`/`super` over VM classes, rest parameters or rest elements in
+ * `catch` and assignment, `for-of` and `for await`, template literals, classes
+ * with `extends`/`super` over VM classes, rest parameters or rest elements in
  * patterns, named function expressions, `arguments`, and spread in calls,
- * `new`, array literals and object literals. Tagged templates, `extends null`,
- * class fields, private members, getter/setter, static blocks and `super`
- * assignment are rejected with `UnsupportedSyntaxError`; extending a non-VM
- * constructor is a runtime `TypeError`.
+ * `new`, array literals and object literals. Top-level `await` marks the module
+ * entry function async. Tagged templates, `extends null`, class fields, private
+ * members, getter/setter, static blocks and `super` assignment are rejected
+ * with `UnsupportedSyntaxError`; extending a non-VM constructor is a runtime
+ * `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -1022,15 +1023,17 @@ class FunctionBuilder {
   }
 
   /**
-   * `for (x of iterable)` through the iterator protocol.
+   * `for (x of iterable)` and `for await (x of iterable)`.
    *
    * The iterator is obtained once; `next()` is looked up through `CALL_METHOD`
-   * on every step. Leaving the loop early does not call `iterator.return()`,
-   * which is a known divergence from native semantics.
+   * on every step. `for await` awaits each step and, on the sync fallback,
+   * awaits the yielded value like `AsyncFromSyncIterator`. Leaving the loop
+   * early does not call `iterator.return()`, which is a known divergence.
    */
   private lowerForOf(node: AstNode, labels: readonly string[] = []): void {
-    if (node.await === true) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'for await');
+    const isAwait = node.await === true;
+    if (isAwait && !this.isAsync) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'for await outside an async function');
     }
     const right = asNode(node.right);
     const left = asNode(node.left);
@@ -1045,28 +1048,15 @@ class FunctionBuilder {
     if (loopScope !== undefined) this.initializeScope(loopScope);
     const iterable = this.lowerExpression(right);
 
-    const builtinSymbol = this.alloc();
-    this.emit({
-      op: 'LOAD_GLOBAL',
-      dst: builtinSymbol,
-      nameConstIdx: this.module.addConstant({ kind: 'string', value: 'Symbol' }),
-    });
-    const iteratorKey = this.alloc();
-    this.emit({
-      op: 'GET_PROP',
-      dst: iteratorKey,
-      obj: builtinSymbol,
-      key: this.constantSlot({ kind: 'string', value: 'iterator' }),
-    });
-    const iterator = this.alloc();
-    this.emit({
-      op: 'CALL_METHOD',
-      dst: iterator,
-      obj: iterable,
-      key: iteratorKey,
-      argCount: 0,
-      argStartSlot: this.contiguous([]),
-    });
+    let iterator: number;
+    let syncFallback: number | null = null;
+    if (isAwait) {
+      const selected = this.lowerAsyncIterator(iterable);
+      iterator = selected.iterator;
+      syncFallback = selected.syncFallback;
+    } else {
+      iterator = this.lowerSyncIterator(iterable);
+    }
 
     const testBlock = this.createBlock();
     const bodyBlock = this.createBlock();
@@ -1084,11 +1074,13 @@ class FunctionBuilder {
       argCount: 0,
       argStartSlot: this.contiguous([]),
     });
+    // `for await` awaits the result of `next()` for async and sync iterators.
+    const resolved = isAwait ? this.awaitSlot(step) : step;
     const done = this.alloc();
     this.emit({
       op: 'GET_PROP',
       dst: done,
-      obj: step,
+      obj: resolved,
       key: this.constantSlot({ kind: 'string', value: 'done' }),
     });
     this.terminate({
@@ -1104,11 +1096,13 @@ class FunctionBuilder {
     this.emit({
       op: 'GET_PROP',
       dst: element,
-      obj: step,
+      obj: resolved,
       key: this.constantSlot({ kind: 'string', value: 'value' }),
     });
+    const elementValue =
+      syncFallback === null ? element : this.awaitIfSync(element, syncFallback);
     this.currentScopeId = loopScope ?? previousScope;
-    this.lowerForOfHead(left, element, loopScope);
+    this.lowerForOfHead(left, elementValue, loopScope);
 
     this.pushJumpTarget({
       labels,
@@ -1125,6 +1119,123 @@ class FunctionBuilder {
     this.current = exitBlock;
     this.reachable = true;
     this.currentScopeId = previousScope;
+  }
+
+  /** Loads the `Symbol` constructor into a fresh slot. */
+  private loadSymbolGlobal(): number {
+    const slot = this.alloc();
+    this.emit({
+      op: 'LOAD_GLOBAL',
+      dst: slot,
+      nameConstIdx: this.module.addConstant({ kind: 'string', value: 'Symbol' }),
+    });
+    return slot;
+  }
+
+  /** `iterable[Symbol.iterator]()` for `for-of`. */
+  private lowerSyncIterator(iterable: number): number {
+    const builtinSymbol = this.loadSymbolGlobal();
+    const iteratorKey = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: iteratorKey,
+      obj: builtinSymbol,
+      key: this.constantSlot({ kind: 'string', value: 'iterator' }),
+    });
+    const iterator = this.alloc();
+    this.emit({
+      op: 'CALL_METHOD',
+      dst: iterator,
+      obj: iterable,
+      key: iteratorKey,
+      argCount: 0,
+      argStartSlot: this.contiguous([]),
+    });
+    return iterator;
+  }
+
+  /**
+   * Picks `iterable[Symbol.asyncIterator]()` when present and otherwise falls
+   * back to `Symbol.iterator`. The fallback flag drives the extra value await
+   * that `AsyncFromSyncIterator` performs.
+   */
+  private lowerAsyncIterator(iterable: number): { iterator: number; syncFallback: number } {
+    const builtinSymbol = this.loadSymbolGlobal();
+    const asyncKey = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: asyncKey,
+      obj: builtinSymbol,
+      key: this.constantSlot({ kind: 'string', value: 'asyncIterator' }),
+    });
+    const asyncMethod = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: asyncMethod, obj: iterable, key: asyncKey });
+    const isNull = this.alloc();
+    this.emit({
+      op: 'EQ',
+      dst: isNull,
+      a: asyncMethod,
+      b: this.constantSlot({ kind: 'null' }),
+    });
+
+    const emptyArgs = this.alloc();
+    this.emit({ op: 'ARR_NEW', dst: emptyArgs, count: 0, startSlot: this.contiguous([]) });
+    const iterator = this.alloc();
+    const syncFallback = this.alloc();
+    const syncBlock = this.createBlock();
+    const asyncBlock = this.createBlock();
+    const mergeBlock = this.createBlock();
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: isNull,
+      thenBlock: syncBlock.id,
+      elseBlock: asyncBlock.id,
+    });
+
+    this.current = syncBlock;
+    this.reachable = true;
+    const syncKey = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: syncKey,
+      obj: builtinSymbol,
+      key: this.constantSlot({ kind: 'string', value: 'iterator' }),
+    });
+    const syncMethod = this.alloc();
+    this.emit({ op: 'GET_PROP', dst: syncMethod, obj: iterable, key: syncKey });
+    this.emit({
+      op: 'CALL_ARGS',
+      dst: iterator,
+      callee: syncMethod,
+      thisVal: iterable,
+      args: emptyArgs,
+    });
+    this.emit({
+      op: 'CONST',
+      dst: syncFallback,
+      constIdx: this.module.addConstant({ kind: 'boolean', value: true }),
+    });
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = asyncBlock;
+    this.reachable = true;
+    this.emit({
+      op: 'CALL_ARGS',
+      dst: iterator,
+      callee: asyncMethod,
+      thisVal: iterable,
+      args: emptyArgs,
+    });
+    this.emit({
+      op: 'CONST',
+      dst: syncFallback,
+      constIdx: this.module.addConstant({ kind: 'boolean', value: false }),
+    });
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = mergeBlock;
+    this.reachable = true;
+    return { iterator, syncFallback };
   }
 
   private lowerForOfHead(left: AstNode, value: number, loopScope: number | undefined): void {
@@ -1860,18 +1971,61 @@ class FunctionBuilder {
     if (argument === undefined) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing awaited value');
     }
-    const promiseSlot = this.lowerExpression(argument);
+    return this.awaitSlot(this.lowerExpression(argument));
+  }
+
+  /** Suspends on `value` and resumes in a fresh block with the settled result. */
+  private awaitSlot(value: number): number {
     const dst = this.alloc();
     const resumeBlock = this.createBlock();
     this.terminate({
       op: 'AWAIT',
       dstSlot: dst,
-      promiseSlot,
+      promiseSlot: value,
       resumeBlock: resumeBlock.id,
     });
     this.current = resumeBlock;
     this.reachable = true;
     return dst;
+  }
+
+  /**
+   * `for await` over the sync fallback awaits each yielded value, matching
+   * `AsyncFromSyncIterator`. Values from an async iterator are used as-is.
+   */
+  private awaitIfSync(value: number, syncFallback: number): number {
+    const awaitBlock = this.createBlock();
+    const readyBlock = this.createBlock();
+    const mergeBlock = this.createBlock();
+    const result = this.alloc();
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: syncFallback,
+      thenBlock: awaitBlock.id,
+      elseBlock: readyBlock.id,
+    });
+
+    this.current = awaitBlock;
+    this.reachable = true;
+    const resumed = this.createBlock();
+    this.terminate({
+      op: 'AWAIT',
+      dstSlot: result,
+      promiseSlot: value,
+      resumeBlock: resumed.id,
+    });
+    this.current = resumed;
+    this.reachable = true;
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = readyBlock;
+    this.reachable = true;
+    this.emit({ op: 'MOV', dst: result, src: value });
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = mergeBlock;
+    this.reachable = true;
+    return result;
   }
 
   /**
@@ -2290,6 +2444,37 @@ class FunctionBuilder {
   }
 }
 
+/**
+ * True when the module body itself awaits, which makes the entry function
+ * async. Function bodies own their awaits and are skipped.
+ */
+function containsTopLevelAwait(node: AstNode): boolean {
+  switch (node.type) {
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+      return false;
+    case 'AwaitExpression':
+      return true;
+    case 'ForOfStatement':
+      if (node.await === true) return true;
+      break;
+    default:
+      break;
+  }
+  for (const value of Object.values(node)) {
+    const child = asNode(value);
+    if (child !== undefined) {
+      if (containsTopLevelAwait(child)) return true;
+      continue;
+    }
+    for (const entry of asNodes(value)) {
+      if (containsTopLevelAwait(entry)) return true;
+    }
+  }
+  return false;
+}
+
 function collectFunctions(node: AstNode, out: AstNode[]): void {
   if (
     node.type === 'FunctionDeclaration' ||
@@ -2486,7 +2671,7 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
       0,
       0,
       module.capturedByFunction.get(0) ?? [],
-    ).build('<module>', true, 0, 0, statements),
+    ).build('<module>', true, 0, 0, statements, containsTopLevelAwait(root)),
   );
 
   for (const entry of functions) {

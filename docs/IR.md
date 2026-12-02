@@ -149,7 +149,7 @@ export interface ExceptionEntry {
 | `MESH_JUMP` | `targetNodeId, targetBlock, stateHint?` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). `stateHint`는 예약 필드로, 현재 릴리스에서는 항상 `0`이며 디코더는 값을 무시한다. |
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
-| `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. |
+| `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. `for await`는 각 step과 sync 폴백 값을 이 terminator로 기다린다. 최상위 `await`가 있으면 엔트리 함수를 async로 빌드한다. |
 | `END_FINALLY` | `nextBlock` | `finally` 종료. 프레임의 **완료 스택**에서 레코드 `{ kind, value, targetBlock, resumeEntry }`를 pop한다. `NONE`이면 `nextBlock`으로 진행하고, `THROW`/`RETURN`이면 수행하며, `resumeEntry`가 다른 `finally`를 가리키면 같은 레코드를 그쪽으로 넘긴다. `finally` 안에서 발생한 새 중단은 새 레코드로 push되어 기존 것을 덮는다(`try{throw 1}finally{return 2}` → `2`). 근거는 [VM_REFERENCE.md](./VM_REFERENCE.md) §5. |
 
 ---

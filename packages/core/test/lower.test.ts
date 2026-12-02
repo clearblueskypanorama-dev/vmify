@@ -204,9 +204,7 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('class C { #m() {} }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C { get x() { return 1; } }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C { static {} }')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('async function f() { for await (const x of []) {} }')).toBeInstanceOf(
-      UnsupportedSyntaxError,
-    );
+    expect(unsupported('async function f() { for await (const x of []) {} }')).toBeUndefined();
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; [c] = [2];')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const f = function g() { g = 1; };')).toBeInstanceOf(

@@ -234,6 +234,62 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async function arguments survive a suspension',
     code: 'async function f() { out = arguments.length; await null; return arguments.length + ":" + arguments[0]; } __done = f(1, 2);',
   },
+  {
+    name: 'for await over a sync array',
+    code: 'async function f() { let s = 0; for await (const v of [1, 2, 3]) s += v; return s; } __done = f();',
+  },
+  {
+    name: 'for await over a string',
+    code: 'async function f() { let s = ""; for await (const c of "ab") s += c; return s; } __done = f();',
+  },
+  {
+    name: 'for await over a set',
+    code: 'async function f() { let s = 0; for await (const v of new Set([1, 2, 2])) s += v; return s; } __done = f();',
+  },
+  {
+    name: 'for await awaits values from a sync iterator',
+    code: 'async function f() { let s = 0; for await (const v of [Promise.resolve(1), 2]) s += v; return s; } __done = f();',
+  },
+  {
+    name: 'for await over an async iterable',
+    code: 'const it = { [Symbol.asyncIterator]: function () { let i = 0; return { next: function () { i++; return Promise.resolve(i <= 3 ? { value: i, done: false } : { value: undefined, done: true }); } }; } }; async function f() { let s = 0; for await (const v of it) s += v; return s; } __done = f();',
+  },
+  {
+    name: 'for await accepts plain values from an async iterator',
+    code: 'const it = { [Symbol.asyncIterator]: function () { let i = 0; return { next: function () { i++; return i <= 2 ? { value: i * 10, done: false } : { value: undefined, done: true }; } }; } }; async function f() { let s = 0; for await (const v of it) s += v; return s; } __done = f();',
+  },
+  {
+    name: 'for await destructures the head',
+    code: 'async function f() { let s = 0; for await (const [a, b] of [[1, 2], [3, 4]]) s += a + b; return s; } __done = f();',
+  },
+  {
+    name: 'for await break',
+    code: 'async function f() { let s = 0; for await (const v of [1, 2, 3]) { if (v === 2) break; s += v; } return s; } __done = f();',
+  },
+  {
+    name: 'for await continue',
+    code: 'async function f() { let s = 0; for await (const v of [1, 2, 3]) { if (v === 2) continue; s += v; } return s; } __done = f();',
+  },
+  {
+    name: 'for await return leaves the function',
+    code: 'async function f() { for await (const v of [1, 2, 3]) { if (v === 2) return v * 10; } return 0; } __done = f();',
+  },
+  {
+    name: 'for await rejection reaches catch',
+    code: 'const it = { [Symbol.asyncIterator]: function () { return { next: function () { return Promise.reject(new Error("x")); } }; } }; async function f() { try { for await (const v of it) { out2 = v; } return "no"; } catch (e) { return e.message; } } __done = f();',
+  },
+  {
+    name: 'nested for await loops',
+    code: 'async function f() { let s = 0; for await (const a of [1, 2]) for await (const b of [10, 20]) s += a + b; return s; } __done = f();',
+  },
+  {
+    name: 'for await body awaits',
+    code: 'async function f() { let s = 0; for await (const v of [1, 2]) { s += await Promise.resolve(v); } return s; } __done = f();',
+  },
+  {
+    name: 'for await rejects a non-iterable',
+    code: 'async function f() { try { for await (const v of { length: 1 }) { out2 = v; } return "no"; } catch (e) { return e.constructor.name; } } __done = f();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {
@@ -256,10 +312,15 @@ describe('async differential: native vs lowered VM', () => {
     expect(byName.get('<module>')?.isAsync).toBe(false);
   });
 
-  it('rejects await outside an async function', () => {
+  it('marks the module entry async for top-level await', () => {
     const parsed = parseSync('case.mjs', 'await 1;', { sourceType: 'module' });
-    expect(() => lowerProgram(parsed.program, { sourceType: 'module' })).toThrow(
-      /await outside an async function/,
-    );
+    const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
+    expect(module.functions[0]?.isAsync).toBe(true);
+  });
+
+  it('marks the module entry async for top-level for await', () => {
+    const parsed = parseSync('case.mjs', 'for await (const x of []) {}', { sourceType: 'module' });
+    const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
+    expect(module.functions[0]?.isAsync).toBe(true);
   });
 });

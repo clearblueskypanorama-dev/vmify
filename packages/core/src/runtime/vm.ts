@@ -7,6 +7,8 @@ export interface VmFunction {
   slotCount: number;
   /** Slots 0..paramCount-1 hold arguments on entry. */
   paramCount: number;
+  /** Slots where captured cells are installed when the frame is created. */
+  capturedSlots: readonly number[];
 }
 
 export interface VmProgram {
@@ -23,9 +25,17 @@ interface Frame {
   thisVal: unknown;
 }
 
-/** A callable reference to a VM function. Cells arrive with the closure slice. */
+/** A callable reference to a VM function together with its captured cells. */
 export class VmClosure {
-  constructor(readonly fnId: number) {}
+  constructor(
+    readonly fnId: number,
+    readonly cells: readonly Cell[] = [],
+  ) {}
+}
+
+/** Mutable 1-slot box for a captured binding. */
+export interface Cell {
+  value: unknown;
 }
 
 /**
@@ -77,7 +87,13 @@ export function runVm(
   const slotKind: SlotKind = options.slotKind ?? 'general';
   const frames: Frame[] = [];
 
-  const enter = (fnId: number, fnArgs: readonly unknown[], retDst: number, thisVal: unknown = undefined): Frame => {
+  const enter = (
+    fnId: number,
+    fnArgs: readonly unknown[],
+    retDst: number,
+    thisVal: unknown = undefined,
+    cells: readonly Cell[] = [],
+  ): Frame => {
     const fn = program.functions[fnId];
     if (fn === undefined) {
       throw new RangeError(`Unknown function id ${String(fnId)}`);
@@ -98,6 +114,10 @@ export function runVm(
     const copied = Math.min(fnArgs.length, fn.paramCount);
     for (let i = 0; i < copied; i++) {
       slots[i] = fnArgs[i]!;
+    }
+    const installed = Math.min(cells.length, fn.capturedSlots.length);
+    for (let i = 0; i < installed; i++) {
+      slots[fn.capturedSlots[i]!] = cells[i];
     }
     const frame: Frame = { fn, slots, pc: 0, retDst, thisVal };
     frames.push(frame);
@@ -260,7 +280,7 @@ export function runVm(
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (callee instanceof VmClosure) {
           frame.pc = pc + 5;
-          frame = enter(callee.fnId, callArgs, dst, undefined);
+          frame = enter(callee.fnId, callArgs, dst, undefined, callee.cells);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -289,7 +309,7 @@ export function runVm(
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (method instanceof VmClosure) {
           frame.pc = pc + 6;
-          frame = enter(method.fnId, callArgs, dst, receiver);
+          frame = enter(method.fnId, callArgs, dst, receiver, method.cells);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -312,6 +332,35 @@ export function runVm(
       case Op.MAKE_FUNCTION: {
         slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!);
         pc += 3;
+        break;
+      }
+      case Op.CELL_NEW: {
+        slots[code[pc + 1]!] = { value: slots[code[pc + 2]!] } satisfies Cell;
+        pc += 3;
+        break;
+      }
+      case Op.CELL_GET: {
+        const cell = slots[code[pc + 2]!] as Cell;
+        if (cell.value === TDZ) {
+          throw new ReferenceError('Cannot access a binding before initialization');
+        }
+        slots[code[pc + 1]!] = cell.value;
+        pc += 3;
+        break;
+      }
+      case Op.CELL_SET: {
+        const cell = slots[code[pc + 1]!] as Cell;
+        cell.value = slots[code[pc + 2]!];
+        pc += 3;
+        break;
+      }
+      case Op.MAKE_CLOSURE: {
+        const count = code[pc + 3]!;
+        const start = code[pc + 4]!;
+        const cells: Cell[] = [];
+        for (let i = 0; i < count; i++) cells.push(slots[start + i] as Cell);
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells);
+        pc += 5;
         break;
       }
       case Op.JMP: {

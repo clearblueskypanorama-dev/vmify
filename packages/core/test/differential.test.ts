@@ -195,6 +195,40 @@ const CORPUS: { name: string; code: string }[] = [
     code: 'function f() { return this.v; } let o = { v: 5, f: f }; out = o.f();',
   },
   { name: 'method on a returned object', code: 'function f() { return { n: 2 }; } out = f().n;' },
+
+  // closures and captured cells
+  {
+    name: 'closure keeps mutable state',
+    code: 'function outer() { let n = 0; function inc() { n++; return n; } return inc; } let a = outer(); a(); a(); out = a();',
+  },
+  {
+    name: 'closure sees the latest value',
+    code: 'function outer() { let n = 1; function get() { return n; } n = 5; return get; } out = outer()();',
+  },
+  {
+    name: 'closure over a parameter',
+    code: 'function outer(x) { function inner() { return x * 2; } return inner; } out = outer(21)();',
+  },
+  {
+    name: 'closure writes a var binding',
+    code: 'function outer() { var v = 1; function bump() { v = v + 1; return v; } return bump; } let b = outer(); b(); out = b();',
+  },
+  {
+    name: 'closure over a module binding',
+    code: 'let g; function setup() { let s = 7; function read() { return s; } g = read; } setup(); out = g();',
+  },
+  {
+    name: 'separate closures have separate cells',
+    code: 'function make(n) { function get() { return n; } return get; } let a = make(1); let b = make(2); out = a() + b();',
+  },
+  {
+    name: 'for-let captures a fresh binding per iteration',
+    code: 'function make() { let fns = []; for (let i = 0; i < 3; i++) { function f() { return i; } fns[fns.length] = f; } return fns; } let a = make(); out = a[0]() + "," + a[1]() + "," + a[2]();',
+  },
+  {
+    name: 'for-let body mutation and continue',
+    code: 'function make() { let fns = []; for (let i = 0; i < 4; i++) { function f() { return i; } fns[fns.length] = f; if (i === 1) { i = 2; continue; } } return fns; } let a = make(); out = a.length + ":" + a[0]() + "," + a[1]() + "," + a[2]();',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

@@ -48,7 +48,7 @@ function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
       `function ${String(fn.id)} has localCount ${String(fn.localCount)} < totalParams ${String(fn.totalParams)}`,
     );
   }
-  const assembler = new Assembler(fn.localCount, fn.totalParams);
+  const assembler = new Assembler(fn.localCount, fn.totalParams, fn.capturedCells);
   const labels = new Map<number, number>();
   for (const block of fn.blocks) labels.set(block.id, assembler.label());
 
@@ -178,6 +178,18 @@ function emitOp(
       return;
     case 'MAKE_FUNCTION':
       assembler.makeFunction(op.dst, op.fnId);
+      return;
+    case 'CELL_NEW':
+      assembler.cellNew(op.dst, op.initSrc);
+      return;
+    case 'CELL_GET':
+      assembler.cellGet(op.dst, op.cellSlot);
+      return;
+    case 'CELL_SET':
+      assembler.cellSet(op.cellSlot, op.src);
+      return;
+    case 'MAKE_CLOSURE':
+      assembler.makeClosure(op.dst, op.fnId, op.cellCount, op.cellStartSlot);
       return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);

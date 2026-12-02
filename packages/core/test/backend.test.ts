@@ -241,7 +241,7 @@ describe('register backend v0', () => {
             id: 0,
             loopDepth: 0,
             isHotLoop: false,
-            ops: [{ op: 'MAKE_CLOSURE', dst: 0, fnId: 0, cellCount: 0, cellStartSlot: 0 }],
+            ops: [{ op: 'GET_KEYS', dst: 0, obj: 0 }],
             terminator: ret(0),
           },
         ],

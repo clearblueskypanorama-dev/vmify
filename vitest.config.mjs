@@ -13,5 +13,8 @@ export default defineConfig({
     include: ['packages/*/test/**/*.test.ts', 'packages/*/src/**/*.test.ts'],
     environment: 'node',
     reporters: ['verbose'],
+    // The G-1 kernel probe runs three 100k-iteration kernels several times.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

@@ -95,6 +95,10 @@ export const OPS = {
   CALL_METHOD: { id: 61, operands: ['W', 'R', 'R', 'I', 'N'], flow: 'next' },
   GET_THIS: { id: 62, operands: ['W'], flow: 'next' },
   MAKE_FUNCTION: { id: 63, operands: ['W', 'I'], flow: 'next' },
+  CELL_NEW: { id: 64, operands: ['W', 'R'], flow: 'next' },
+  CELL_GET: { id: 65, operands: ['W', 'R'], flow: 'next' },
+  CELL_SET: { id: 66, operands: ['R', 'R'], flow: 'next' },
+  MAKE_CLOSURE: { id: 67, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

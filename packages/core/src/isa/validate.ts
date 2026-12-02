@@ -217,13 +217,16 @@ function checkDefiniteAssignment(
   for (let slot = 0; slot < Math.min(fn.paramCount, fn.slotCount); slot++) {
     entry.add(slot);
   }
+  // Captured cells are installed by the frame prologue, not by bytecode.
+  for (const slot of fn.capturedSlots ?? []) {
+    if (slot < fn.slotCount) entry.add(slot);
+  }
 
   const inState = new Map<number, Set<number>>([[0, entry]]);
   const outState = new Map<number, Set<number>>();
   const reported = new Set<string>();
   const queued = new Set<number>([0]);
   const worklist = [0];
-
   const report = (pc: number, keySuffix: string, slot: number): void => {
     const key = `${String(pc)}:${keySuffix}`;
     if (reported.has(key)) return;

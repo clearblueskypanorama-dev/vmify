@@ -5,6 +5,7 @@ export interface AssembledCode {
   consts: unknown[];
   slotCount: number;
   paramCount: number;
+  capturedSlots: number[];
 }
 
 export type BinaryOp =
@@ -51,6 +52,7 @@ export class Assembler {
   constructor(
     private readonly slotCount: number,
     private readonly paramCount = 0,
+    private readonly capturedSlots: readonly number[] = [],
   ) {}
 
   label(): number {
@@ -179,6 +181,22 @@ export class Assembler {
     return this.emit(Op.MAKE_FUNCTION, dst, fnId);
   }
 
+  cellNew(dst: number, initSrc: number): this {
+    return this.emit(Op.CELL_NEW, dst, initSrc);
+  }
+
+  cellGet(dst: number, cellSlot: number): this {
+    return this.emit(Op.CELL_GET, dst, cellSlot);
+  }
+
+  cellSet(cellSlot: number, src: number): this {
+    return this.emit(Op.CELL_SET, cellSlot, src);
+  }
+
+  makeClosure(dst: number, fnId: number, cellCount: number, cellStartSlot: number): this {
+    return this.emit(Op.MAKE_CLOSURE, dst, fnId, cellCount, cellStartSlot);
+  }
+
   ret(src: number): this {
     return this.emit(Op.RET, src);
   }
@@ -244,7 +262,13 @@ export class Assembler {
     if (this.words.length > MAX_WORDS) {
       throw new RangeError(`Program exceeds ${String(MAX_WORDS)} words: ${String(this.words.length)}`);
     }
-    return { code: Uint16Array.from(this.words), consts: this.consts, slotCount: this.slotCount, paramCount: this.paramCount };
+    return {
+      code: Uint16Array.from(this.words),
+      consts: this.consts,
+      slotCount: this.slotCount,
+      paramCount: this.paramCount,
+      capturedSlots: [...this.capturedSlots],
+    };
   }
 
   private emit(op: number, ...operands: number[]): this {

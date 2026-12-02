@@ -96,6 +96,10 @@ class ModuleBuilder {
   readonly functions: FunctionIR[] = [];
   readonly functionIdByBinding = new Map<number, number>();
   readonly reassignedBindings = new Set<number>();
+  /** functionId → binding ids captured from an outer function, sorted. */
+  readonly capturedByFunction = new Map<number, number[]>();
+  /** functionId → binding ids declared here that need a cell. */
+  readonly cellBindings = new Map<number, Set<number>>();
 
   addConstant(value: ConstantValue): number {
     const existing = this.constants.findIndex((entry) => sameConstant(entry, value));
@@ -111,6 +115,8 @@ class FunctionBuilder {
   private nextRegister = 0;
   private reachable = true;
   private readonly slots = new Map<number, number>();
+  private readonly cellSlots = new Map<number, number>();
+  private readonly capturedSlots: number[] = [];
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
 
@@ -120,19 +126,31 @@ class FunctionBuilder {
     private readonly references: Map<number, ReferenceInfo>,
     private readonly bindings: Map<number, BindingInfo>,
     private readonly scopeId: number,
+    private readonly functionId: number,
+    private readonly capturedBindings: readonly number[],
   ) {
     this.currentScopeId = scopeId;
   }
 
   build(name: string, strict: boolean, totalParams: number, paramCount: number, body: readonly AstNode[]): FunctionIR {
     this.current = this.createBlock();
+    // Parameters occupy the first slots, in declaration order.
+    for (const binding of this.scopes.bindings) {
+      if (binding.scopeId === this.scopeId && binding.kind === 'param') this.slotFor(binding);
+    }
+    // Captured cells arrive through dedicated slots, in the callee's declared order.
+    for (const bindingId of this.capturedBindings) {
+      const slot = this.alloc();
+      this.cellSlots.set(bindingId, slot);
+      this.capturedSlots.push(slot);
+    }
     this.initializeScope(this.scopeId);
     this.lowerStatements(body);
     if (this.reachable) {
       this.terminate({ op: 'RET', valSlot: this.undefinedSlot() });
     }
     return {
-      id: this.module.functions.length,
+      id: this.functionId,
       name,
       strict,
       isAsync: false,
@@ -142,7 +160,7 @@ class FunctionBuilder {
       paramCount,
       totalParams,
       localCount: this.nextRegister,
-      capturedCells: [],
+      capturedCells: this.capturedSlots,
       blocks: this.blocks,
       exceptions: [],
     };
@@ -202,14 +220,45 @@ class FunctionBuilder {
   }
 
   private initializeScope(scopeId: number): void {
-    for (const binding of this.scopes.bindings) {
-      if (binding.scopeId !== scopeId) continue;
-      if (binding.kind === 'import') continue;
+    const scopeBindings = this.scopes.bindings.filter(
+      (binding) => binding.scopeId === scopeId && binding.kind !== 'import',
+    );
+    const cellBindings = this.module.cellBindings.get(this.functionId);
+
+    // Pass 1: every captured binding declared here gets its cell up front, so a
+    // closure that captures a sibling (mutual recursion) sees an existing cell.
+    for (const binding of scopeBindings) {
+      if (cellBindings?.has(binding.id) !== true) continue;
+      const cellSlot = this.alloc();
+      this.cellSlots.set(binding.id, cellSlot);
+      if (binding.tdz) {
+        const hole = this.alloc();
+        this.emit({ op: 'LOAD_UNINIT', dst: hole });
+        this.emit({ op: 'CELL_NEW', dst: cellSlot, initSrc: hole });
+      } else {
+        this.emit({ op: 'CELL_NEW', dst: cellSlot, initSrc: this.undefinedSlot() });
+      }
+    }
+
+    // Pass 2: initial values.
+    for (const binding of scopeBindings) {
+      const cellSlot = this.cellSlots.get(binding.id);
       if (binding.kind === 'function') {
         const fnId = this.module.functionIdByBinding.get(binding.id);
         if (fnId === undefined) continue;
-        const slot = this.slotFor(binding);
-        this.emit({ op: 'MAKE_FUNCTION', dst: slot, fnId });
+        const temp = this.alloc();
+        this.functionValue(fnId, temp);
+        if (cellSlot !== undefined) {
+          this.emit({ op: 'CELL_SET', cellSlot, src: temp });
+        } else {
+          this.emit({ op: 'MOV', dst: this.slotFor(binding), src: temp });
+        }
+        continue;
+      }
+      if (cellSlot !== undefined) {
+        if (binding.kind === 'param') {
+          this.emit({ op: 'CELL_SET', cellSlot, src: this.slotFor(binding) });
+        }
         continue;
       }
       const slot = this.slotFor(binding);
@@ -219,6 +268,33 @@ class FunctionBuilder {
         this.emit({ op: 'LOAD_UNINIT', dst: slot });
       }
     }
+  }
+
+  /** Builds a callable value for `fnId`, supplying captured cells from this frame. */
+  private functionValue(fnId: number, dst: number): void {
+    const captured = this.module.capturedByFunction.get(fnId) ?? [];
+    if (captured.length === 0) {
+      this.emit({ op: 'MAKE_FUNCTION', dst, fnId });
+      return;
+    }
+    const start = this.alloc();
+    captured.forEach((bindingId, index) => {
+      const cell = this.cellSlots.get(bindingId);
+      if (cell === undefined) {
+        throw new Error(`function ${String(fnId)} needs a cell for binding ${String(bindingId)}`);
+      }
+      this.emit({ op: 'MOV', dst: start + index, src: cell });
+    });
+    this.emit({ op: 'MAKE_CLOSURE', dst, fnId, cellCount: captured.length, cellStartSlot: start });
+  }
+
+  private writeBinding(binding: BindingInfo, value: number): void {
+    const cell = this.cellSlots.get(binding.id);
+    if (cell !== undefined) {
+      this.emit({ op: 'CELL_SET', cellSlot: cell, src: value });
+      return;
+    }
+    this.emit({ op: 'MOV', dst: this.slotFor(binding), src: value });
   }
 
   private scopeAt(node: AstNode, kind: 'block' | 'function'): number | undefined {
@@ -401,6 +477,7 @@ class FunctionBuilder {
 
     const testBlock = this.createBlock();
     const bodyBlock = this.createBlock();
+    const copyBlock = this.createBlock();
     const updateBlock = this.createBlock();
     const exitBlock = this.createBlock();
     this.terminate({ op: 'JMP', targetBlock: testBlock.id });
@@ -422,11 +499,27 @@ class FunctionBuilder {
 
     this.current = bodyBlock;
     this.reachable = true;
-    this.loops.push({ breakBlock: exitBlock.id, continueBlock: updateBlock.id });
+    this.loops.push({ breakBlock: exitBlock.id, continueBlock: copyBlock.id });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
     this.loops.pop();
-    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: updateBlock.id });
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: copyBlock.id });
+
+    // Per-iteration bindings get a fresh cell holding the pre-update value, so
+    // closures captured in the body keep the value they saw.
+    this.current = copyBlock;
+    this.reachable = true;
+    if (loopScope !== undefined) {
+      for (const binding of this.scopes.bindings) {
+        if (binding.scopeId !== loopScope || !binding.perIteration) continue;
+        const cell = this.cellSlots.get(binding.id);
+        if (cell === undefined) continue;
+        const value = this.alloc();
+        this.emit({ op: 'CELL_GET', dst: value, cellSlot: cell });
+        this.emit({ op: 'CELL_NEW', dst: cell, initSrc: value });
+      }
+    }
+    this.terminate({ op: 'JMP', targetBlock: updateBlock.id });
 
     this.current = updateBlock;
     this.reachable = true;
@@ -456,13 +549,12 @@ class FunctionBuilder {
       if (binding === undefined) {
         throw new UnsupportedSyntaxError(node.type, startOf(node), `no binding for ${String(id.name)}`);
       }
-      const slot = this.slotFor(binding);
       const init = asNode(declarator.init);
       if (init !== undefined) {
         const value = this.lowerExpression(init);
-        this.emit({ op: 'MOV', dst: slot, src: value });
+        this.writeBinding(binding, value);
       } else if (kind !== 'var') {
-        this.emit({ op: 'MOV', dst: slot, src: this.undefinedSlot() });
+        this.writeBinding(binding, this.undefinedSlot());
       }
     }
   }
@@ -627,6 +719,12 @@ class FunctionBuilder {
     }
     const binding = this.bindings.get(reference.bindingId);
     if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
+    const cell = this.cellSlots.get(binding.id);
+    if (cell !== undefined) {
+      const dst = this.alloc();
+      this.emit({ op: 'CELL_GET', dst, cellSlot: cell });
+      return dst;
+    }
     const source = this.slotFor(binding);
     if (binding.tdz) this.emit({ op: 'CHECK_TDZ', src: source });
     // Copy into a fresh register: a later write must not change a value already read.
@@ -772,16 +870,32 @@ class FunctionBuilder {
     if (argument.type !== 'Identifier') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'update target must be an identifier or member');
     }
-    const target = this.assignableSlot(argument);
+    const reference = this.references.get(startOf(argument));
+    if (reference === undefined || reference.bindingId === null) {
+      throw new UnsupportedSyntaxError('Identifier', startOf(argument), 'update of an unresolved identifier');
+    }
+    const binding = this.bindings.get(reference.bindingId);
+    if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
+    if (binding.kind === 'const') {
+      throw new UnsupportedSyntaxError('Identifier', startOf(argument), 'const reassignment needs a runtime TypeError');
+    }
     const increment = node.operator === '++';
+    const work = this.alloc();
+    const cell = this.cellSlots.get(binding.id);
+    if (cell !== undefined) {
+      this.emit({ op: 'CELL_GET', dst: work, cellSlot: cell });
+    } else {
+      this.emit({ op: 'MOV', dst: work, src: this.slotFor(binding) });
+    }
     const dst = this.alloc();
     this.emit(
       node.prefix === true
-        ? { op: increment ? 'INC' : 'DEC', target }
-        : { op: increment ? 'POST_INC' : 'POST_DEC', dst, target },
+        ? { op: increment ? 'INC' : 'DEC', target: work }
+        : { op: increment ? 'POST_INC' : 'POST_DEC', dst, target: work },
     );
+    this.writeBinding(binding, work);
     if (node.prefix === true) {
-      this.emit({ op: 'MOV', dst, src: target });
+      this.emit({ op: 'MOV', dst, src: work });
     }
     return dst;
   }
@@ -863,22 +977,6 @@ class FunctionBuilder {
     return value;
   }
 
-  private assignableSlot(node: AstNode): number {
-    const reference = this.references.get(startOf(node));
-    if (reference === undefined) {
-      throw new UnsupportedSyntaxError('Identifier', startOf(node), 'no reference recorded');
-    }
-    if (reference.bindingId === null) {
-      throw new UnsupportedSyntaxError('Identifier', startOf(node), 'update of an unresolved identifier');
-    }
-    const binding = this.bindings.get(reference.bindingId);
-    if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
-    if (binding.kind === 'const') {
-      throw new UnsupportedSyntaxError('Identifier', startOf(node), 'const reassignment needs a runtime TypeError');
-    }
-    return this.slotFor(binding);
-  }
-
   private storeReference(node: AstNode, binding: BindingInfo | undefined, value: number): void {
     if (binding === undefined) {
       this.emit({
@@ -888,7 +986,7 @@ class FunctionBuilder {
       });
       return;
     }
-    this.emit({ op: 'MOV', dst: this.slotFor(binding), src: value });
+    this.writeBinding(binding, value);
   }
 
   private lowerCall(node: AstNode): number {
@@ -927,26 +1025,24 @@ class FunctionBuilder {
       return dst;
     }
 
-    if (callee.type !== 'Identifier') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'unsupported callee');
-    }
+    if (callee.type === 'Identifier') {
+      // Fast path: a top-level function declaration that is never reassigned.
+      const reference = this.references.get(startOf(callee));
+      const binding = reference?.bindingId == null ? undefined : this.bindings.get(reference.bindingId);
+      const directId =
+        binding !== undefined &&
+        binding.kind === 'function' &&
+        !this.module.reassignedBindings.has(binding.id)
+          ? this.module.functionIdByBinding.get(binding.id)
+          : undefined;
 
-    // Fast path: a top-level function declaration that is never reassigned.
-    const reference = this.references.get(startOf(callee));
-    const binding = reference?.bindingId == null ? undefined : this.bindings.get(reference.bindingId);
-    const directId =
-      binding !== undefined &&
-      binding.kind === 'function' &&
-      !this.module.reassignedBindings.has(binding.id)
-        ? this.module.functionIdByBinding.get(binding.id)
-        : undefined;
-
-    if (directId !== undefined) {
-      const values = args.map((argument) => this.lowerExpression(argument));
-      const argStart = this.contiguous(values);
-      const dst = this.alloc();
-      this.emit({ op: 'CALL_DIRECT', dst, fnId: directId, argCount: values.length, argStartSlot: argStart });
-      return dst;
+      if (directId !== undefined && (this.module.capturedByFunction.get(directId)?.length ?? 0) === 0) {
+        const values = args.map((argument) => this.lowerExpression(argument));
+        const argStart = this.contiguous(values);
+        const dst = this.alloc();
+        this.emit({ op: 'CALL_DIRECT', dst, fnId: directId, argCount: values.length, argStartSlot: argStart });
+        return dst;
+      }
     }
 
     const calleeValue = this.lowerExpression(callee);
@@ -1040,9 +1136,66 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     if (assigned) module.reassignedBindings.add(binding.id);
   });
 
+  // Map scope-graph function ids to lowering function ids, then propagate captures
+  // down the function chain so every intermediate frame carries the cell.
+  const lowerIdByScopeFn = new Map<number, number>();
+  for (const declaration of declarations) {
+    const innerScope = scopes.scopes.find(
+      (entry) => entry.kind === 'function' && entry.start === startOf(declaration.node),
+    );
+    const info = scopes.functions.find((entry) => entry.scopeId === innerScope?.id);
+    if (innerScope !== undefined && info !== undefined) {
+      lowerIdByScopeFn.set(info.id, declaration.fnId);
+    }
+  }
+  const parentLower = new Map<number, number>([[0, -1]]);
+  for (const [scopeFnId, lowerId] of lowerIdByScopeFn) {
+    const info = scopes.functions.find((entry) => entry.id === scopeFnId);
+    const parentFn = info?.parentFunctionId ?? null;
+    parentLower.set(lowerId, parentFn === null ? 0 : (lowerIdByScopeFn.get(parentFn) ?? 0));
+  }
+  const addCaptured = (fnId: number, bindingId: number): void => {
+    const list = module.capturedByFunction.get(fnId) ?? [];
+    if (!list.includes(bindingId)) list.push(bindingId);
+    module.capturedByFunction.set(fnId, list);
+  };
+  for (const reference of scopes.references) {
+    if (reference.bindingId === null) continue;
+    const binding = bindings.get(reference.bindingId);
+    if (binding === undefined) continue;
+    const declFnScope = scopes.scopes[binding.scopeId]?.functionId ?? null;
+    const declLower = declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0);
+    const refLower = reference.functionId === null ? 0 : (lowerIdByScopeFn.get(reference.functionId) ?? 0);
+    let current = refLower;
+    while (current !== declLower && current !== -1) {
+      addCaptured(current, binding.id);
+      current = parentLower.get(current) ?? -1;
+    }
+  }
+  for (const list of module.capturedByFunction.values()) list.sort((left, right) => left - right);
+  for (const list of module.capturedByFunction.values()) {
+    for (const bindingId of list) {
+      const binding = bindings.get(bindingId);
+      if (binding === undefined) continue;
+      const declFnScope = scopes.scopes[binding.scopeId]?.functionId ?? null;
+      const declLower = declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0);
+      const set = module.cellBindings.get(declLower) ?? new Set<number>();
+      set.add(bindingId);
+      module.cellBindings.set(declLower, set);
+    }
+  }
+
   // Entry function keeps id 0.
   module.functions.push(
-    new FunctionBuilder(module, scopes, references, bindings, 0).build('<module>', true, 0, 0, statements),
+    new FunctionBuilder(
+      module,
+      scopes,
+      references,
+      bindings,
+      0,
+      0,
+      module.capturedByFunction.get(0) ?? [],
+    ).build('<module>', true, 0, 0, statements),
   );
 
   for (const declaration of declarations) {
@@ -1059,7 +1212,15 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     const body = asNode(declaration.node.body);
     const bodyStatements = body === undefined ? [] : asNodes(body.body);
     module.functions.push(
-      new FunctionBuilder(module, scopes, references, bindings, functionScope.id).build(
+      new FunctionBuilder(
+        module,
+        scopes,
+        references,
+        bindings,
+        functionScope.id,
+        declaration.fnId,
+        module.capturedByFunction.get(declaration.fnId) ?? [],
+      ).build(
         String(asNode(declaration.node.id)?.name ?? 'anonymous'),
         info.strict,
         info.totalParams,

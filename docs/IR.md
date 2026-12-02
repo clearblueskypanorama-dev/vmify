@@ -147,7 +147,7 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `JMP` | `targetBlock` | 동일 노드 내 무조건 분기. |
 | `JMP_IF_FALSE` | `condSlot, thenBlock, elseBlock` | `slots[condSlot]` falsy 여부로 조건 분기. |
-| `MESH_JUMP` | `targetNodeId, targetBlock` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계는 `(targetNodeId, targetBlock)`이고, 백엔드 emit 단계에서 **`(nodeId, pc)`**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`). 예약 `stateHint`는 제거한다. |
+| `MESH_JUMP` | `targetNodeId, targetBlock` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계는 `(targetNodeId, targetBlock)`이고, 백엔드 emit 단계에서 **`[nodeIndex, pc]` 2워드**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`, `M2.0` 구현). 예약 `stateHint`는 제거했다. |
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
 | `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. `for await`는 각 step과 sync 폴백 값을 이 terminator로 기다린다. 최상위 `await`가 있으면 엔트리 함수를 async로 빌드한다. |
@@ -218,7 +218,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 | 참조 | 단일 노드 형태 | 노드 경계를 넘을 때의 재작성 규칙 |
 | :--- | :--- | :--- |
-| **`JMP` / `JMP_IF_FALSE` 타깃** | 로컬 `blockId` → `pc` | 타 노드 블록이면 `MESH_JUMP(targetNodeId, targetPc)`로 승격 (`M2.3` 혼돈 활성 시 `MESH_JUMP(opaqueTicket)`). 조건 분기의 한쪽만 타 노드면 로컬 브릿지 블록에 `MESH_JUMP`를 배치한다. |
+| **`JMP` / `JMP_IF_FALSE` 타깃** | 로컬 `blockId` → `pc` | 타 노드 블록이면 `MESH_JUMP(targetNodeId, targetBlock)`로 승격하고 emit에서 `[nodeIndex, pc]`로 확정한다 (`M2.3` 혼돈 활성 시 `MESH_JUMP(opaqueTicket)`). 조건 분기의 한쪽만 타 노드면 로컬 브릿지 블록에 `MESH_JUMP`를 배치한다. |
 | **`ExceptionEntry`** | `tryStart/End/Catch/Finally` block 범위 | 노드별 부분 테이블로 분할한다. edge-closed region 원칙으로 `try`/`catch`/`finally`를 동일 노드에 닫고, 불가 시 핸들러 복제 또는 단일 노드 fallback. 타 노드 핸들러 진입을 허용하는 경우 핸들러 엔트리를 `(nodeId, pc)` 전환 액션으로 기록한다. |
 | **`finally` 완료 스택** | `targetBlock` / `resumeEntry` | Phase 1은 lowering 시점 블록 복제로 `finally`를 전개하며 region 내부에 닫는다. 런타임 완료 스택을 사용하는 경우 레코드의 목적지를 `(nodeId, pc)` 쌍으로 확장한다. |
 | **`AWAIT`** | `resumeBlock` | 재개 목적지를 `(nodeId, pc)`로 확장하고, `await` 정지 중 해당 노드의 `pins`를 유지한다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.4). |
@@ -232,12 +232,12 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.8 아키타입별 Opcode·Terminator 완전 분할표 (`P2-10`)
 
-`packages/core/src/isa/spec.ts`의 `OPS` **87개(`id 0..86`)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 93개**)을 서로소(disjoint)로 분할한다.
+`packages/core/src/isa/spec.ts`의 `OPS` **88개(`id 0..87`, `M2.0`에서 `MESH_JUMP` 하강)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 93개**)을 서로소(disjoint)로 분할한다.
 
-- **축 분리 규칙**: `OPS`와 `IrTerminator`의 교집합 5종(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`)은 중복 계상을 막기 위해 **`IrTerminator` 축에만** 표기한다.
-  - 비-종료 `OPS` = **82개** (`OPS` 87 − 교집합 5)
+- **축 분리 규칙**: `OPS`와 `IrTerminator`의 교집합 6종(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`, `MESH_JUMP`)은 중복 계상을 막기 위해 **`IrTerminator` 축에만** 표기한다.
+  - 비-종료 `OPS` = **82개** (`OPS` 88 − 교집합 6)
   - `IrOp` 전용(아직 `OPS` 미하강) = **4개** (`VOID`, `INSTANCEOF`, `GET_KEYS`, `NEW_TARGET`)
-  - `IrTerminator` = **7종** (교집합 5 + IR 전용 2 [`MESH_JUMP`, `END_FINALLY`])
+  - `IrTerminator` = **7종** (교집합 6 + IR 전용 1 [`END_FINALLY`])
   - 서로소 합계 = **82 + 4 + 7 = 93** (누락 0, 중복 0)
 
 | 주 아키타입 | 비-종료 `OPS` (82) | `IrOp` 전용 (4) | `IrTerminator` (7) | 소계 |
@@ -252,6 +252,17 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
   - `balanced`: `compute` + `data` + `control` + §4.7 superset 규칙 (`isAsync` 존재 시 최소 비동기 브릿지만 트리셰이킹).
   - `hardened`: 4종 (`async` 기본 포함, `isAsync` 부재 시 트리셰이킹) + §4.7 superset 규칙.
 - **`M2.2` 착수 조건 (커버리지 테스트)**: `packages/core/test/`에 `OPS`의 모든 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 테스트를 둔다(누락·중복 시 빌드/테스트 실패). 여기에 더해, **각 노드 엔진이 배정된 블록이 실제 사용하는 opcode 핸들러를 전부 포함하는지**(§4.7 superset 의무)도 함께 검사한다 — 프리셋별로 엔진을 조립한 뒤 사용 opcode 집합과 핸들러 집합의 차집합이 비어 있어야 한다.
+
+### 4.9 `M2.0` 메쉬 배선 구현 계약
+
+`M2.0`은 위 설계를 다음 런타임 형태로 고정했다(`packages/core/src/mesh/`).
+
+- **노드 뷰**: `planMeshFunction`이 자연 루프 집합(`computeLoopDepths`, DFS back edge)을 계산해 hot 블록을 한 노드에 모으고, 진입 블록을 가진 노드를 항상 **node 0**으로 정렬한다. 새 프레임은 `pc = 0`에서 시작하므로 진입 노드가 0이어야 한다.
+- **재작성**: `rewriteMeshFunction`은 노드별 블록 id를 0부터 다시 매기고, 교차 `JMP`는 `MESH_JUMP`, 조건/`AWAIT`/`END_FINALLY`의 교차 간선은 **브릿지 블록 + `MESH_JUMP`**로 바꾼다. `ExceptionEntry`는 노드별로 분할하며, 핸들러가 다른 노드에 있으면 `catchNodeId`를 기록한다.
+- **백엔드**: `compileMeshModule`(기본 경로 아님)이 노드별 `Assembler`를 만들고, 모든 라벨을 배치한 뒤 교차 노드 대상 `pc`를 패치한다. `superops`의 슬롯 읽기 횟수는 **함수 전체** 기준이다(노드별 집계는 다른 노드의 마지막 사용을 놓쳐 융합이 비건전해진다).
+- **런타임**: `VmFunction.nodes[]`가 노드별 `code`/`consts`/`blocks`/`handlers`를 소유하고, `Frame.nodeIndex`가 현재 노드를 가진다. `RET`·예외 복귀는 호출자의 `nodeIndex`를 복원한다. M2.0의 `nodeIndex`는 **함수 내 노드 인덱스**이며, 전역 `nodeId`(`NodePool`)는 M2.4에서 매핑한다.
+- **검증 범위**: 메쉬 노드 코드는 다른 노드에서 진입한 슬롯 상태를 국소적으로 증명할 수 없으므로 구조 검증(명령 경계·Mesh 대상·슬롯/상수 범위)만 수행하고, definite-assignment 데이터플로 검증은 단일 노드 코드에만 적용한다. 동작 동등성은 차등 코퍼스가 담당한다.
+- **기본 경로 불변**: `compileModule`/`obfuscate()`는 단일 노드 그대로이며, 메쉬는 `compileMeshModule`로만 진입한다. 단일 노드 직렬화 출력에는 `nodes`/`_nz`가 추가되지 않는다.
 
 ---
 

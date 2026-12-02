@@ -1,4 +1,5 @@
 import { asNode, startOf, type AstNode } from '../ast.js';
+import { computeLoopDepths } from '../loops.js';
 import type { BindingInfo, ReferenceInfo, ScopeGraph } from '../scope.js';
 import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../types.js';
 
@@ -157,7 +158,6 @@ export class LowerContext {
   isArrow = false;
 
   private nextRegister = 0;
-  private loopDepthCount = 0;
   private undefinedRegister: number | null = null;
   private undefinedBlock: number | null = null;
   /** Parameters destructured by the prologue; they start in TDZ until written. */
@@ -255,6 +255,12 @@ export class LowerContext {
         this.terminate({ op: 'RET', valSlot: this.undefinedSlot() });
       }
     }
+    const loopDepths = computeLoopDepths(this.blocks);
+    for (const block of this.blocks) {
+      const depth = loopDepths.get(block.id) ?? 0;
+      block.loopDepth = depth;
+      block.isHotLoop = depth >= 1;
+    }
     return {
       id: this.functionId,
       name,
@@ -275,7 +281,7 @@ export class LowerContext {
   createBlock(): BasicBlock {
     const block: BasicBlock = {
       id: this.blocks.length,
-      loopDepth: this.loopDepthCount,
+      loopDepth: 0,
       isHotLoop: false,
       ops: [],
       terminator: { op: 'RET', valSlot: 0 },
@@ -291,12 +297,10 @@ export class LowerContext {
       actionDepth: target.actionDepth ?? depth,
       continueDepth: target.continueDepth ?? depth,
     });
-    if (target.kind === 'loop') this.loopDepthCount++;
   }
 
   popJumpTarget(): void {
-    const target = this.jumpTargets.pop();
-    if (target?.kind === 'loop') this.loopDepthCount--;
+    this.jumpTargets.pop();
   }
 
   /** Resolves a labeled or unlabeled jump, innermost target first. */

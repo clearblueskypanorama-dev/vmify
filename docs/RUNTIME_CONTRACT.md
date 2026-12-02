@@ -59,7 +59,7 @@
 ```ts
 interface CallFrame {
   fnId: number;               // 현재 함수 IR ID
-  nodeId: number;             // 현재 실행 중인 메쉬 노드 ID
+  nodeId: number;             // 현재 실행 노드 인덱스 (`VmFunction.nodes`; M2.0)
   pc: number;                 // 현재 노드 바이트코드 오프셋
   slots: unknown[];           // 로컬 + 임시 레지스터 배열 (노드 간 공유, 슬롯 퍼뮤테이션 적용)
   stack?: unknown[];          // StackBackend 전용 평가 스택 (Stack 노드 진입 시 지연 생성)

@@ -98,7 +98,7 @@ export type IrOp =
 export type IrTerminator =
   | { op: 'JMP'; targetBlock: number }
   | { op: 'JMP_IF_FALSE'; condSlot: number; thenBlock: number; elseBlock: number }
-  | { op: 'MESH_JUMP'; targetNodeId: number; targetBlock: number; stateHint?: 0 }
+  | { op: 'MESH_JUMP'; targetNodeId: number; targetBlock: number }
   | { op: 'RET'; valSlot: number }
   | { op: 'THROW'; errSlot: number }
   | { op: 'AWAIT'; dstSlot: number; promiseSlot: number; resumeBlock: number }
@@ -118,6 +118,11 @@ export interface ExceptionEntry {
   catchBlock: number | null;
   catchSlot: number | null;
   finallyBlock: number | null;
+  /**
+   * Mesh node that owns `catchBlock` when it differs from the node whose try
+   * range this entry covers. Absent for single-node functions.
+   */
+  catchNodeId?: number;
 }
 
 export interface FunctionIR {

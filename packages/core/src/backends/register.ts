@@ -1,8 +1,11 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
 import { instructionSize } from '../isa/spec.js';
 import { validateProgram } from '../isa/validate.js';
+import { planMeshFunction } from '../mesh/partition.js';
+import { rewriteMeshFunction } from '../mesh/rewrite.js';
+import type { MeshNodeView, MeshPartitionOptions } from '../mesh/types.js';
 import { Assembler } from '../runtime/encode.js';
-import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../runtime/types.js';
 import { countSlotReads, emitBlockWithSuperops, mineRegisterSuperoperators } from './superops.js';
 import type {
   BackendParadigm,
@@ -44,11 +47,17 @@ export interface CompileOptions {
 export function collectUsedOpcodes(program: VmProgram): Set<number> {
   const used = new Set<number>();
   for (const fn of program.functions) {
-    let pc = 0;
-    while (pc < fn.code.length) {
-      const op = fn.code[pc]!;
-      used.add(op);
-      pc += instructionSize(op);
+    const codes =
+      fn.nodes !== undefined && fn.nodes.length > 0
+        ? fn.nodes.map((node) => node.code)
+        : [fn.code];
+    for (const code of codes) {
+      let pc = 0;
+      while (pc < code.length) {
+        const op = code[pc]!;
+        used.add(op);
+        pc += instructionSize(op);
+      }
     }
   }
   return used;
@@ -56,9 +65,7 @@ export function collectUsedOpcodes(program: VmProgram): Set<number> {
 
 export function compileModule(module: ModuleIR, options: CompileOptions = {}): VmProgram {
   const fuse = options.fuse ?? true;
-  const enabledSuperops = fuse
-    ? new Set(['JLT', 'JGT', 'JSEQ', 'JBITNZ', 'ADD_JMP', 'XOR_USHR', 'ROTL'])
-    : new Set<string>();
+  const enabledSuperops = fuse ? new Set<string>(PHASE1_SUPEROPS) : new Set<string>();
   const functions = module.functions.map((fn) => compileFunction(module, fn, enabledSuperops));
   if (options.validate !== false) {
     const issues = validateProgram({ functions });
@@ -66,6 +73,38 @@ export function compileModule(module: ModuleIR, options: CompileOptions = {}): V
       const first = issues[0]!;
       throw new Error(
         `backend produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+      );
+    }
+  }
+  return { functions };
+}
+
+const PHASE1_SUPEROPS = ['JLT', 'JGT', 'JSEQ', 'JBITNZ', 'ADD_JMP', 'XOR_USHR', 'ROTL'] as const;
+
+export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions {}
+
+/**
+ * Compiles a module with a per-function mesh partition. The default path
+ * (`compileModule`) stays single-node until M2.2 wires presets to this entry.
+ */
+export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions = {}): VmProgram {
+  const fuse = options.fuse ?? true;
+  const enabled = fuse ? new Set<string>(PHASE1_SUPEROPS) : new Set<string>();
+  const functions = module.functions.map((fn) => {
+    const plan = planMeshFunction(fn, {
+      ...(options.nodeCount !== undefined ? { nodeCount: options.nodeCount } : {}),
+      ...(options.classify !== undefined ? { classify: options.classify } : {}),
+    });
+    if (plan.nodeCount <= 1) return compileFunction(module, fn, enabled);
+    const rewritten = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
+    return compileMeshFunction(module, fn, rewritten.nodes, enabled);
+  });
+  if (options.validate !== false) {
+    const issues = validateProgram({ functions });
+    if (issues.length > 0) {
+      const first = issues[0]!;
+      throw new Error(
+        `mesh backend produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
       );
     }
   }
@@ -191,6 +230,164 @@ function compileFunction(
 
   const assembled = assembler.finish();
   return { ...assembled, blocks, handlers, isAsync: fn.isAsync, isArrow: fn.isArrow };
+}
+
+/**
+ * Builds one `VmFunction` whose code lives in several node buffers. Labels are
+ * allocated up front and cross-node targets are patched once every node has
+ * been emitted, so a node can jump forward into a node assembled later.
+ */
+function compileMeshFunction(
+  module: ModuleIR,
+  fn: FunctionIR,
+  views: readonly MeshNodeView[],
+  enabledSuperops: ReadonlySet<string>,
+): VmFunction {
+  if (views.length === 0) throw new Error(`mesh: function ${String(fn.id)} has no nodes`);
+  const assemblers = views.map(
+    () => new Assembler(fn.localCount, fn.totalParams, fn.capturedCells),
+  );
+  const labelsByNode: Map<number, number>[] = views.map((view, nodeIndex) => {
+    const assembler = assemblers[nodeIndex]!;
+    const labels = new Map<number, number>();
+    for (const block of view.fn.blocks) labels.set(block.id, assembler.label());
+    return labels;
+  });
+  // Reads are counted over the whole function: a temp's last use may live in
+  // another node, and a per-node count would make peephole fusion unsound.
+  const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
+
+  views.forEach((view, nodeIndex) => {
+    const assembler = assemblers[nodeIndex]!;
+    const labels = labelsByNode[nodeIndex]!;
+    for (let index = 0; index < view.fn.blocks.length; index++) {
+      const block = view.fn.blocks[index]!;
+      const label = labels.get(block.id);
+      if (label === undefined) {
+        throw new Error(`mesh: missing label for block ${String(block.id)}`);
+      }
+      assembler.place(label);
+      const nextBlockId =
+        index + 1 < view.fn.blocks.length ? view.fn.blocks[index + 1]!.id : null;
+      if (reads !== undefined) {
+        emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
+          emitOp: (op) => emitOp(assembler, module, view.fn, block.id, op),
+          emitTerminator: (terminator) =>
+            emitMeshTerminator(
+              assembler,
+              view.fn,
+              block.id,
+              terminator,
+              labels,
+              labelsByNode,
+              nodeIndex,
+            ),
+          labelFor: (targetId) => labelFor(labels, targetId, view.fn, block.id),
+        });
+      } else {
+        for (const op of block.ops) emitOp(assembler, module, view.fn, block.id, op);
+        emitMeshTerminator(
+          assembler,
+          view.fn,
+          block.id,
+          block.terminator,
+          labels,
+          labelsByNode,
+          nodeIndex,
+        );
+      }
+    }
+  });
+
+  const handlersByNode: VmHandler[][] = views.map(() => []);
+  views.forEach((view, nodeIndex) => {
+    for (const entry of view.fn.exceptions) {
+      if (entry.finallyBlock !== null) {
+        throw new UnsupportedIrError('END_FINALLY', fn.id, entry.tryStartBlock);
+      }
+      if (entry.catchBlock === null) {
+        throw new Error(
+          `mesh: function ${String(fn.id)} exception entry has no catch block`,
+        );
+      }
+      const catchNode = entry.catchNodeId ?? nodeIndex;
+      const catchLabel = labelsByNode[catchNode]?.get(entry.catchBlock);
+      if (catchLabel === undefined) {
+        throw new Error(
+          `mesh: function ${String(fn.id)} catch block ${String(entry.catchBlock)} is missing from node ${String(catchNode)}`,
+        );
+      }
+      const catchOffset = assemblers[catchNode]!.offsetOf(catchLabel);
+      if (catchOffset === undefined) {
+        throw new Error(`mesh: function ${String(fn.id)} catch block was never placed`);
+      }
+      const handler: VmHandler =
+        catchNode === nodeIndex
+          ? {
+              tryStart: entry.tryStartBlock,
+              tryEnd: entry.tryEndBlock,
+              catchOffset,
+              catchSlot: entry.catchSlot,
+            }
+          : {
+              tryStart: entry.tryStartBlock,
+              tryEnd: entry.tryEndBlock,
+              catchOffset,
+              catchSlot: entry.catchSlot,
+              catchNode,
+            };
+      handlersByNode[nodeIndex]!.push(handler);
+    }
+  });
+
+  assemblers.forEach((assembler) => {
+    assembler.resolveMeshTargets((node, label) => assemblers[node]?.offsetOf(label));
+  });
+  const assembled = assemblers.map((assembler) => assembler.finish());
+  const nodeCodes: VmNodeCode[] = assembled.map((code, nodeIndex) => ({
+    nodeId: nodeIndex,
+    code: code.code,
+    consts: code.consts,
+    blocks: views[nodeIndex]!.fn.blocks.map((block) => ({
+      id: block.id,
+      offset: assemblers[nodeIndex]!.offsetOf(labelsByNode[nodeIndex]!.get(block.id)!) ?? 0,
+    })),
+    handlers: handlersByNode[nodeIndex]!,
+  }));
+  const entry = nodeCodes[0]!;
+  return {
+    ...assembled[0]!,
+    blocks: entry.blocks,
+    handlers: entry.handlers,
+    nodes: nodeCodes,
+    isAsync: fn.isAsync,
+    isArrow: fn.isArrow,
+  };
+}
+
+function emitMeshTerminator(
+  assembler: Assembler,
+  fn: FunctionIR,
+  blockId: number,
+  terminator: IrTerminator,
+  labels: Map<number, number>,
+  labelsByNode: readonly Map<number, number>[],
+  nodeIndex: number,
+): void {
+  if (terminator.op === 'MESH_JUMP') {
+    const targetLabels = labelsByNode[terminator.targetNodeId];
+    if (targetLabels === undefined) {
+      throw new Error(
+        `mesh: function ${String(fn.id)} block ${String(blockId)} targets node ${String(terminator.targetNodeId)} outside the mesh`,
+      );
+    }
+    assembler.meshJump(
+      terminator.targetNodeId,
+      labelFor(targetLabels, terminator.targetBlock, fn, blockId),
+    );
+    return;
+  }
+  emitTerminator(assembler, fn, blockId, terminator, labels);
 }
 
 function labelFor(labels: Map<number, number>, blockId: number, fn: FunctionIR, from: number): number {

@@ -20,7 +20,8 @@ export type ValidationCode =
   | 'arg_window_out_of_range'
   | 'call_target_out_of_range'
   | 'bad_function_shape'
-  | 'slot_read_before_write';
+  | 'slot_read_before_write'
+  | 'bad_mesh_target';
 
 export interface ValidationIssue {
   fnId: number;
@@ -59,19 +60,50 @@ export function validateProgram(
   const issues: ValidationIssue[] = [];
   program.functions.forEach((fn, fnId) => {
     checkFunctionShape(fn, fnId, issues);
-    if (fn.code.length === 0) {
-      issues.push({ fnId, pc: 0, code: 'empty_code', message: 'function has no instructions' });
-      return;
-    }
-    const decoded = decode(fn.code, fnId, issues);
-    if (decoded === undefined) return;
-    checkOperands(program, fn, fnId, decoded, issues);
-    checkFallThrough(fnId, decoded, issues);
-    if (options.skipDataflow !== true) {
-      checkDefiniteAssignment(fn, fnId, decoded, issues);
+    const views: CodeView[] =
+      fn.nodes !== undefined && fn.nodes.length > 0
+        ? fn.nodes.map((node, nodeIndex) => ({
+            code: node.code,
+            consts: node.consts,
+            blocks: node.blocks,
+            handlers: node.handlers,
+            nodeIndex,
+          }))
+        : [
+            {
+              code: fn.code,
+              consts: fn.consts,
+              blocks: fn.blocks,
+              handlers: fn.handlers,
+              nodeIndex: null,
+            },
+          ];
+    for (const view of views) {
+      if (view.code.length === 0) {
+        issues.push({ fnId, pc: 0, code: 'empty_code', message: 'function has no instructions' });
+        continue;
+      }
+      const decoded = decode(view.code, fnId, issues);
+      if (decoded === undefined) continue;
+      checkOperands(program, fn, fnId, view, decoded, issues);
+      checkFallThrough(fnId, decoded, issues);
+      // A mesh node's entry state comes from another node, so local definite
+      // assignment cannot prove it. Structural checks above still run.
+      if (options.skipDataflow !== true && view.nodeIndex === null) {
+        checkDefiniteAssignment(fn, fnId, view.code, decoded, issues);
+      }
     }
   });
   return issues;
+}
+
+interface CodeView {
+  code: Uint16Array;
+  consts: readonly unknown[];
+  blocks: VmFunction['blocks'];
+  handlers: VmFunction['handlers'];
+  /** null for single-node functions. */
+  nodeIndex: number | null;
 }
 
 function checkFunctionShape(fn: VmFunction, fnId: number, issues: ValidationIssue[]): void {
@@ -124,6 +156,7 @@ function checkOperands(
   program: VmProgram,
   fn: VmFunction,
   fnId: number,
+  view: CodeView,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
 ): void {
@@ -131,7 +164,7 @@ function checkOperands(
   for (const instruction of decoded) {
     const definition = definitionOf(instruction.op)!;
     definition.operands.forEach((kind, index) => {
-      const word = fn.code[instruction.pc + 1 + index]!;
+      const word = view.code[instruction.pc + 1 + index]!;
       if (isSlotOperand(kind)) {
         if (word >= fn.slotCount) {
           issues.push({
@@ -144,12 +177,12 @@ function checkOperands(
         return;
       }
       if (kind === 'C') {
-        if (word >= fn.consts.length) {
+        if (word >= view.consts.length) {
           issues.push({
             fnId,
             pc: instruction.pc,
             code: 'const_out_of_range',
-            message: `const index ${String(word)} >= consts ${String(fn.consts.length)}`,
+            message: `const index ${String(word)} >= consts ${String(view.consts.length)}`,
           });
         }
         return;
@@ -165,9 +198,9 @@ function checkOperands(
     });
 
     if (instruction.op === Op.CALL_DIRECT) {
-      const callee = fn.code[instruction.pc + 2]!;
-      const argCount = fn.code[instruction.pc + 3]!;
-      const argStart = fn.code[instruction.pc + 4]!;
+      const callee = view.code[instruction.pc + 2]!;
+      const argCount = view.code[instruction.pc + 3]!;
+      const argStart = view.code[instruction.pc + 4]!;
       if (callee >= program.functions.length) {
         issues.push({
           fnId,
@@ -185,7 +218,60 @@ function checkOperands(
         });
       }
     }
+
+    if (instruction.op === Op.MESH_JUMP) {
+      checkMeshTarget(fn, fnId, view, instruction, issues);
+    }
   }
+}
+
+function checkMeshTarget(
+  fn: VmFunction,
+  fnId: number,
+  view: CodeView,
+  instruction: DecodedInstruction,
+  issues: ValidationIssue[],
+): void {
+  if (view.nodeIndex === null) {
+    issues.push({
+      fnId,
+      pc: instruction.pc,
+      code: 'bad_mesh_target',
+      message: 'MESH_JUMP outside a mesh node',
+    });
+    return;
+  }
+  const nodeIndex = view.code[instruction.pc + 1]!;
+  const targetPc = view.code[instruction.pc + 2]!;
+  const target = fn.nodes?.[nodeIndex];
+  if (target === undefined) {
+    issues.push({
+      fnId,
+      pc: instruction.pc,
+      code: 'bad_mesh_target',
+      message: `mesh node ${String(nodeIndex)} >= nodes ${String(fn.nodes?.length ?? 0)}`,
+    });
+    return;
+  }
+  if (!isInstructionBoundary(target.code, targetPc)) {
+    issues.push({
+      fnId,
+      pc: instruction.pc,
+      code: 'bad_mesh_target',
+      message: `mesh target ${String(nodeIndex)}:${String(targetPc)} is not an instruction boundary`,
+    });
+  }
+}
+
+function isInstructionBoundary(code: Uint16Array, pc: number): boolean {
+  let at = 0;
+  while (at < code.length) {
+    if (at === pc) return true;
+    const op = code[at]!;
+    if (definitionOf(op) === undefined) return false;
+    at += instructionSize(op);
+  }
+  return false;
 }
 
 function checkFallThrough(
@@ -209,6 +295,7 @@ function checkFallThrough(
 function checkDefiniteAssignment(
   fn: VmFunction,
   fnId: number,
+  code: Uint16Array,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
 ): void {
@@ -249,14 +336,14 @@ function checkDefiniteAssignment(
 
     definition.operands.forEach((kind, index) => {
       if (!readsSlot(kind)) return;
-      const slot = fn.code[pc + 1 + index]!;
+      const slot = code[pc + 1 + index]!;
       if (slot >= fn.slotCount) return;
       if (!incoming.has(slot)) report(pc, String(slot), slot);
     });
 
     if (instruction.op === Op.CALL_DIRECT) {
-      const argCount = fn.code[pc + 3]!;
-      const argStart = fn.code[pc + 4]!;
+      const argCount = code[pc + 3]!;
+      const argStart = code[pc + 4]!;
       if (argStart + argCount <= fn.slotCount) {
         for (let i = 0; i < argCount; i++) {
           const slot = argStart + i;
@@ -267,14 +354,14 @@ function checkDefiniteAssignment(
 
     const outgoing = new Set(incoming);
     definition.operands.forEach((kind, index) => {
-      if (writesSlot(kind)) outgoing.add(fn.code[pc + 1 + index]!);
+      if (writesSlot(kind)) outgoing.add(code[pc + 1 + index]!);
     });
 
     const previous = outState.get(pc);
     if (previous !== undefined && sameSet(previous, outgoing)) continue;
     outState.set(pc, outgoing);
 
-    for (const successor of successorsOf(fn.code, instruction, definition)) {
+    for (const successor of successorsOf(code, instruction, definition)) {
       if (!byPc.has(successor)) continue;
       const existing = inState.get(successor);
       const merged = existing === undefined ? new Set(outgoing) : intersect(existing, outgoing);

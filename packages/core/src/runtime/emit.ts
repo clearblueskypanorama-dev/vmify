@@ -26,6 +26,19 @@ function serializeConst(value: unknown): string {
   throw new TypeError(`Unsupported VM constant value type: ${typeof value}`);
 }
 
+function serializeBlocks(blocks: NonNullable<VmFunction['blocks']>): string {
+  return `b:[${blocks.map((b) => `[${String(b.id)},${String(b.offset)}]`).join(',')}]`;
+}
+
+function serializeHandlers(handlers: NonNullable<VmFunction['handlers']>): string {
+  return `h:[${handlers
+    .map((h) => {
+      const base = `[${String(h.tryStart)},${String(h.tryEnd)},${String(h.catchOffset)},${h.catchSlot === null ? -1 : String(h.catchSlot)}`;
+      return h.catchNode === undefined ? `${base}]` : `${base},${String(h.catchNode)}]`;
+    })
+    .join(',')}]`;
+}
+
 function serializeFunction(fn: VmFunction): string {
   const fields: string[] = [
     `c:new Uint16Array([${Array.from(fn.code).join(',')}])`,
@@ -36,16 +49,28 @@ function serializeFunction(fn: VmFunction): string {
   if (fn.capturedSlots.length > 0) {
     fields.push(`u:[${fn.capturedSlots.join(',')}]`);
   }
-  if (fn.blocks !== undefined && fn.blocks.length > 0 && fn.handlers !== undefined && fn.handlers.length > 0) {
-    fields.push(`b:[${fn.blocks.map((b) => `[${String(b.id)},${String(b.offset)}]`).join(',')}]`);
+  if (fn.nodes !== undefined && fn.nodes.length > 0) {
     fields.push(
-      `h:[${fn.handlers
-        .map(
-          (h) =>
-            `[${String(h.tryStart)},${String(h.tryEnd)},${String(h.catchOffset)},${h.catchSlot === null ? -1 : String(h.catchSlot)}]`,
-        )
+      `n:[${fn.nodes
+        .map((node) => {
+          const nodeFields = [
+            `c:new Uint16Array([${Array.from(node.code).join(',')}])`,
+            `k:[${node.consts.map(serializeConst).join(',')}]`,
+          ];
+          if (node.blocks.length > 0) nodeFields.push(serializeBlocks(node.blocks));
+          if (node.handlers.length > 0) nodeFields.push(serializeHandlers(node.handlers));
+          return `{${nodeFields.join(',')}}`;
+        })
         .join(',')}]`,
     );
+  } else if (
+    fn.blocks !== undefined &&
+    fn.blocks.length > 0 &&
+    fn.handlers !== undefined &&
+    fn.handlers.length > 0
+  ) {
+    fields.push(serializeBlocks(fn.blocks));
+    fields.push(serializeHandlers(fn.handlers));
   }
   if (fn.isAsync === true) fields.push('a:1');
   if (fn.isArrow === true) fields.push('w:1');
@@ -70,7 +95,12 @@ export function emitStandaloneRuntime(
   const used = collectUsedOpcodes(program);
 
   const hasAsync = program.functions.some((fn) => fn.isAsync === true) || used.has(Op.AWAIT);
-  const hasHandlers = program.functions.some((fn) => (fn.handlers?.length ?? 0) > 0);
+  const hasMesh = program.functions.some((fn) => fn.nodes !== undefined && fn.nodes.length > 0);
+  const hasHandlers = program.functions.some(
+    (fn) =>
+      (fn.handlers?.length ?? 0) > 0 ||
+      (fn.nodes?.some((node) => node.handlers.length > 0) ?? false),
+  );
   const needsClass = hasAny(used, [
     Op.MAKE_CLASS,
     Op.GET_SUPER,
@@ -105,6 +135,9 @@ export function emitStandaloneRuntime(
   lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   if (needsTdz) lines.push('  const _T = Symbol();');
+  if (hasMesh) {
+    lines.push('  const _nz = (f) => f.fn.n ? f.fn.n[f.nd || 0] : f.fn;');
+  }
 
   if (needsClosures) {
     lines.push('  const _M = new WeakMap();');
@@ -224,14 +257,24 @@ export function emitStandaloneRuntime(
   }
 
   if (hasHandlers) {
-    lines.push('  const _bi = (fn, pc) => {');
-    lines.push('    const bs = fn.b; if (!bs || !bs.length) return void 0;');
+    if (hasMesh) {
+      lines.push('  const _bi = (fn, nd, pc) => {');
+      lines.push('    const nn = fn.n && fn.n[nd], bs = nn ? nn.b : fn.b; if (!bs || !bs.length) return void 0;');
+    } else {
+      lines.push('  const _bi = (fn, pc) => {');
+      lines.push('    const bs = fn.b; if (!bs || !bs.length) return void 0;');
+    }
     lines.push('    let lo = 0, hi = bs.length - 1, f = void 0;');
     lines.push('    while (lo <= hi) { const m = (lo + hi) >> 1; if (bs[m][1] <= pc) { f = bs[m][0]; lo = m + 1; } else hi = m - 1; }');
     lines.push('    return f;');
     lines.push('  };');
-    lines.push('  const _ha = (fn, bid) => {');
-    lines.push('    const hs = fn.h; if (!hs) return void 0;');
+    if (hasMesh) {
+      lines.push('  const _ha = (fn, nd, bid) => {');
+      lines.push('    const nn = fn.n && fn.n[nd], hs = nn ? nn.h : fn.h; if (!hs) return void 0;');
+    } else {
+      lines.push('  const _ha = (fn, bid) => {');
+      lines.push('    const hs = fn.h; if (!hs) return void 0;');
+    }
     lines.push('    let best = void 0, bestSpan = Infinity;');
     lines.push('    for (let i = 0; i < hs.length; i++) { const h = hs[i]; if (bid < h[0] || bid > h[1]) continue; const sp = h[1] - h[0]; if (best === void 0 || sp < bestSpan) { best = h; bestSpan = sp; } }');
     lines.push('    return best;');
@@ -244,11 +287,13 @@ export function emitStandaloneRuntime(
   lines.push('    const cp = Math.min(a.length, fn.p);');
   lines.push('    for (let i = 0; i < cp; i++) sl[i] = a[i];');
   lines.push('    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) sl[fn.u[i]] = cells[i];');
-  lines.push('    return { fn, sl, pc: 0, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false };');
+  lines.push(
+    `    return { fn, sl, pc: 0, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''} };`,
+  );
   lines.push('  };');
 
   // Build only the used opcode handler cases (Handler Tree-Shaking).
-  const cases = buildTreeShakenCases(used, hasAsync, needsClass, needsClosures);
+  const cases = buildTreeShakenCases(used, hasAsync, needsClass, needsClosures, hasMesh);
 
   lines.push('  const _dr = (ctx, ex, pt) => {');
   lines.push('    const fs = ex.fs;');
@@ -256,7 +301,11 @@ export function emitStandaloneRuntime(
   lines.push('      if (fs.length >= _D) throw new RangeError("Maximum call stack size exceeded");');
   lines.push('      const f = _mf(id, a, rd, tv, cells, ct, hm, cc); fs.push(f); return f;');
   lines.push('    };');
-  lines.push('    let f = fs[fs.length - 1], c = f.fn.c, k = f.fn.k, s = f.sl, tv = f.tv, pc = f.pc;');
+  if (hasMesh) {
+    lines.push('    let f = fs[fs.length - 1], _g = _nz(f), c = _g.c, k = _g.k, s = f.sl, tv = f.tv, pc = f.pc;');
+  } else {
+    lines.push('    let f = fs[fs.length - 1], c = f.fn.c, k = f.fn.k, s = f.sl, tv = f.tv, pc = f.pc;');
+  }
   if (hasHandlers || hasAsync) {
     lines.push('    for (;;) {');
     lines.push('      try {');
@@ -276,8 +325,13 @@ export function emitStandaloneRuntime(
     lines.push('      } catch (e) {');
     lines.push('        for (;;) {');
     if (hasHandlers) {
-      lines.push('          const bid = _bi(f.fn, pc), h = bid === void 0 ? void 0 : _ha(f.fn, bid);');
-      lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }');
+      if (hasMesh) {
+        lines.push('          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);');
+        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; if (h[4] !== void 0) f.nd = h[4]; const _q = _nz(f); c = _q.c; k = _q.k; pc = h[2]; break; }');
+      } else {
+        lines.push('          const bid = _bi(f.fn, pc), h = bid === void 0 ? void 0 : _ha(f.fn, bid);');
+        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }');
+      }
     }
     lines.push('          fs.pop();');
     lines.push('          const ca = fs[fs.length - 1];');
@@ -287,7 +341,11 @@ export function emitStandaloneRuntime(
     }
     lines.push('            throw e;');
     lines.push('          }');
-    lines.push('          f = ca; c = ca.fn.c; k = ca.fn.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;');
+    lines.push(
+      hasMesh
+        ? '          f = ca; const _q = _nz(ca); c = _q.c; k = _q.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;'
+        : '          f = ca; c = ca.fn.c; k = ca.fn.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;',
+    );
     lines.push('        }');
     lines.push('      }');
     lines.push('    }');
@@ -328,6 +386,7 @@ function buildTreeShakenCases(
   hasAsync: boolean,
   needsClass: boolean,
   needsClosures: boolean,
+  hasMesh: boolean,
 ): string[] {
   const arms: string[] = [];
   const add = (op: number, body: string): void => {
@@ -353,6 +412,9 @@ function buildTreeShakenCases(
   add(Op.SEQ, 's[c[pc+1]] = s[c[pc+2]] === s[c[pc+3]]; pc += 4;');
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
+  if (hasMesh) {
+    add(Op.MESH_JUMP, 'const nd = c[pc+1], np = c[pc+2]; f.nd = nd; const nn = _nz(f); c = nn.c; k = nn.k; pc = np;');
+  }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JGT, 'pc = s[c[pc+1]] > s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JSEQ, 'pc = s[c[pc+1]] === s[c[pc+2]] ? pc + 4 : c[pc+3];');
@@ -519,7 +581,7 @@ function buildTreeShakenCases(
      fs.pop();
      const ca = fs[fs.length - 1];
      if (ca === void 0) { ${hasAsync ? 'if (ex.cap !== null) { ex.cap.rs(v); return { k: 1 }; }' : ''} return { k: 0, v }; }
-     ca.sl[f.rd] = v; f = ca; c = ca.fn.c; k = ca.fn.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,
+     ca.sl[f.rd] = v; f = ca; ${hasMesh ? 'const _q = _nz(ca); c = _q.c; k = _q.k;' : 'c = ca.fn.c; k = ca.fn.k;'} s = ca.sl; tv = ca.tv; pc = ca.pc;`,
   );
   if (hasAsync) {
     add(

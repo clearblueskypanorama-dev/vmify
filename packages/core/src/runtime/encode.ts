@@ -47,6 +47,8 @@ export class Assembler {
   private readonly consts: unknown[] = [];
   private readonly labels = new Map<number, number>();
   private readonly fixups: { at: number; label: number }[] = [];
+  private readonly meshFixups: { at: number; node: number; label: number }[] = [];
+  private meshResolved = false;
   private nextLabelId = 0;
 
   constructor(
@@ -287,6 +289,34 @@ export class Assembler {
     return this;
   }
 
+  /**
+   * Emits a cross-node jump. `labelId` belongs to the assembler of `nodeIndex`,
+   * so the target is resolved by `resolveMeshTargets` once every node's labels
+   * have been placed.
+   */
+  meshJump(nodeIndex: number, labelId: number): this {
+    checkWord(nodeIndex, 'mesh node');
+    const at = this.words.length + 2;
+    this.words.push(Op.MESH_JUMP, nodeIndex, 0);
+    this.meshFixups.push({ at, node: nodeIndex, label: labelId });
+    return this;
+  }
+
+  resolveMeshTargets(resolve: (node: number, label: number) => number | undefined): this {
+    for (const fixup of this.meshFixups) {
+      const target = resolve(fixup.node, fixup.label);
+      if (target === undefined) {
+        throw new Error(
+          `Unresolved mesh label ${String(fixup.label)} in node ${String(fixup.node)}`,
+        );
+      }
+      checkWord(target, 'mesh target');
+      this.words[fixup.at] = target;
+    }
+    this.meshResolved = true;
+    return this;
+  }
+
   jumpIfFalse(cond: number, labelId: number): this {
     const at = this.words.length + 2;
     this.words.push(Op.JMP_IF_FALSE, cond, 0);
@@ -335,6 +365,9 @@ export class Assembler {
   }
 
   finish(): AssembledCode {
+    if (this.meshFixups.length > 0 && !this.meshResolved) {
+      throw new Error('mesh jump targets were not resolved before finish()');
+    }
     for (const fixup of this.fixups) {
       const target = this.labels.get(fixup.label);
       if (target === undefined) {

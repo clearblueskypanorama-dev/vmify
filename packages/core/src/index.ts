@@ -20,6 +20,7 @@ export * from './ir/index.js';
 export * as isa from './isa/index.js';
 export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
+export * as mesh from './mesh/index.js';
 export * as mutation from './mutation/index.js';
 export * as runtime from './runtime/index.js';
 
@@ -38,18 +39,26 @@ function normalizeSeed(seed: number | string | undefined): number {
   return 0x5f3759df;
 }
 
-function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
-  if (delta === 0) return fn;
-  const code = new Uint16Array(fn.code);
+function relocateCode(code: Uint16Array, delta: number): Uint16Array {
+  const relocated = new Uint16Array(code);
   let pc = 0;
-  while (pc < code.length) {
-    const op = code[pc]!;
+  while (pc < relocated.length) {
+    const op = relocated[pc]!;
     if (op === Op.CALL_DIRECT || op === Op.MAKE_FUNCTION || op === Op.MAKE_CLOSURE) {
-      code[pc + 2] = code[pc + 2]! + delta;
+      relocated[pc + 2] = relocated[pc + 2]! + delta;
     }
     pc += instructionSize(op);
   }
-  return { ...fn, code };
+  return relocated;
+}
+
+function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
+  if (delta === 0) return fn;
+  if (fn.nodes !== undefined && fn.nodes.length > 0) {
+    const nodes = fn.nodes.map((node) => ({ ...node, code: relocateCode(node.code, delta) }));
+    return { ...fn, code: nodes[0]!.code, nodes };
+  }
+  return { ...fn, code: relocateCode(fn.code, delta) };
 }
 
 function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {

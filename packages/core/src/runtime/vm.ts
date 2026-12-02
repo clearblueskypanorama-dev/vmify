@@ -31,6 +31,7 @@ import {
   type VmClosureMeta,
   type VmFunction,
   type VmHandler,
+  type VmNodeCode,
   type VmProgram,
   type VmRunOptions,
 } from './types.js';
@@ -60,6 +61,7 @@ export {
   type VmClosureMeta,
   type VmFunction,
   type VmHandler,
+  type VmNodeCode,
   type VmProgram,
   type VmRunOptions,
 };
@@ -184,7 +186,7 @@ function makeFrame(
   for (let i = 0; i < installed; i++) {
     slots[fn.capturedSlots[i]!] = cells[i];
   }
-  return { fn, slots, pc: 0, retDst, thisVal, args: fnArgs, constructTarget, home, ctorClass, superCalled: false };
+  return { fn, nodeIndex: 0, slots, pc: 0, retDst, thisVal, args: fnArgs, constructTarget, home, ctorClass, superCalled: false };
 }
 
 function drive(
@@ -218,11 +220,19 @@ function drive(
   };
 
   let frame = frames[frames.length - 1]!;
-  let code = frame.fn.code;
-  let consts = frame.fn.consts;
+  const nodeOf = (target: Frame) => target.fn.nodes?.[target.nodeIndex];
+  let code = nodeOf(frame)?.code ?? frame.fn.code;
+  let consts = nodeOf(frame)?.consts ?? frame.fn.consts;
   let slots = frame.slots;
   let thisVal = frame.thisVal;
   let pc = frame.pc;
+
+  /** Rebinds the cached code/consts to `target`'s active mesh node. */
+  const load = (target: Frame): void => {
+    const node = nodeOf(target);
+    code = node?.code ?? target.fn.code;
+    consts = node?.consts ?? target.fn.consts;
+  };
 
   for (;;) {
     try {
@@ -369,8 +379,7 @@ function drive(
             }
             frame.pc = pc + 5;
             frame = enter(fnId, callArgs, dst, undefined);
-            code = frame.fn.code;
-            consts = frame.fn.consts;
+            load(frame);
             slots = frame.slots;
             thisVal = frame.thisVal;
             pc = 0;
@@ -394,8 +403,7 @@ function drive(
               }
               frame.pc = pc + 5;
               frame = enter(calleeMeta.fnId, callArgs, dst, boundThis, calleeMeta.cells, undefined, calleeMeta.home);
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -424,8 +432,7 @@ function drive(
               }
               frame.pc = pc + 5;
               frame = enter(calleeMeta.fnId, callArgs, dst, boundThis, calleeMeta.cells, undefined, calleeMeta.home);
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -461,8 +468,7 @@ function drive(
               }
               frame.pc = pc + 6;
               frame = enter(methodMeta.fnId, callArgs, dst, callThis, methodMeta.cells, undefined, methodMeta.home);
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -551,8 +557,7 @@ function drive(
               }
               frame.pc = pc + 5;
               frame = enter(methodMeta.fnId, callArgs, dst, callThis, methodMeta.cells, undefined, methodMeta.home);
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -601,8 +606,7 @@ function drive(
               targetCtor.home,
               target,
             );
-            code = frame.fn.code;
-            consts = frame.fn.consts;
+            load(frame);
             slots = frame.slots;
             thisVal = frame.thisVal;
             pc = 0;
@@ -641,8 +645,7 @@ function drive(
               targetCtor.home,
               target,
             );
-            code = frame.fn.code;
-            consts = frame.fn.consts;
+            load(frame);
             slots = frame.slots;
             thisVal = frame.thisVal;
             pc = 0;
@@ -737,8 +740,7 @@ function drive(
                 ownerMeta.home,
                 owner,
               );
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -779,8 +781,7 @@ function drive(
                 ownerMeta.home,
                 owner,
               );
-              code = frame.fn.code;
-              consts = frame.fn.consts;
+              load(frame);
               slots = frame.slots;
               thisVal = frame.thisVal;
               pc = 0;
@@ -795,6 +796,19 @@ function drive(
           }
           case Op.JMP: {
             pc = code[pc + 1]!;
+            break;
+          }
+          case Op.MESH_JUMP: {
+            const targetNode = code[pc + 1]!;
+            const targetPc = code[pc + 2]!;
+            const node = frame.fn.nodes?.[targetNode];
+            if (node === undefined) {
+              throw new RangeError(`Unknown mesh node ${String(targetNode)}`);
+            }
+            frame.nodeIndex = targetNode;
+            code = node.code;
+            consts = node.consts;
+            pc = targetPc;
             break;
           }
           case Op.JMP_IF_FALSE: {
@@ -867,8 +881,7 @@ function drive(
             }
             caller.slots[frame.retDst] = value;
             frame = caller;
-            code = caller.fn.code;
-            consts = caller.fn.consts;
+            load(caller);
             slots = caller.slots;
             thisVal = caller.thisVal;
             pc = caller.pc;
@@ -1115,10 +1128,15 @@ function drive(
       }
     } catch (thrown) {
       for (;;) {
-        const blockId = blockIdAt(frame.fn, pc);
-        const handler = blockId === undefined ? undefined : handlerAt(frame.fn, blockId);
+        const blockId = blockIdAt(frame.fn, frame.nodeIndex, pc);
+        const handler =
+          blockId === undefined ? undefined : handlerAt(frame.fn, frame.nodeIndex, blockId);
         if (handler !== undefined) {
           if (handler.catchSlot !== null) slots[handler.catchSlot] = thrown;
+          if (handler.catchNode !== undefined && handler.catchNode !== frame.nodeIndex) {
+            frame.nodeIndex = handler.catchNode;
+            load(frame);
+          }
           pc = handler.catchOffset;
           break;
         }
@@ -1132,8 +1150,7 @@ function drive(
           throw thrown;
         }
         frame = caller;
-        code = caller.fn.code;
-        consts = caller.fn.consts;
+        load(caller);
         slots = caller.slots;
         thisVal = caller.thisVal;
         pc = caller.pc > 0 ? caller.pc - 1 : 0;

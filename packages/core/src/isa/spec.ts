@@ -51,7 +51,8 @@ export const OPS = {
   SEQ: { id: 16, operands: ['W', 'R', 'R'], flow: 'next' },
   LEN: { id: 17, operands: ['W', 'R'], flow: 'next' },
   LOAD_IDX: { id: 18, operands: ['W', 'R', 'R'], flow: 'next' },
-  CALL_DIRECT: { id: 19, operands: ['W', 'I', 'I', 'N'], flow: 'next' },  JMP: { id: 20, operands: ['T'], flow: 'jump' },
+  CALL_DIRECT: { id: 19, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
+  JMP: { id: 20, operands: ['T'], flow: 'jump' },
   JMP_IF_FALSE: { id: 21, operands: ['R', 'T'], flow: 'branch' },
   RET: { id: 22, operands: ['R'], flow: 'return' },
   JLT: { id: 23, operands: ['R', 'R', 'T'], flow: 'branch' },
@@ -118,6 +119,12 @@ export const OPS = {
   GET_ARGS: { id: 84, operands: ['W'], flow: 'next' },
   REQUIRE_OBJECT: { id: 85, operands: ['R'], flow: 'next' },
   NEW_REGEXP: { id: 86, operands: ['W', 'C', 'C'], flow: 'next' },
+  /**
+   * Switches to another mesh node of the same function while keeping the
+   * frame: `node` indexes `VmFunction.nodes`, `pc` is a word offset in that
+   * node's code. The source node is unaware of the target's physical layout.
+   */
+  MESH_JUMP: { id: 87, operands: ['I', 'I'], flow: 'jump' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

@@ -8,9 +8,23 @@ export interface VmHandler {
   readonly tryEnd: number;
   readonly catchOffset: number;
   readonly catchSlot: number | null;
+  /** Mesh node that owns `catchOffset` when it differs from the current node. */
+  readonly catchNode?: number;
+}
+
+/** Code and lookup tables owned by one physical mesh node of a function. */
+export interface VmNodeCode {
+  readonly nodeId: number;
+  readonly code: Uint16Array;
+  readonly consts: readonly unknown[];
+  /** Block starts, sorted by word offset, in this node's local id space. */
+  readonly blocks: readonly VmBlockStart[];
+  /** Catch handlers whose try ranges live in this node. */
+  readonly handlers: readonly VmHandler[];
 }
 
 export interface VmFunction {
+  /** Entry-node code. Equal to `nodes[0].code` when `nodes` is present. */
   code: Uint16Array;
   consts: readonly unknown[];
   slotCount: number;
@@ -22,6 +36,11 @@ export interface VmFunction {
   blocks?: readonly VmBlockStart[];
   /** Catch handlers; innermost first when ranges are identical. */
   handlers?: readonly VmHandler[];
+  /**
+   * Per-node code for a mesh function. Present only when the function was
+   * split; absent for Phase 1 single-node output.
+   */
+  nodes?: readonly VmNodeCode[];
   /** True when calls run on a resumable async execution. */
   isAsync?: boolean;
   /** True for arrow functions, which use the `this` captured at creation. */
@@ -93,6 +112,8 @@ export interface VmClassInstance {
 
 export interface Frame {
   fn: VmFunction;
+  /** Active mesh node; index into `fn.nodes`. Always 0 for single-node code. */
+  nodeIndex: number;
   slots: SlotFile;
   pc: number;
   retDst: number;

@@ -414,3 +414,165 @@ describe('throw', () => {
     expect(error).toBe(thrown);
   });
 });
+
+describe('adversarial primitive coercion', () => {
+  const unaryPos = (value: unknown): unknown =>
+    run(2, (a) => {
+      a.loadConst(0, value);
+      a.unary('POS', 1, 0);
+      a.ret(1);
+    });
+
+  it('applies ToNumber on unary plus', () => {
+    expect(unaryPos('')).toBe(0);
+    expect(unaryPos(' ')).toBe(0);
+    expect(unaryPos(null)).toBe(0);
+    expect(unaryPos(undefined)).toBeNaN();
+    expect(unaryPos([])).toBe(0);
+    expect(unaryPos([1])).toBe(1);
+    expect(unaryPos([1, 2])).toBeNaN();
+    expect(unaryPos({})).toBeNaN();
+    expect(unaryPos(' 0x10 ')).toBe(16);
+    expect(unaryPos('0b11')).toBe(3);
+    expect(unaryPos('1_0')).toBeNaN();
+  });
+
+  it('uses the default hint for binary plus and number for unary plus', () => {
+    const hints: string[] = [];
+    const probe = (hint: string): unknown => {
+      hints.push(hint);
+      return 1;
+    };
+    const target = { [Symbol.toPrimitive]: probe };
+
+    run(3, (a) => {
+      a.loadConst(0, target);
+      a.loadConst(1, 1);
+      a.bin('ADD_ANY', 2, 0, 1);
+      a.ret(2);
+    });
+    run(2, (a) => {
+      a.loadConst(0, target);
+      a.unary('POS', 1, 0);
+      a.ret(1);
+    });
+    expect(hints).toEqual(['default', 'number']);
+  });
+
+  it('throws when ToPrimitive yields an object', () => {
+    const stubborn = { valueOf: () => ({}), toString: () => ({}) };
+    const error = errorFrom(() =>
+      run(3, (a) => {
+        a.loadConst(0, stubborn);
+        a.loadConst(1, 1);
+        a.bin('ADD_ANY', 2, 0, 1);
+        a.ret(2);
+      }),
+    );
+    expect(error).toBeInstanceOf(TypeError);
+  });
+
+  it('keeps BigInt operator asymmetries', () => {
+    expect(
+      run(3, (a) => {
+        a.loadConst(0, 1n);
+        a.loadConst(1, '1');
+        a.bin('ADD_ANY', 2, 0, 1);
+        a.ret(2);
+      }),
+    ).toBe('11');
+
+    expect(
+      errorFrom(() =>
+        run(3, (a) => {
+          a.loadConst(0, 1n);
+          a.loadConst(1, '1');
+          a.bin('SUB_ANY', 2, 0, 1);
+          a.ret(2);
+        }),
+      ),
+    ).toBeInstanceOf(TypeError);
+
+    expect(
+      errorFrom(() =>
+        run(3, (a) => {
+          a.loadConst(0, 1n);
+          a.loadConst(1, 0n);
+          a.bin('DIV_ANY', 2, 0, 1);
+          a.ret(2);
+        }),
+      ),
+    ).toBeInstanceOf(RangeError);
+
+    expect(
+      run(2, (a) => {
+        a.loadConst(0, 1n);
+        a.unary('BIT_NOT', 1, 0);
+        a.ret(1);
+      }),
+    ).toBe(-2n);
+
+    expect(
+      run(2, (a) => {
+        a.loadConst(0, { valueOf: () => 1n } as unknown as number);
+        a.unary('NEG', 1, 0);
+        a.ret(1);
+      }),
+    ).toBe(-1n);
+  });
+
+  it('keeps modulo sign and NaN rules', () => {
+    const modulo = (left: number, right: number): unknown =>
+      run(3, (a) => {
+        a.loadConst(0, left);
+        a.loadConst(1, right);
+        a.bin('MOD_ANY', 2, 0, 1);
+        a.ret(2);
+      });
+
+    expect(modulo(1, 0)).toBeNaN();
+    expect(modulo(-5, 2)).toBe(-1);
+    expect(modulo(5, -2)).toBe(1);
+    expect(Object.is(modulo(-0, 1), -0)).toBe(true);
+  });
+
+  it('keeps NaN ** 0 equal to 1', () => {
+    const power = (left: number, right: number): unknown =>
+      run(3, (a) => {
+        a.loadConst(0, left);
+        a.loadConst(1, right);
+        a.bin('POW_ANY', 2, 0, 1);
+        a.ret(2);
+      });
+    expect(power(Number.NaN, 0)).toBe(1);
+    expect(power(2, 10)).toBe(1024);
+  });
+
+  it('distinguishes object reference from abstract equality', () => {
+    const equal = (left: unknown, right: unknown): boolean =>
+      run(3, (a) => {
+        a.loadConst(0, left);
+        a.loadConst(1, right);
+        a.bin('EQ', 2, 0, 1);
+        a.ret(2);
+      }) as boolean;
+
+    expect(equal({}, {})).toBe(false);
+    expect(equal({}, '[object Object]')).toBe(true);
+
+    const symbol = Symbol('s');
+    expect(equal(Symbol('s'), Symbol('s'))).toBe(false);
+    expect(equal(symbol, symbol)).toBe(true);
+  });
+
+  it('treats [] == ![] as true', () => {
+    expect(
+      run(3, (a) => {
+        a.loadConst(0, []);
+        a.unary('NOT', 1, 0);
+        a.bin('EQ', 2, 0, 1);
+        a.ret(2);
+      }),
+    ).toBe(true);
+  });
+});

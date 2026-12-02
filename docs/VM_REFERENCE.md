@@ -47,10 +47,13 @@ dst = n0                              # 전위형은 결과가 n1
 | Lua 5.4 | 없음 | `nil`이 정상 값 |
 
 **함정:**
-1. `{ let x; x }` → `ReferenceError`
-2. `{ let x; typeof x }` → `ReferenceError`. `typeof undeclared`만 `"undefined"`
-3. `let x = x;` → `ReferenceError` (선언 초기화 이전)
-4. 센티널이 사용자 값으로 관측되면 안 된다 — 상수 풀·`arguments`·에러 메시지에 노출 금지
+1. `{ let x; x }` → `undefined`. 초기화 없는 선언은 **선언 지점에서** `undefined`로 초기화된다. TDZ는 선언보다 **앞선** 코드와 초기화식 자신에만 적용된다
+2. `{ x; let x; }` → `ReferenceError` (진짜 TDZ)
+3. `{ let x; typeof x }` → `undefined`. 반면 `{ typeof x; let x; }` → `ReferenceError`
+4. `let x = x;` → `ReferenceError` (초기화식이 도는 동안은 아직 센티널)
+5. `class C extends C {}` → `ReferenceError` (`extends` 평가 중 클래스 바인딩이 TDZ)
+6. `for (let i = i; ...)` → `ReferenceError` (헤드 초기화식도 TDZ)
+7. 센티널이 사용자 값으로 관측되면 안 된다 — 상수 풀·`arguments`·에러 메시지에 노출 금지
 
 **우리 결정:** 슬롯은 `unknown[]`이라 태그 비트를 쓸 수 없으므로 **모듈 비공개 `Symbol()`**을 센티널로 쓴다(identity 비교). `LOAD_UNINIT`이 기록하고 `CHECK_TDZ`가 검사한다. `TYPEOF`도 같은 검사를 먼저 수행하며, 억제는 `TYPEOF_GLOBAL`(미해결 이름일 때만)에 한정한다.
 
@@ -157,3 +160,11 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 ## 7. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
+
+## 8. 함정 코퍼스
+
+1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
+
+**→ 적대적 케이스 생성은 서브에이전트에 맡기는 것이 효과적이었다.** 문서만 읽고 만든 케이스가 문서의 오류(`{ let x; x }`를 `ReferenceError`로 적은 것)를 잡았다.
+
+**→ 아직 인코딩하지 못한 것:** `try/catch`가 필요한 케이스(던진 값 identity, catch 바인딩), `delete` 전역, `globalThis` Proxy 트랩 횟수. 각각 예외 구현·`DEL_PROP`·문서화된 한계로 남긴다.

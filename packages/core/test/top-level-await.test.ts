@@ -33,7 +33,7 @@ function makeSandbox(): Record<string, unknown> {
     out2: undefined,
     log: '',
   };
-  // A native callback: host promises cannot call VM closures.
+  // A native callback: keeps ordering independent of the closure wrapper.
   sandbox.markT = () => {
     sandbox.log = `${String(sandbox.log)}t`;
   };

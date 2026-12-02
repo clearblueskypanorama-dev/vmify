@@ -335,11 +335,27 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **알려진 차이:** sync 폴백 `return` 결과의 `value`가 promise면 native는 그 값까지 await하지만 여기서는 결과 객체만 확인한다.
 
-## 18. 예정된 장
+## 18. 네이티브 콜백
+
+| 결정 | 내용 |
+| :--- | :--- |
+| 함수 값 | VM 함수는 **실제 JS 함수**다. `fnId`·`cells`·`thisVal`·`home`·`context`는 모듈 `WeakMap<Function, VmClosureMeta>`에 둬서 함수의 own 프로퍼티를 건드리지 않는다 |
+| 호스트 호출 | 함수 본문이 `makeFrame` + `drive`로 **독립 실행 스택**을 돌려 값을 반환한다. async 함수면 `startAsync`의 Promise를 반환하고 native가 그대로 채택한다 |
+| VM 내부 호출 | `closureMetaOf(callee)`로 메타를 꺼내 현재 프레임 루프에서 `enter`한다. 래퍼 홉이 없어 핫 호출 경로가 유지된다 |
+| `this` | 일반 함수는 호스트가 넘긴 `this`, 화살표는 생성 시점 `thisVal` |
+| `new` | 래퍼의 `new.target` 검사로 `TypeError` |
+| `typeof` | 실제 함수라 `"function"`이 자연히 나온다. `VmClass`만 특례한다 |
+| 정체성 | 클로저 하나당 함수 객체 하나이므로 `f === f`, 배열 `indexOf`, `bind`/`call`/`apply`가 동작한다 |
+
+**→ 호스트 재진입은 독립 실행 스택을 쓴다.** `RUNTIME_CONTRACT.md` §2.2가 요구하는 모델과 같다. 기존 `drive`가 재진입해도 프레임 배열이 분리되므로 안전하다. 클로저가 `context`를 보유하므로 실행이 끝난 뒤 timers/promise가 호출해도 동작한다.
+
+**알려진 차이:** `function.name`은 빈 문자열, `length`는 0이다(`VmFunction`에 원래 길이 메타데이터가 없음). `Function.prototype.toString`은 래퍼 소스를 보여준다. 호스트 호출마다 새 실행 스택을 쓰므로 `maxCallDepth`가 경계마다 새로 시작한다.
+
+## 19. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 19. 함정 코퍼스
+## 20. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

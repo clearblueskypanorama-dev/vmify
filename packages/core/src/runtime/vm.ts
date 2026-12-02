@@ -98,20 +98,79 @@ interface RuntimeContext {
   slotKind: SlotKind;
 }
 
-/** A callable reference to a VM function together with its captured cells. */
-export class VmClosure {
+/**
+ * Metadata behind a VM function value. VM functions are real JS functions so
+ * native APIs can call them; the metadata lives in a WeakMap so the function's
+ * own properties stay untouched.
+ */
+export interface VmClosureMeta {
+  readonly fnId: number;
+  readonly cells: readonly Cell[];
+  /** Creation-time `this`, used when this closure is an arrow function. */
+  readonly thisVal: unknown;
   /** Home object for `super`, set when the closure is installed as a method. */
   home: unknown;
+  readonly context: RuntimeContext;
+}
 
-  constructor(
-    readonly fnId: number,
-    readonly cells: readonly Cell[] = [],
-    /** Creation-time `this`, used when this closure is an arrow function. */
-    readonly thisVal: unknown = undefined,
-    home: unknown = undefined,
-  ) {
-    this.home = home;
+/** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
+export type VmClosure = Function;
+
+const CLOSURE_META = new WeakMap<Function, VmClosureMeta>();
+
+function closureMetaOf(value: unknown): VmClosureMeta | undefined {
+  return typeof value === 'function' ? CLOSURE_META.get(value) : undefined;
+}
+
+function classCtorMetaOf(ctor: VmClosure): VmClosureMeta {
+  const meta = closureMetaOf(ctor);
+  if (meta === undefined) {
+    throw new TypeError('class constructor is not a virtualized function');
   }
+  return meta;
+}
+
+/**
+ * Builds a callable VM function. Host code (array callbacks, promise
+ * reactions, timers) can call it directly; the body runs a nested synchronous
+ * execution, or returns the async call's promise.
+ */
+function createClosure(
+  context: RuntimeContext,
+  fnId: number,
+  cells: readonly Cell[] = [],
+  thisVal: unknown = undefined,
+  home: unknown = undefined,
+): VmClosure {
+  const meta: VmClosureMeta = { fnId, cells, thisVal, home, context };
+  const closure = Object.assign(function (this: unknown, ...args: unknown[]): unknown {
+    if (new.target !== undefined) {
+      throw new TypeError('constructing virtualized functions is not supported yet');
+    }
+    return invokeClosure(meta, args, this);
+  });
+  CLOSURE_META.set(closure, meta);
+  return closure;
+}
+
+function invokeClosure(
+  meta: VmClosureMeta,
+  args: readonly unknown[],
+  thisArg: unknown,
+): unknown {
+  const context = meta.context;
+  const fn = context.program.functions[meta.fnId];
+  if (fn === undefined) {
+    throw new RangeError(`Unknown function id ${String(meta.fnId)}`);
+  }
+  const callThis = fn.isArrow === true ? meta.thisVal : thisArg;
+  if (fn.isAsync === true) {
+    return startAsync(context, meta.fnId, args, meta.cells, callThis, meta.home);
+  }
+  const frame = makeFrame(context, meta.fnId, args, -1, callThis, meta.cells, undefined, meta.home);
+  const outcome = drive(context, { frames: [frame], capability: null });
+  if (outcome.kind === 'return') return outcome.value;
+  throw new TypeError('a virtualized function suspended unexpectedly');
 }
 
 const VM_CLASSES = new WeakSet<object>();
@@ -523,16 +582,17 @@ function drive(
         const argStart = code[pc + 4]!;
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
-        if (callee instanceof VmClosure) {
-          const target = program.functions[callee.fnId];
-          const boundThis = target?.isArrow === true ? callee.thisVal : undefined;
+        const calleeMeta = closureMetaOf(callee);
+        if (calleeMeta !== undefined) {
+          const target = program.functions[calleeMeta.fnId];
+          const boundThis = target?.isArrow === true ? calleeMeta.thisVal : undefined;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis, callee.home);
+            slots[dst] = startAsync(context, calleeMeta.fnId, callArgs, calleeMeta.cells, boundThis, calleeMeta.home);
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells, undefined, callee.home);
+          frame = enter(calleeMeta.fnId, callArgs, dst, boundThis, calleeMeta.cells, undefined, calleeMeta.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -554,16 +614,17 @@ function drive(
         const callee = slots[code[pc + 2]!];
         const thisArg = slots[code[pc + 3]!];
         const callArgs = slots[code[pc + 4]!] as unknown[];
-        if (callee instanceof VmClosure) {
-          const target = program.functions[callee.fnId];
-          const boundThis = target?.isArrow === true ? callee.thisVal : thisArg;
+        const calleeMeta = closureMetaOf(callee);
+        if (calleeMeta !== undefined) {
+          const target = program.functions[calleeMeta.fnId];
+          const boundThis = target?.isArrow === true ? calleeMeta.thisVal : thisArg;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis, callee.home);
+            slots[dst] = startAsync(context, calleeMeta.fnId, callArgs, calleeMeta.cells, boundThis, calleeMeta.home);
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells, undefined, callee.home);
+          frame = enter(calleeMeta.fnId, callArgs, dst, boundThis, calleeMeta.cells, undefined, calleeMeta.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -590,16 +651,17 @@ function drive(
         const method = (receiver as Record<PropertyKey, unknown>)[key];
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
-        if (method instanceof VmClosure) {
-          const target = program.functions[method.fnId];
-          const callThis = target?.isArrow === true ? method.thisVal : receiver;
+        const methodMeta = closureMetaOf(method);
+        if (methodMeta !== undefined) {
+          const target = program.functions[methodMeta.fnId];
+          const callThis = target?.isArrow === true ? methodMeta.thisVal : receiver;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis, method.home);
+            slots[dst] = startAsync(context, methodMeta.fnId, callArgs, methodMeta.cells, callThis, methodMeta.home);
             pc += 6;
             break;
           }
           frame.pc = pc + 6;
-          frame = enter(method.fnId, callArgs, dst, callThis, method.cells, undefined, method.home);
+          frame = enter(methodMeta.fnId, callArgs, dst, callThis, methodMeta.cells, undefined, methodMeta.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -620,7 +682,7 @@ function drive(
         break;
       }
       case Op.MAKE_FUNCTION: {
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, [], thisVal, frame.home);
+        slots[code[pc + 1]!] = createClosure(context, code[pc + 2]!, [], thisVal, frame.home);
         pc += 3;
         break;
       }
@@ -649,7 +711,7 @@ function drive(
         const start = code[pc + 4]!;
         const cells: Cell[] = [];
         for (let i = 0; i < count; i++) cells.push(slots[start + i] as Cell);
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells, thisVal, frame.home);
+        slots[code[pc + 1]!] = createClosure(context, code[pc + 2]!, cells, thisVal, frame.home);
         pc += 5;
         break;
       }
@@ -679,16 +741,17 @@ function drive(
         const method = Reflect.get(base as object, key, thisVal);
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
-        if (method instanceof VmClosure) {
-          const target = program.functions[method.fnId];
-          const callThis = target?.isArrow === true ? method.thisVal : thisVal;
+        const methodMeta = closureMetaOf(method);
+        if (methodMeta !== undefined) {
+          const target = program.functions[methodMeta.fnId];
+          const callThis = target?.isArrow === true ? methodMeta.thisVal : thisVal;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis, method.home);
+            slots[dst] = startAsync(context, methodMeta.fnId, callArgs, methodMeta.cells, callThis, methodMeta.home);
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(method.fnId, callArgs, dst, callThis, method.cells, undefined, method.home);
+          frame = enter(methodMeta.fnId, callArgs, dst, callThis, methodMeta.cells, undefined, methodMeta.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -726,7 +789,7 @@ function drive(
           pc += 4;
           break;
         }
-        const targetCtor = target.ctor;
+        const targetCtor = classCtorMetaOf(target.ctor);
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         frame.pc = pc + 4;
@@ -768,7 +831,7 @@ function drive(
           pc += 3;
           break;
         }
-        const targetCtor = target.ctor;
+        const targetCtor = classCtorMetaOf(target.ctor);
         frame.pc = pc + 3;
         frame = enter(
           targetCtor.fnId,
@@ -801,7 +864,8 @@ function drive(
       }
       case Op.SET_HOME: {
         const closure = slots[code[pc + 1]!];
-        if (closure instanceof VmClosure) closure.home = slots[code[pc + 2]!];
+        const meta = closureMetaOf(closure);
+        if (meta !== undefined) meta.home = slots[code[pc + 2]!];
         pc += 3;
         break;
       }
@@ -874,7 +938,7 @@ function drive(
         const argStart = code[pc + 4]!;
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
-        if (ctor instanceof VmClosure) {
+        if (closureMetaOf(ctor) !== undefined) {
           throw new TypeError('constructing virtualized functions is not supported yet');
         }
         if (isVmClass(ctor)) {
@@ -888,15 +952,16 @@ function drive(
             pc += 5;
             break;
           }
+          const ownerMeta = classCtorMetaOf(owner.ctor);
           frame.pc = pc + 5;
           frame = enter(
-            owner.ctor.fnId,
+            ownerMeta.fnId,
             callArgs,
             dst,
             instance,
-            owner.ctor.cells,
+            ownerMeta.cells,
             instance,
-            owner.ctor.home,
+            ownerMeta.home,
             owner,
           );
           code = frame.fn.code;
@@ -917,7 +982,7 @@ function drive(
         const dst = code[pc + 1]!;
         const ctor = slots[code[pc + 2]!];
         const callArgs = slots[code[pc + 3]!] as unknown[];
-        if (ctor instanceof VmClosure) {
+        if (closureMetaOf(ctor) !== undefined) {
           throw new TypeError('constructing virtualized functions is not supported yet');
         }
         if (isVmClass(ctor)) {
@@ -929,15 +994,16 @@ function drive(
             pc += 4;
             break;
           }
+          const ownerMeta = classCtorMetaOf(owner.ctor);
           frame.pc = pc + 4;
           frame = enter(
-            owner.ctor.fnId,
+            ownerMeta.fnId,
             callArgs,
             dst,
             instance,
-            owner.ctor.cells,
+            ownerMeta.cells,
             instance,
-            owner.ctor.home,
+            ownerMeta.home,
             owner,
           );
           code = frame.fn.code;
@@ -1131,7 +1197,7 @@ function drive(
           throw new ReferenceError('Cannot access a binding before initialization');
         }
         slots[code[pc + 1]!] =
-          value instanceof VmClosure || isVmClass(value) ? 'function' : typeof value;
+          isVmClass(value) ? 'function' : typeof value;
         pc += 3;
         break;
       }

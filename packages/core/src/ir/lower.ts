@@ -2542,9 +2542,9 @@ class FunctionBuilder {
   /**
    * Appends every value of `source` to `target` through the iterator protocol.
    *
-   * Iterating here rather than in the runtime keeps VM-defined iterables
-   * working: `next()` may be a `VmClosure`, which only `CALL_METHOD` can call.
-   * Like `for-of`, leaving early never calls `iterator.return()`.
+   * Iterating here rather than in the runtime keeps the loop in IR form and
+   * avoids a host round-trip per step. Like `for-of`, leaving early never calls
+   * `iterator.return()`.
    */
   private appendIterable(target: number, source: number): void {
     const builtinSymbol = this.alloc();

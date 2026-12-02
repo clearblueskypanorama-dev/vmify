@@ -30,7 +30,7 @@ function makeSandbox(): Record<string, unknown> {
   sandbox.out2 = undefined;
   sandbox.log = '';
   sandbox.__done = undefined;
-  // Native callbacks for `.then`, since VM closures cannot be called by host code.
+  // Native callbacks keep microtask-ordering tests independent of the closure wrapper.
   sandbox.record = (value: unknown) => {
     sandbox.out2 = (value as number) * 10;
   };

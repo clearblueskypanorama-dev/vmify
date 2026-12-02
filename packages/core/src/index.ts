@@ -12,8 +12,10 @@ import {
   type ObfuscateOptions,
   type ObfuscatePreset,
   type ObfuscateResult,
+  type Packaging,
 } from './options.js';
 import { normalizeSeed } from './mutation/seed.js';
+import { packProgram } from './pack/index.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import type { VmFunction, VmProgram } from './runtime/types.js';
 
@@ -142,6 +144,17 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
   const seed = normalizeSeed(options.seed);
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const preserveMetadata = options.preserveMetadata ?? preset !== 'hardened';
+  const packaging: Packaging =
+    options.packaging ?? (preset === 'fast' ? 'literal' : 'packed');
+
+  const emitRuntime = (program: VmProgram, runtimeFnName: string): string => {
+    const packed = packaging === 'packed' ? packProgram(program, { seed }) : undefined;
+    return emitStandaloneRuntime(program, {
+      runtimeFnName,
+      maxCallDepth,
+      ...(packed ? { packed } : {}),
+    });
+  };
 
   if (maxCallDepth <= 0 || !Number.isInteger(maxCallDepth)) {
     throw new RangeError(`maxCallDepth must be a positive integer, got ${String(maxCallDepth)}`);
@@ -164,7 +177,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
     const { module } = lowerProgram(root, { sourceType: 'module' });
     const program = compileModule(module, { fuse: true });
     const runtimeFnName = '__vmify_run';
-    const runtimeCode = emitStandaloneRuntime(program, { runtimeFnName, maxCallDepth });
+    const runtimeCode = emitRuntime(program, runtimeFnName);
     const output = `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`;
     return {
       code: output,
@@ -172,6 +185,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
         preset,
         mode,
         seed,
+        packaging,
         virtualizedFunctions: module.functions.map((fn) => fn.name),
       },
     };
@@ -188,6 +202,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
         preset,
         mode,
         seed,
+        packaging,
         virtualizedFunctions: [],
       },
     };
@@ -208,7 +223,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
 
   const { program, entries } = mergeSelectivePrograms(subPrograms);
   const runtimeFnName = '__vmify_run';
-  const runtimeCode = emitStandaloneRuntime(program, { runtimeFnName, maxCallDepth });
+  const runtimeCode = emitRuntime(program, runtimeFnName);
 
   // Apply stub replacements right-to-left so source offsets stay valid.
   const edits = targets
@@ -235,6 +250,7 @@ export function obfuscate(code: string, options: ObfuscateOptions = {}): Obfusca
       preset,
       mode,
       seed,
+      packaging,
       virtualizedFunctions: targets.map((target) => target.name || '<anonymous>'),
     },
   };

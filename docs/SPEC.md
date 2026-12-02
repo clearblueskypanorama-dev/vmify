@@ -116,11 +116,13 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **물리 아키타입 / 논리 노드 수 (`K`)** | 단일 통합 레지스터 엔진 (사용 opcode 트리셰이킹) / **1~2 논리 노드** (`nodeCount` 상한 옵션) | `compute`·`data`·`control`(트리셰이킹, `isAsync` 시 최소 브릿지) / **4~16 논리 노드** (`NodePool` LRU) | 4종(`async` 기본 포함, `isAsync` 부재 시 제거) + 혼돈 / **8~32+ 논리 노드** (`NodePool` LRU+에폭) |
 | **슈퍼오퍼레이터** | 활성 (성능 최적화 중심) | 활성 (성능+난독화 균형) | 적극 활성 |
-| **동기 압축 (LZSS > 1KB)** | 활성 | 활성 | 활성 |
+| **동기 압축 (LZSS > 1KB)** | 비활성 (literal) | 활성 (packed) | 활성 (packed) |
 | **고정 런타임 크기 (min+gzip, 잠정)** | **≤ 5 KB** | **5 ~ 10 KB** | 10 ~ 20 KB |
 | **함수 1개당 팽창 배수 (min+gzip, 잠정)** | **≤ 2.0×** | **≤ 3.0×** | ≤ 5.0× |
 | **단일 VM 명령 비용 (`G-1` 확정 주 지표)** | **≤ 14~15 ns/op** (트리셰이킹 시 ≤ 11 ns/op 지향) | **≤ 15~20 ns/op** | ≤ 30+ ns/op |
 | **핫 루프 속도 (네이티브 `1.0×` 대비, 워크로드별)** | 배열 스캔 **≤ 15×** / 정수 해시 **≤ 40×** (`G-1` 확정) | 배열 스캔 **15 ~ 25×** / 정수 해시 **35 ~ 50×** (잠정) | **30 ~ 80×+** (잠정) |
+
+> **`M2.1` 패키징 정책 (2026-12-03)**: `ObfuscateOptions.packaging?: 'literal' | 'packed'`가 프리셋 기본값을 덮어쓴다. 기본은 `fast` literal / `balanced`·`hardened` packed이다. 프리셋별 실측 기준선은 [BENCH_GATES.md](./BENCH_GATES.md) §3.2.
 
 ### 4.2 보안·시맨틱·도구 호환성 축 (Security & Compatibility Axis)
 
@@ -191,6 +193,7 @@ flowchart TD
   - **M2.0 (메쉬 배선 격리 — `P2-1`)**: 2노드 메쉬, 단일 `π`, edge-closed region 분할 + 블록 참조 5종 재작성(`JMP`/`JMP_IF_FALSE`→`MESH_JUMP(nodeId, pc)`, `ExceptionEntry`, `finally`, `AWAIT`, `CALL` 반환 `(nodeId, pc)` 복원), 교차 JMP·예외·`finally`·`await` 차등 코퍼스 통과.
     - **구현(2026-12-02)**: `mesh/partition`·`rewrite` + `compileMeshModule`, `VmFunction.nodes[]`/`Frame.nodeIndex`, `MESH_JUMP` opcode(`id 87`). 진입 블록 노드는 항상 0, 교차 조건·`AWAIT`는 브릿지 블록, 교차 `catch`는 `catchNodeId`로 기록. `compileModule`/`obfuscate()` 기본 경로는 단일 노드 유지.
   - **M2.1 (패커·크기 게이트·직렬화 — `P2-5`/`P2-6`/`P2-7`)**: 동기 바이트코드 패커(`Varint → [>1KB LZSS] → Rolling XOR(H) → Base64`) 라운드트립/퍼즈, `obfuscate()` 고정 픽스처 3종 크기 게이트 및 프리셋별 상한 단정문 연결, 패스별 독립 서브시드(`deriveSubSeed`) 및 `PreparedModule`(`schemaVersion: 1`) JSON 왕복 바이트 동일성 검증.
+    - **구현(2026-12-03)**: 패커·`deriveSubSeed`·`packaging` 정책(`fast` literal / `balanced`·`hardened` packed)과 `packages/bench/test/size-gate.test.ts` 게이트를 연결했다. `PreparedModule`은 M2.1c.
   - **M2.2 (아키타입 분할·`π_k`·경계 브릿지·opcode 완전 분할 — `P2-4`/`P2-8`/`P2-10`/`P2-11`)**: **`M2.2` 착수 조건으로 `OPS` 전 키 + `IrTerminator` 7종 1:1 아키타입 커버리지 테스트와, 노드 엔진이 배정 블록의 사용 opcode 핸들러를 모두 포함하는지(superset 의무) 검사 추가**, 프리셋 유도 엔진(`fast` 단일 통합 레지스터 / `balanced` `compute`·`data`·`control` / `hardened` 4종) + `(아키타입, 실제 사용 opcode)` superset 트리셰이킹, 데이터 한정 논리 노드(`K` 실측 확정, `nodeCount` 상한), 노드별 슬롯 퍼뮤테이션(`π_k`) & ISA/피연산자 셔플, `INV-C1` DAG 정적 다이제스트 체인.
   - **M2.3 (Chaos Canopy v1 — `P2-3`)**: 교차 1회용 무상태 혼돈 VM(`RingQueue-VM` + `SwapMix-VM`, 전문화 VM 비인지, `π_A→π_B` 브릿지 & 동적 라우트 산출) 및 **혼돈 VM 우회 시 오동작 증명(DCE 불가 검증)**.
   - **M2.4 (`NodePool` — `P2-2`)**: 0→지연 스폰, 노드 단위 `pins: number` 수명 관리(`pins === 0` LRU Wipe, soft-cap 일시 초과, 재개 경로 `ensureNode` 불변식, `perCallDecode` `CallFrame` 격리).

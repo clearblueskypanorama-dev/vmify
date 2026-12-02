@@ -419,7 +419,7 @@ function buildDepthProbe(): runtime.VmFunction {
   a.bin('GT', T, N, ZERO);
   a.jumpIfFalse(T, base);
   a.bin('SUB_I32', T, N, ONE);
-  a.call(R, 0, 1, T);
+  a.callDirect(R, 0, 1, T);
   a.bin('ADD_I32', R, R, ONE);
   a.ret(R);
   a.place(base);

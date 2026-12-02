@@ -22,7 +22,18 @@ export type BinaryOp =
   | 'LTE'
   | 'GT'
   | 'GTE'
-  | 'SEQ';
+  | 'SEQ'
+  | 'ADD_ANY'
+  | 'SUB_ANY'
+  | 'MUL_ANY'
+  | 'DIV_ANY'
+  | 'MOD_ANY'
+  | 'POW_ANY'
+  | 'EQ'
+  | 'NEQ'
+  | 'SNEQ';
+
+export type UnaryOp = 'NEG' | 'POS' | 'NOT' | 'BIT_NOT' | 'TYPEOF';
 
 const MAX_WORDS = 0xffff;
 const MAX_WORD = 0xffff;
@@ -54,7 +65,7 @@ export class Assembler {
     return this;
   }
 
-  loadConst(dst: number, value: number): this {
+  loadConst(dst: number, value: unknown): this {
     return this.emit(Op.CONST, dst, this.constantIndex(value));
   }
 
@@ -66,6 +77,50 @@ export class Assembler {
     return this.emit(Op[op], dst, a, b);
   }
 
+  unary(op: UnaryOp, dst: number, src: number): this {
+    return this.emit(Op[op], dst, src);
+  }
+
+  loadGlobal(dst: number, name: string): this {
+    return this.emit(Op.LOAD_GLOBAL, dst, this.constantIndex(name));
+  }
+
+  storeGlobal(name: string, src: number, strict: boolean): this {
+    return this.emit(Op.STORE_GLOBAL, this.constantIndex(name), src, strict ? 1 : 0);
+  }
+
+  typeofGlobal(dst: number, name: string): this {
+    return this.emit(Op.TYPEOF_GLOBAL, dst, this.constantIndex(name));
+  }
+
+  loadUninit(dst: number): this {
+    return this.emit(Op.LOAD_UNINIT, dst);
+  }
+
+  checkTdz(src: number): this {
+    return this.emit(Op.CHECK_TDZ, src);
+  }
+
+  inc(target: number): this {
+    return this.emit(Op.INC, target);
+  }
+
+  dec(target: number): this {
+    return this.emit(Op.DEC, target);
+  }
+
+  postInc(dst: number, src: number): this {
+    return this.emit(Op.POST_INC, dst, src);
+  }
+
+  postDec(dst: number, src: number): this {
+    return this.emit(Op.POST_DEC, dst, src);
+  }
+
+  throwValue(src: number): this {
+    return this.emit(Op.THROW, src);
+  }
+
   len(dst: number, obj: number): this {
     return this.emit(Op.LEN, dst, obj);
   }
@@ -74,8 +129,8 @@ export class Assembler {
     return this.emit(Op.LOAD_IDX, dst, obj, idx);
   }
 
-  call(dst: number, fnId: number, argCount: number, argStart: number): this {
-    return this.emit(Op.CALL, dst, fnId, argCount, argStart);
+  callDirect(dst: number, fnId: number, argCount: number, argStart: number): this {
+    return this.emit(Op.CALL_DIRECT, dst, fnId, argCount, argStart);
   }
 
   ret(src: number): this {

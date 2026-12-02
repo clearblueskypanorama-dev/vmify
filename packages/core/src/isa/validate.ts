@@ -164,7 +164,7 @@ function checkOperands(
       }
     });
 
-    if (instruction.op === Op.CALL) {
+    if (instruction.op === Op.CALL_DIRECT) {
       const callee = fn.code[instruction.pc + 2]!;
       const argCount = fn.code[instruction.pc + 3]!;
       const argStart = fn.code[instruction.pc + 4]!;
@@ -251,7 +251,7 @@ function checkDefiniteAssignment(
       if (!incoming.has(slot)) report(pc, String(slot), slot);
     });
 
-    if (instruction.op === Op.CALL) {
+    if (instruction.op === Op.CALL_DIRECT) {
       const argCount = fn.code[pc + 3]!;
       const argStart = fn.code[pc + 4]!;
       if (argStart + argCount <= fn.slotCount) {
@@ -298,6 +298,8 @@ function successorsOf(
     case 'branch':
       return [pc + size, target];
     case 'return':
+      return [];
+    case 'throw':
       return [];
     case 'next':
       return [pc + size];

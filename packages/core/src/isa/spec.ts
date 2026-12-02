@@ -23,7 +23,7 @@
 export type OperandKind = 'W' | 'R' | 'RW' | 'N' | 'C' | 'I' | 'T';
 
 /** How control leaves an instruction. */
-export type ControlFlow = 'next' | 'jump' | 'branch' | 'return';
+export type ControlFlow = 'next' | 'jump' | 'branch' | 'return' | 'throw';
 
 export interface OpDefinition {
   readonly id: number;
@@ -51,8 +51,7 @@ export const OPS = {
   SEQ: { id: 16, operands: ['W', 'R', 'R'], flow: 'next' },
   LEN: { id: 17, operands: ['W', 'R'], flow: 'next' },
   LOAD_IDX: { id: 18, operands: ['W', 'R', 'R'], flow: 'next' },
-  CALL: { id: 19, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
-  JMP: { id: 20, operands: ['T'], flow: 'jump' },
+  CALL_DIRECT: { id: 19, operands: ['W', 'I', 'I', 'N'], flow: 'next' },  JMP: { id: 20, operands: ['T'], flow: 'jump' },
   JMP_IF_FALSE: { id: 21, operands: ['R', 'T'], flow: 'branch' },
   RET: { id: 22, operands: ['R'], flow: 'return' },
   JLT: { id: 23, operands: ['R', 'R', 'T'], flow: 'branch' },
@@ -62,6 +61,30 @@ export const OPS = {
   XOR_USHR: { id: 27, operands: ['RW', 'R'], flow: 'next' },
   ROTL: { id: 28, operands: ['RW', 'R'], flow: 'next' },
   ADD_JMP: { id: 29, operands: ['RW', 'R', 'T'], flow: 'jump' },
+  ADD_ANY: { id: 30, operands: ['W', 'R', 'R'], flow: 'next' },
+  SUB_ANY: { id: 31, operands: ['W', 'R', 'R'], flow: 'next' },
+  MUL_ANY: { id: 32, operands: ['W', 'R', 'R'], flow: 'next' },
+  DIV_ANY: { id: 33, operands: ['W', 'R', 'R'], flow: 'next' },
+  MOD_ANY: { id: 34, operands: ['W', 'R', 'R'], flow: 'next' },
+  POW_ANY: { id: 35, operands: ['W', 'R', 'R'], flow: 'next' },
+  EQ: { id: 36, operands: ['W', 'R', 'R'], flow: 'next' },
+  NEQ: { id: 37, operands: ['W', 'R', 'R'], flow: 'next' },
+  SNEQ: { id: 38, operands: ['W', 'R', 'R'], flow: 'next' },
+  NEG: { id: 39, operands: ['W', 'R'], flow: 'next' },
+  POS: { id: 40, operands: ['W', 'R'], flow: 'next' },
+  NOT: { id: 41, operands: ['W', 'R'], flow: 'next' },
+  BIT_NOT: { id: 42, operands: ['W', 'R'], flow: 'next' },
+  TYPEOF: { id: 43, operands: ['W', 'R'], flow: 'next' },
+  LOAD_GLOBAL: { id: 44, operands: ['W', 'C'], flow: 'next' },
+  STORE_GLOBAL: { id: 45, operands: ['C', 'R', 'I'], flow: 'next' },
+  TYPEOF_GLOBAL: { id: 46, operands: ['W', 'C'], flow: 'next' },
+  LOAD_UNINIT: { id: 47, operands: ['W'], flow: 'next' },
+  CHECK_TDZ: { id: 48, operands: ['R'], flow: 'next' },
+  INC: { id: 49, operands: ['RW'], flow: 'next' },
+  DEC: { id: 50, operands: ['RW'], flow: 'next' },
+  POST_INC: { id: 51, operands: ['W', 'RW'], flow: 'next' },
+  POST_DEC: { id: 52, operands: ['W', 'RW'], flow: 'next' },
+  THROW: { id: 53, operands: ['R'], flow: 'throw' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

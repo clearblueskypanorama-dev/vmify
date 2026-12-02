@@ -37,7 +37,19 @@ export interface VmRunOptions {
   slotKind?: SlotKind;
   /** Object side-table targeted by `LEN`/`LOAD_IDX` handle operands. */
   objects?: readonly unknown[];
+  /** Global object used by `LOAD_GLOBAL`/`STORE_GLOBAL`/`TYPEOF_GLOBAL`. Default: `globalThis`. */
+  globals?: Record<string, unknown>;
+  /** Script-level lexical environment for top-level `let`/`const`/`class`. */
+  globalLexical?: Map<string, GlobalCell>;
 }
+
+export interface GlobalCell {
+  value: unknown;
+  const: boolean;
+}
+
+/** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */
+const TDZ: unique symbol = Symbol('vmify.tdz');
 
 /**
  * Runs `entryFnId` to completion on a heap-allocated frame stack.
@@ -54,6 +66,8 @@ export function runVm(
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const counters = options.counters;
   const objects = options.objects ?? [];
+  const globals = options.globals ?? (globalThis as unknown as Record<string, unknown>);
+  const globalLexical = options.globalLexical ?? new Map<string, GlobalCell>();
   const slotKind: SlotKind = options.slotKind ?? 'general';
   const frames: Frame[] = [];
 
@@ -212,7 +226,7 @@ export function runVm(
         pc += 4;
         break;
       }
-      case Op.CALL: {
+      case Op.CALL_DIRECT: {
         const dst = code[pc + 1]!;
         const fnId = code[pc + 2]!;
         const argCount = code[pc + 3]!;
@@ -302,15 +316,242 @@ export function runVm(
         pc = caller.pc;
         break;
       }
+      case Op.ADD_ANY: {
+        slots[code[pc + 1]!] = addAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.SUB_ANY: {
+        slots[code[pc + 1]!] = subtractAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.MUL_ANY: {
+        slots[code[pc + 1]!] = multiplyAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.DIV_ANY: {
+        slots[code[pc + 1]!] = divideAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.MOD_ANY: {
+        slots[code[pc + 1]!] = moduloAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.POW_ANY: {
+        slots[code[pc + 1]!] = powerAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.EQ: {
+        slots[code[pc + 1]!] = looseEquals(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.NEQ: {
+        slots[code[pc + 1]!] = !looseEquals(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.SNEQ: {
+        slots[code[pc + 1]!] = strictNotEquals(slots[code[pc + 2]!], slots[code[pc + 3]!]);
+        pc += 4;
+        break;
+      }
+      case Op.NEG: {
+        slots[code[pc + 1]!] = -(slots[code[pc + 2]!] as number);
+        pc += 3;
+        break;
+      }
+      case Op.POS: {
+        slots[code[pc + 1]!] = +(slots[code[pc + 2]!] as number);
+        pc += 3;
+        break;
+      }
+      case Op.NOT: {
+        slots[code[pc + 1]!] = !slots[code[pc + 2]!];
+        pc += 3;
+        break;
+      }
+      case Op.BIT_NOT: {
+        slots[code[pc + 1]!] = ~(slots[code[pc + 2]!] as number);
+        pc += 3;
+        break;
+      }
+      case Op.TYPEOF: {
+        const source = code[pc + 2]!;
+        if (slots[source] === TDZ) {
+          throw new ReferenceError('Cannot access a binding before initialization');
+        }
+        slots[code[pc + 1]!] = typeof slots[source];
+        pc += 3;
+        break;
+      }
+      case Op.LOAD_GLOBAL: {
+        const name = consts[code[pc + 2]!] as string;
+        const cell = globalLexical.get(name);
+        if (cell !== undefined) {
+          if (cell.value === TDZ) {
+            throw new ReferenceError(`Cannot access '${name}' before initialization`);
+          }
+          slots[code[pc + 1]!] = cell.value;
+        } else if (!(name in globals)) {
+          throw new ReferenceError(`${name} is not defined`);
+        } else {
+          slots[code[pc + 1]!] = globals[name];
+        }
+        pc += 3;
+        break;
+      }
+      case Op.STORE_GLOBAL: {
+        const name = consts[code[pc + 1]!] as string;
+        const value = slots[code[pc + 2]!];
+        const strict = code[pc + 3]! !== 0;
+        const cell = globalLexical.get(name);
+        if (cell !== undefined) {
+          if (cell.const) throw new TypeError('Assignment to constant variable.');
+          if (cell.value === TDZ) {
+            throw new ReferenceError(`Cannot access '${name}' before initialization`);
+          }
+          cell.value = value;
+        } else if (!(name in globals)) {
+          if (strict) throw new ReferenceError(`${name} is not defined`);
+          Reflect.defineProperty(globals, name, {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        } else if (!Reflect.set(globals, name, value) && strict) {
+          throw new TypeError(`Cannot assign to read only property '${name}'`);
+        }
+        pc += 4;
+        break;
+      }
+      case Op.TYPEOF_GLOBAL: {
+        const name = consts[code[pc + 2]!] as string;
+        const cell = globalLexical.get(name);
+        if (cell !== undefined) {
+          if (cell.value === TDZ) {
+            throw new ReferenceError(`Cannot access '${name}' before initialization`);
+          }
+          slots[code[pc + 1]!] = typeof cell.value;
+        } else if (!(name in globals)) {
+          slots[code[pc + 1]!] = 'undefined';
+        } else {
+          slots[code[pc + 1]!] = typeof globals[name];
+        }
+        pc += 3;
+        break;
+      }
+      case Op.LOAD_UNINIT: {
+        slots[code[pc + 1]!] = TDZ;
+        pc += 2;
+        break;
+      }
+      case Op.CHECK_TDZ: {
+        if (slots[code[pc + 1]!] === TDZ) {
+          throw new ReferenceError('Cannot access a binding before initialization');
+        }
+        pc += 2;
+        break;
+      }
+      case Op.INC: {
+        const target = code[pc + 1]!;
+        slots[target] = stepNumeric(slots[target], 1);
+        pc += 2;
+        break;
+      }
+      case Op.DEC: {
+        const target = code[pc + 1]!;
+        slots[target] = stepNumeric(slots[target], -1);
+        pc += 2;
+        break;
+      }
+      case Op.POST_INC: {
+        const dst = code[pc + 1]!;
+        const src = code[pc + 2]!;
+        const old = toNumeric(slots[src]);
+        const next = typeof old === 'bigint' ? old + 1n : old + 1;
+        if (dst !== src) slots[dst] = old;
+        slots[src] = next;
+        pc += 3;
+        break;
+      }
+      case Op.POST_DEC: {
+        const dst = code[pc + 1]!;
+        const src = code[pc + 2]!;
+        const old = toNumeric(slots[src]);
+        const next = typeof old === 'bigint' ? old - 1n : old - 1;
+        if (dst !== src) slots[dst] = old;
+        slots[src] = next;
+        pc += 3;
+        break;
+      }
+      case Op.THROW: {
+        throw slots[code[pc + 1]!];
+      }
       default: {
         assertNever(op);
-      }
-    }
+      }    }
   }
 }
 
 function assertNever(value: never): never {
   throw new RangeError(`Unhandled opcode: ${String(value)}`);
+}
+
+// Host-delegated operators. The casts are type-level only: the runtime values are
+// whatever a slot holds, which is exactly what the JS operator must see.
+const addAny = (a: unknown, b: unknown): unknown => (a as number) + (b as number);
+const subtractAny = (a: unknown, b: unknown): unknown => (a as number) - (b as number);
+const multiplyAny = (a: unknown, b: unknown): unknown => (a as number) * (b as number);
+const divideAny = (a: unknown, b: unknown): unknown => (a as number) / (b as number);
+const moduloAny = (a: unknown, b: unknown): unknown => (a as number) % (b as number);
+const powerAny = (a: unknown, b: unknown): unknown => (a as number) ** (b as number);
+const looseEquals = (a: unknown, b: unknown): boolean => (a as number) == (b as number);
+const strictNotEquals = (a: unknown, b: unknown): boolean => (a as number) !== (b as number);
+
+/** `ToPrimitive(value, hint number)`: @@toPrimitive, then valueOf, then toString. */
+function toPrimitiveNumber(value: unknown): unknown {
+  if (value === null) return value;
+  const type = typeof value;
+  if (type !== 'object' && type !== 'function') return value;
+  const exotic = (value as Record<symbol, unknown>)[Symbol.toPrimitive];
+  if (typeof exotic === 'function') {
+    const result = (exotic as (hint: string) => unknown).call(value, 'number');
+    if (result === null || (typeof result !== 'object' && typeof result !== 'function')) {
+      return result;
+    }
+    throw new TypeError('Cannot convert object to primitive value');
+  }
+  for (const name of ['valueOf', 'toString'] as const) {
+    const method = (value as Record<string, unknown>)[name];
+    if (typeof method === 'function') {
+      const result = (method as () => unknown).call(value);
+      if (result === null || (typeof result !== 'object' && typeof result !== 'function')) {
+        return result;
+      }
+    }
+  }
+  throw new TypeError('Cannot convert object to primitive value');
+}
+
+/**
+ * `ToNumeric`: `ToPrimitive(hint number)` then Number or BigInt. Not `Number()`:
+ * an object whose `valueOf` returns a BigInt must stay BigInt.
+ */
+function toNumeric(value: unknown): number | bigint {
+  const primitive = toPrimitiveNumber(value);
+  return typeof primitive === 'bigint' ? primitive : Number(primitive);
+}
+
+function stepNumeric(value: unknown, delta: 1 | -1): number | bigint {
+  const numeric = toNumeric(value);
+  return typeof numeric === 'bigint' ? numeric + BigInt(delta) : numeric + delta;
 }
 
 /** One non-number anywhere makes the whole slot array PACKED_ELEMENTS. */

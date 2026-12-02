@@ -1,7 +1,7 @@
 # Phase 2 설계 검토 (Round 3)
 
 **심각도**: [CRITIQUE.md §0](../CRITIQUE.md) 정의를 그대로 쓴다 (`C`/`H`/`M`/`L`).
-**상태**: 9건 등록, 전건 `반영` (2026-12-02 설계 문서 반영 완료; 마일스톤 `M2.0`~`M2.5` 재정렬 채택).
+**상태**: 10건 등록 — 9건 `반영`, 1건 `열림`(`P2-10`). 구성: **C 2 / H 5 / M 3**. 마일스톤 `M2.0`~`M2.5` 재정렬은 채택됨.
 **대상**:
 - [ADR-0005](../adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 노드 풀·2단계 API) — 작업 트리 개정안
 - [SPEC.md](../SPEC.md) §2 표, §3 다이어그램·§3.1, §4 프리셋 표, Phase 2 절 — 작업 트리 개정안
@@ -44,6 +44,7 @@ ADR-0005의 방향은 타당하다. 고정 노드 수와 단순 Hot/Cold 이분�
 | **P2-7** | M | 측정기는 `packages/bench`에 있으나 `obfuscate` 산출물·프리셋 상한에 연결되지 않았다 | 반영 ([BENCH_GATES.md §3.3](../BENCH_GATES.md), `M2.1`) |
 | **P2-8** | M | `Lv.1/2/3`(ADR-0001)과 `Lv.A/B/C`(ADR-0005) 두 체계가 같은 표에서 혼용된다 | 반영 (`Lv.A/B/C` 폐기·설명적 명칭 통일) |
 | **P2-9** | M | `env` 라이브 getter 브리지가 미해결 식별자·`delete`/`typeof`/`in`에서 네이티브와 달라진다 | 반영 ([IR.md §4.4](../IR.md), `M2.5`) |
+| **P2-10** | H | 아키타입 담당 연산이 86 opcode + 7 terminator의 완전 분할이 아니다. `fast`는 `control` 없이 `CALL`/`RET`/`MESH_JUMP`를 실행할 수 없다 | **열림** (`M2.2` 착수 조건) |
 
 ---
 
@@ -289,6 +290,34 @@ ADR-0005에 매핑표를 넣거나, 새 체계를 폐기하고 기존 `Lv.1/2/3`
 
 ---
 
+### P2-10. 아키타입 담당 연산의 완전 분할 부재 — `fast`가 `control` 없이 호출을 실행할 수 없다
+
+**심각도**: H · **상태**: 열림
+
+**근거**: [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md) 표·프리셋 요약(29~39행), [SPEC.md §4.1](../SPEC.md), `packages/core/src/isa/spec.ts`(opcode 86개), `packages/core/src/ir/types.ts:98-105`(terminator 7종)
+
+**증상**
+
+P2-4/P2-5에서 아키타입 집합을 프리셋에서 유도하도록 바꾸면서, **어떤 엔진이 어떤 명령을 실행하는지**가 닫히지 않았다.
+
+1. **`fast`의 실행 공백**: `ADR-0005` §1 표는 `control`을 `balanced`/`hardened` 전용으로 두고 "미사용 시 제거"로 적는다. 그런데 `fast`는 `compute` 단일 통합 엔진이다. `CALL`·`CALL_METHOD`·`CALL_ARGS`·`NEW`·`MAKE_CLOSURE`·`RET`·`THROW`·`MESH_JUMP`는 `control` 소속이므로, **함수 호출이 하나라도 있는 코드를 `fast`로 컴파일하면 그 명령을 실행할 핸들러가 없다.** `fast`의 2 논리 노드 전환도 같은 이유로 불가능하다.
+2. **미배정 terminator**: `RET`와 `END_FINALLY`는 어느 아키타입 행에도 없다. `RET`는 모든 함수가 반드시 실행하는 명령이다.
+3. **표에 없는 opcode**: `MOV`·`CONST`, `LOAD_GLOBAL`·`STORE_GLOBAL`·`TYPEOF_GLOBAL`, `LOAD_UNINIT`·`CHECK_TDZ`, `GET_THIS`·`SET_THIS`·`NEW_TARGET`, `GET_ARGS`·`REST_ARGS`·`ARRAY_REST`·`OBJECT_REST`, `TYPEOF`, `INC`·`DEC`·`POST_INC`·`POST_DEC`가 아키타입 표에 나오지 않는다. 표가 예시임을 밝히지도 않는다.
+4. **`async` 문구 모순**: "`hardened`는 4종(`async` 조건부)"이라 적어 4종 고정과 조건부 포함이 한 문장에 겹친다.
+
+**영향**
+
+M2.2 파티셔너가 opcode를 만날 때 배정 규칙이 없으면 임의 엔진에 넣게 되고, 산출물은 "특정 입력에서 미정의 핸들러"로 실패한다. 파티셔너 단위 테스트가 아니라 **컴파일된 산출물 실행**에서만 드러나므로, `G-2` 시맨틱 스위트에서야 발견된다.
+
+**봉합안**
+
+1. `fast` 정의를 **"단일 통합 레지스터 엔진 — 사용 opcode 전부를 한 스위치에"**로 바꾸고 `compute` 단일 표기를 삭제한다. Phase 1 엔진(= 현재 `gzip 1,805 B` 기준선)과 정합한다.
+2. [IR.md](../IR.md)에 **opcode 86개 + terminator 7종 전체 → 아키타입 매핑표**를 추가한다. "표에 없음"이 곧 "미배정"이 되지 않게 한다.
+3. `packages/core/test/`에 커버리지 테스트를 둔다: `Op`의 모든 키와 `IrTerminator['op']` 전건이 **정확히 하나**의 아키타입에 배정되었는지 검사한다(ISA `assertNever`와 같은 방식). **`M2.2` 착수 조건**으로 건다.
+4. `async` 문구를 정리한다: `hardened` 기본 포함, `isAsync` 부재 시 트리셰이킹, `fast`/`balanced`는 최소 비동기 브릿지만.
+
+---
+
 ## 4. 권고 마일스톤 순서 (채택, [SPEC.md §5](../SPEC.md) 반영)
 
 현재 M2.2가 "파티셔닝 + `π_k` + 혼돈"을 한 묶음에 넣어 **가장 큰 두 위험(P2-1, P2-3)을 동시에** 진다. 분리를 권한다.
@@ -296,7 +325,7 @@ ADR-0005에 매핑표를 넣거나, 새 체계를 폐기하고 기존 `Lv.1/2/3`
 ```text
 M2.0  메쉬 배선만: 2노드, 단일 π, 교차 JMP/예외/finally/await 코퍼스   ← P2-1 격리
 M2.1  패커 + 크기 게이트 연결 + 프리셋 상한 + PreparedModule 직렬화  ← P2-5/P2-6/P2-7
-M2.2  아키타입 분할 + π_k + 경계 브리지                                ← P2-4/P2-8
+M2.2  아키타입 분할 + π_k + 경계 브리지 + opcode 완전 분할  ← P2-4/P2-8/P2-10
 M2.3  Chaos Canopy v1 + 우회 시 오동작 증명                            ← P2-3
 M2.4  NodePool (pin 정책 확정 후)                                      ← P2-2
 M2.5  env 브리지 + prepareIR/synthesizeFromIR 2단계 API                ← P2-9

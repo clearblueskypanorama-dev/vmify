@@ -101,7 +101,12 @@ export const OPS = {
   MAKE_CLOSURE: { id: 67, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
   NEW: { id: 68, operands: ['W', 'R', 'I', 'N'], flow: 'next' },
   AWAIT: { id: 69, operands: ['W', 'R', 'T'], flow: 'jump' },
-  MAKE_CLASS: { id: 70, operands: ['W', 'R', 'C'], flow: 'next' },
+  MAKE_CLASS: { id: 70, operands: ['W', 'R', 'R', 'C'], flow: 'next' },
+  GET_SUPER: { id: 71, operands: ['W', 'R'], flow: 'next' },
+  CALL_SUPER: { id: 72, operands: ['W', 'R', 'I', 'N'], flow: 'next' },
+  SUPER_CALL: { id: 73, operands: ['W', 'I', 'N'], flow: 'next' },
+  SET_THIS: { id: 74, operands: ['R'], flow: 'next' },
+  SET_HOME: { id: 75, operands: ['R', 'R'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

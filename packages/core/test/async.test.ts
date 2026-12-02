@@ -198,6 +198,14 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async class method keeps state on this',
     code: 'class C { constructor() { this.v = 1; } async add(n) { this.v += await n; return this.v; } } const c = new C(); __done = c.add(2);',
   },
+  {
+    name: 'async derived method calls super',
+    code: 'class A { m() { return 1; } } class B extends A { async m() { return super.m() + 1; } } __done = new B().m();',
+  },
+  {
+    name: 'async super method resolves through the parent',
+    code: 'class A { async m() { return 1; } } class B extends A { async n() { return (await super.m()) + 1; } } __done = new B().n();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

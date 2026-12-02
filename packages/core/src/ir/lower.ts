@@ -8,10 +8,11 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
  * arrows, destructuring in declarations, parameters, `catch` and assignment,
- * `for-of`, template literals and basic classes. Rest elements, named function
- * expressions, tagged templates, class inheritance (`extends`/`super`), class
- * fields, private members, getter/setter, static blocks and `for await` are
- * rejected with `UnsupportedSyntaxError`.
+ * `for-of`, template literals, and classes with `extends`/`super` over VM
+ * classes. Rest elements, named function expressions, tagged templates,
+ * `extends null`, class fields, private members, getter/setter, static blocks
+ * and `super` assignment are rejected with `UnsupportedSyntaxError`; extending
+ * a non-VM constructor is a runtime `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -1213,10 +1214,17 @@ class FunctionBuilder {
     if (node.optional === true) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional chaining');
     }
-    const object = this.lowerExpression(asNode(node.object)!);
+    const object = asNode(node.object);
+    if (object !== undefined && object.type === 'Super') {
+      const key = this.memberKey(node);
+      const dst = this.alloc();
+      this.emit({ op: 'GET_SUPER', dst, key });
+      return dst;
+    }
+    const target = this.lowerExpression(object!);
     const key = this.memberKey(node);
     const dst = this.alloc();
-    this.emit({ op: 'GET_PROP', dst, obj: object, key });
+    this.emit({ op: 'GET_PROP', dst, obj: target, key });
     return dst;
   }
 
@@ -1615,9 +1623,7 @@ class FunctionBuilder {
   }
 
   private lowerClass(node: AstNode, isDeclaration: boolean): number {
-    if (asNode(node.superClass) !== undefined) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'class inheritance');
-    }
+    const superClass = asNode(node.superClass);
     const body = asNode(node.body);
     if (body === undefined || body.type !== 'ClassBody') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing class body');
@@ -1669,6 +1675,18 @@ class FunctionBuilder {
     // until the class body has been evaluated.
     this.initializeScope(classScope);
 
+    // Heritage evaluates with the inner name still in TDZ, so `class C extends C`
+    // throws like native code. Only VM classes are accepted at runtime.
+    let parentSlot: number;
+    if (superClass === undefined) {
+      parentSlot = this.constantSlot({ kind: 'null' });
+    } else {
+      if (superClass.type === 'Literal' && superClass.value === null) {
+        throw new UnsupportedSyntaxError(superClass.type, startOf(superClass), 'null superclass');
+      }
+      parentSlot = this.lowerExpression(superClass);
+    }
+
     // The constructor closure is built first because MAKE_CLASS needs it. No
     // observable code runs in between, since the class value is what computed
     // keys and method closures may observe.
@@ -1686,6 +1704,7 @@ class FunctionBuilder {
       op: 'MAKE_CLASS',
       dst: classSlot,
       ctor: ctorSlot,
+      parent: parentSlot,
       nameConstIdx: this.module.addConstant({ kind: 'string', value: className }),
     });
 
@@ -1696,6 +1715,11 @@ class FunctionBuilder {
       obj: classSlot,
       key: this.constantSlot({ kind: 'string', value: 'prototype' }),
     });
+    // A constructor's home is the prototype, so `super.x` in it resolves like
+    // it does for instance methods.
+    if (constructorMember !== undefined) {
+      this.emit({ op: 'SET_HOME', closure: ctorSlot, home: prototypeSlot });
+    }
     // Method definitions evaluate in source order, including their computed keys.
     for (const member of members) {
       if (member === constructorMember) continue;
@@ -1712,12 +1736,9 @@ class FunctionBuilder {
       const fnId = this.memberFunctionId(member);
       const methodSlot = this.alloc();
       this.functionValue(fnId, methodSlot);
-      this.emit({
-        op: 'SET_PROP',
-        obj: member.static === true ? classSlot : prototypeSlot,
-        key,
-        val: methodSlot,
-      });
+      const homeSlot = member.static === true ? classSlot : prototypeSlot;
+      this.emit({ op: 'SET_HOME', closure: methodSlot, home: homeSlot });
+      this.emit({ op: 'SET_PROP', obj: homeSlot, key, val: methodSlot });
     }
 
     // The class name binding stays in TDZ while elements are evaluated, so a
@@ -1771,12 +1792,38 @@ class FunctionBuilder {
       }
     }
 
+    // `super(...)` reuses the instance created by `new`; SET_THIS keeps later
+    // reads of `this` pointing at whatever the parent constructor returned.
+    if (callee.type === 'Super') {
+      const values = args.map((argument) => this.lowerExpression(argument));
+      const argStart = this.contiguous(values);
+      const dst = this.alloc();
+      this.emit({ op: 'SUPER_CALL', dst, argCount: values.length, argStartSlot: argStart });
+      this.emit({ op: 'SET_THIS', src: dst });
+      return dst;
+    }
+
     // Method call: the receiver must be bound to the callee.
     if (callee.type === 'MemberExpression') {
       if (callee.optional === true) {
         throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional chaining');
       }
-      const receiver = this.lowerExpression(asNode(callee.object)!);
+      const receiverNode = asNode(callee.object);
+      if (receiverNode !== undefined && receiverNode.type === 'Super') {
+        const key = this.memberKey(callee);
+        const values = args.map((argument) => this.lowerExpression(argument));
+        const argStart = this.contiguous(values);
+        const dst = this.alloc();
+        this.emit({
+          op: 'CALL_SUPER',
+          dst,
+          key,
+          argCount: values.length,
+          argStartSlot: argStart,
+        });
+        return dst;
+      }
+      const receiver = this.lowerExpression(receiverNode!);
       const key = this.memberKey(callee);
       const values = args.map((argument) => this.lowerExpression(argument));
       const argStart = this.contiguous(values);
@@ -1839,6 +1886,25 @@ function collectFunctions(node: AstNode, out: AstNode[]): void {
   }
 }
 
+/** Records the `value` nodes of class methods; only those have a class home. */
+function collectClassMethodValues(node: AstNode, out: Set<number>): void {
+  if (node.type === 'ClassBody') {
+    for (const member of asNodes(node.body)) {
+      if (member.type !== 'MethodDefinition') continue;
+      const value = asNode(member.value);
+      if (value !== undefined) out.add(startOf(value));
+    }
+  }
+  for (const value of Object.values(node)) {
+    const child = asNode(value);
+    if (child !== undefined) {
+      collectClassMethodValues(child, out);
+      continue;
+    }
+    for (const entry of asNodes(value)) collectClassMethodValues(entry, out);
+  }
+}
+
 function sameConstant(left: ConstantValue, right: ConstantValue): boolean {  if (left.kind !== right.kind) return false;
   switch (left.kind) {
     case 'null':
@@ -1880,6 +1946,8 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
   // bodies are lowered. Declarations, expressions and arrows share the table.
   const functionNodes: AstNode[] = [];
   collectFunctions(root, functionNodes);
+  const methodValueStarts = new Set<number>();
+  collectClassMethodValues(root, methodValueStarts);
   const functions: { node: AstNode; fnId: number }[] = [];
   functionNodes.forEach((node, index) => {
     const fnId = index + 1;
@@ -1966,6 +2034,29 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     }
   }
 
+  const functionNodeByLowerId = new Map<number, AstNode>();
+  for (const entry of functions) functionNodeByLowerId.set(entry.fnId, entry.node);
+  const superAllowed = new Map<number, boolean>();
+  // `super` resolves against a class method's home object. Object-literal
+  // methods have their own home and are not modeled, so reject them instead of
+  // silently using the enclosing class's home.
+  const canUseSuper = (fnId: number): boolean => {
+    const cached = superAllowed.get(fnId);
+    if (cached !== undefined) return cached;
+    const node = functionNodeByLowerId.get(fnId);
+    let allowed = false;
+    if (node !== undefined) {
+      if (methodValueStarts.has(startOf(node))) {
+        allowed = true;
+      } else if (node.type === 'ArrowFunctionExpression') {
+        const parent = parentLower.get(fnId) ?? 0;
+        allowed = parent !== 0 && canUseSuper(parent);
+      }
+    }
+    superAllowed.set(fnId, allowed);
+    return allowed;
+  };
+
   // Entry function keeps id 0.
   module.functions.push(
     new FunctionBuilder(
@@ -1989,6 +2080,13 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     const info = scopes.functions.find((scopeFn) => scopeFn.scopeId === functionScope.id);
     if (info === undefined) {
       throw new UnsupportedSyntaxError(entry.node.type, startOf(entry.node), 'missing function info');
+    }
+    if (info.usesSuper && !canUseSuper(entry.fnId)) {
+      throw new UnsupportedSyntaxError(
+        entry.node.type,
+        startOf(entry.node),
+        'super outside a class method',
+      );
     }
     const body = asNode(entry.node.body);
     const isBlock = body?.type === 'BlockStatement';

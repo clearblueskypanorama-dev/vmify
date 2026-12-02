@@ -181,8 +181,28 @@ export class Assembler {
     return this.emit(Op.MAKE_FUNCTION, dst, fnId);
   }
 
-  makeClass(dst: number, ctor: number, name: string): this {
-    return this.emit(Op.MAKE_CLASS, dst, ctor, this.constantIndex(name));
+  makeClass(dst: number, ctor: number, parent: number, name: string): this {
+    return this.emit(Op.MAKE_CLASS, dst, ctor, parent, this.constantIndex(name));
+  }
+
+  getSuper(dst: number, key: number): this {
+    return this.emit(Op.GET_SUPER, dst, key);
+  }
+
+  callSuper(dst: number, key: number, argCount: number, argStart: number): this {
+    return this.emit(Op.CALL_SUPER, dst, key, argCount, argStart);
+  }
+
+  superCall(dst: number, argCount: number, argStart: number): this {
+    return this.emit(Op.SUPER_CALL, dst, argCount, argStart);
+  }
+
+  setThis(src: number): this {
+    return this.emit(Op.SET_THIS, src);
+  }
+
+  setHome(closure: number, home: number): this {
+    return this.emit(Op.SET_HOME, closure, home);
   }
 
   cellNew(dst: number, initSrc: number): this {

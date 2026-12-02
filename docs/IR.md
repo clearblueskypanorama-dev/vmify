@@ -125,7 +125,12 @@ export interface ExceptionEntry {
 | `CALL_DIRECT` | `dst, fnId, argCount, argStartSlot` | 프런트엔드가 **정적으로 확정한** VM 함수 직접 호출. 동적 `CALL`과 달리 callee 슬롯이 없다. 대상 함수가 재할당되지 않고 최상위 함수 선언임이 증명된 경우에만 생성한다. |
 | `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). 가상 프레임이면 `frame.newTarget = undefined`. |
 | `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). 가상 프레임이면 `frame.newTarget = ctor`. |
-| `MAKE_CLASS` | `dst, ctor, nameConst` | `ctor`(없으면 `null`)와 새 `prototype` 객체를 묶은 `VmClass` 값을 만든다. `prototype.constructor`는 자기 자신을 가리킨다. `NEW`가 `VmClass`를 받으면 `Object.create(prototype)` 인스턴스로 생성자를 실행한다. |
+| `MAKE_CLASS` | `dst, ctor, parent, nameConst` | `ctor`(없으면 `null`)·부모 클래스(없으면 `null`)·새 `prototype` 객체를 묶은 `VmClass` 값을 만든다. 부모의 prototype·클래스 값에 프로토타입 체인을 연결하고 `prototype.constructor`는 자기 자신을 가리킨다. |
+| `GET_SUPER` | `dst, key` | `Object.getPrototypeOf(frame.home)`에서 `key`를 읽고 receiver는 현재 `thisVal`로 쓴다. `super.prop` 읽기. |
+| `CALL_SUPER` | `dst, key, argCount, argStartSlot` | `super.m(...)`. `GET_SUPER`와 같은 조회로 메서드를 얻고 현재 `thisVal`로 호출한다. |
+| `SUPER_CALL` | `dst, argCount, argStartSlot` | `super(...)`. `frame.ctorClass.parent`에서 가장 가까운 생성자를 찾아 현재 인스턴스를 `this`로 실행하고 결과 객체를 `dst`에 쓴다. 두 번째 호출은 `ReferenceError`. |
+| `SET_THIS` | `src` | `frame.thisVal`을 `slots[src]`로 교체한다. 생성자 프레임이면 암묵적 반환 대상도 함께 바꾼다. |
+| `SET_HOME` | `closure, home` | 메서드 클로저의 `super` 기준이 되는 home 객체를 설정한다. |
 | `NEW_TARGET` | `dst` | `slots[dst] = frame.newTarget` (`NEW` 진입 시 생성자, 일반 `CALL`이면 `undefined`). |
 
 ### 3.5 블록 종료자 (`IrTerminator`)

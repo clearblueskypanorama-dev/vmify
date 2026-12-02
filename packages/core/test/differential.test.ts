@@ -644,6 +644,72 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'typeof a virtualized method',
     code: 'class C { m() {} } out = typeof new C().m;',
   },
+
+  // class inheritance
+  {
+    name: 'class extends another class',
+    code: 'class A { constructor(v) { this.v = v; } get() { return this.v; } } class B extends A { constructor(v) { super(v + 1); } } out = new B(1).get();',
+  },
+  {
+    name: 'derived class overrides and calls super',
+    code: 'class A { m() { return 1; } } class B extends A { m() { return super.m() + 1; } } out = new B().m();',
+  },
+  {
+    name: 'static super method',
+    code: 'class A { static s() { return 1; } } class B extends A { static s() { return super.s() + 1; } } out = B.s();',
+  },
+  {
+    name: 'static members are inherited',
+    code: 'class A { static s() { return 4; } } class B extends A {} out = B.s();',
+  },
+  {
+    name: 'derived class without a constructor forwards arguments',
+    code: 'class A { constructor(v) { this.v = v; } } class B extends A {} out = new B(7).v;',
+  },
+  {
+    name: 'three level super chain',
+    code: 'class A { constructor(v) { this.v = v; } m() { return this.v; } } class B extends A { m() { return super.m() + 1; } } class C extends B { m() { return super.m() * 2; } } out = new C(3).m();',
+  },
+  {
+    name: 'super lookup reaches Object.prototype',
+    code: 'class A {} class B extends A { m() { return super.toString(); } } out = new B().m();',
+  },
+  {
+    name: 'computed super key',
+    code: 'class A { m() { return 3; } } class B extends A { n() { const k = "m"; return super[k](); } } out = new B().n();',
+  },
+  {
+    name: 'arrow inside a method keeps super',
+    code: 'class A { m() { return 5; } } class B extends A { m() { const f = () => super.m() + 1; return f(); } } out = new B().m();',
+  },
+  {
+    name: 'super method value can be called detached',
+    code: 'class A { m() { return 1; } } class B extends A { n() { const f = super.m; return f() + 1; } } out = new B().n();',
+  },
+  {
+    name: 'parent constructor return object replaces this',
+    code: 'class A { constructor() { return { z: 9 }; } } class B extends A { constructor() { super(); } } out = new B().z;',
+  },
+  {
+    name: 'inherited state stays per instance',
+    code: 'class A { constructor() { this.n = 0; } } class B extends A { inc() { this.n++; return this; } } const a = new B(); const b = new B(); a.inc(); out = a.n + b.n;',
+  },
+  {
+    name: 'super called twice throws',
+    code: 'class A {} class B extends A { constructor() { super(); super(); } } out = new B();',
+  },
+  {
+    name: 'extending a non-constructor throws',
+    code: 'class C extends 1 {} out = 1;',
+  },
+  {
+    name: 'inheritance without any constructor still makes instances',
+    code: 'class A {} class B extends A {} out = typeof new B();',
+  },
+  {
+    name: 'extends a class that is still in TDZ',
+    code: 'class C extends B {} class B {} out = 1;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

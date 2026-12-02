@@ -215,13 +215,18 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 | 결정 | 내용 |
 | :--- | :--- |
-| 값 | 전용 `VmClass{ ctor: VmClosure \| null, prototype, name }`. `MAKE_CLASS dst, ctor, name` 1개를 추가했다(ISA 70→71). `prototype`과 `name`은 실제 프로퍼티라 `GET_PROP`/`SET_PROP`으로 그대로 접근한다 |
-| `new` | `Object.create(prototype)`으로 인스턴스를 만들고 VM 생성자를 `thisVal = instance`로 실행한다. `RET`에서 생성자가 객체를 반환하면 그 값을, 아니면 인스턴스를 쓴다. 생성자가 없으면 인스턴스를 바로 쓴다 |
+| 값 | 전용 `VmClass{ ctor: VmClosure \| null, prototype, name, parent }`. `MAKE_CLASS dst, ctor, parent, name` 1개를 추가했다(ISA 71→76). `prototype`과 `name`은 실제 프로퍼티라 `GET_PROP`/`SET_PROP`으로 그대로 접근한다 |
+| `new` | `Object.create(prototype)`으로 인스턴스를 만들고 VM 생성자를 `thisVal = instance`로 실행한다. `RET`에서 생성자가 객체를 반환하면 그 값을, 아니면 인스턴스를 쓴다. 생성자가 없으면 부모 생성자로 인자를 넘기고, 조상에도 생성자가 없으면 인스턴스를 바로 쓴다 |
 | 메서드 | 생성자·메서드는 기존 함수 lowering을 그대로 쓴다. 프로토타입 메서드는 `GET_PROP(class, 'prototype')`에, 정적 메서드는 클래스 값에 `SET_PROP`한다. 메서드는 인스턴스마다 공유된다 |
+| 상속 | `extends`는 **VM 클래스만** 받는다. `C.prototype`의 [[Prototype]]을 `B.prototype`으로, `C` 값의 [[Prototype]]을 `B`로 연결해 인스턴스·정적 상속을 호스트 체인으로 해결한다. 다른 생성자는 클래스 평가 시점에 `TypeError` |
+| `super` | 메서드 클로저에 `home`(인스턴스 메서드·생성자는 `C.prototype`, static은 `C`)을 저장하고 호출 시 프레임으로 넘긴다. `super.m`은 `Object.getPrototypeOf(home)`에서 찾아 `this`를 현재 `thisVal`로 호출한다(`GET_SUPER`/`CALL_SUPER`). 화살표는 생성 시점 `home`을 물려받는다 |
+| `super()` | `NEW`가 만든 인스턴스를 그대로 부모 생성자에 넘긴다(`SUPER_CALL`). 반환된 객체는 `SET_THIS`로 현재 `this`와 생성자의 암묵적 반환값을 함께 교체한다. 두 번째 호출은 `ReferenceError` |
 | 이름 | 클래스 스코프의 내부 이름 바인딩은 **모든 메서드 정의를 평가한 뒤** 초기화한다. 그래서 `class C { [C.name]() {} }`는 native처럼 `ReferenceError`(TDZ)다 |
-| `typeof` | `TYPEOF`가 `VmClass`와 `VmClosure`를 `"function"`으로 보고한다. 이전에 VM 함수 `typeof`가 `"object"`로 새던 것도 함께 고쳤다 |
-| 거부 | `extends`/`super`, 필드, `#private`, getter/setter, static 블록 |
-| 알려진 차이 | 익명 클래스 표현식의 이름 추론(`const C = class {}` → native `C.name === "C"`)을 하지 않아 `""`다. `VmClass`는 `ctor`를 own 프로퍼티로 노출한다 |
+| `typeof` | `TYPEOF`가 `VmClass`와 `VmClosure`를 `"function"`으로 보고한다 |
+| 거부 | `extends null`, 네이티브 슈퍼클래스(런타임 `TypeError`), `super.x = v` 대입, 필드, `#private`, getter/setter, static 블록 |
+| 알려진 차이 | 익명 클래스 표현식의 이름 추론(`const C = class {}` → native `C.name === "C"`)을 하지 않아 `""`다. 파생 생성자에서 `super()` 전 `this` 접근이 TDZ가 아니다. 객체 리터럴 메서드의 `super`는 lowering에서 거부하고, 생성자 안 화살표의 `super()`는 런타임 `TypeError`다. `VmClass`는 `ctor`·`parent`를 own 프로퍼티로 노출한다 |
+
+**→ `instanceof VmClass` 대신 WeakSet 브랜드를 쓴다.** 정적 상속을 위해 클래스 값의 [[Prototype]]을 부모로 바꾸면 `instanceof`가 깨진다. `VmClass` 생성 시 WeakSet에 등록하고 `NEW`/`MAKE_CLASS`/`TYPEOF`가 그것으로 판별한다.
 
 **→ 스코프 패스는 이미 클래스 스코프를 만들고 있었다.** `visitClass`가 클래스 스코프와 내부 이름 바인딩, 메서드 함수 스코프까지 계산했으므로 lowering은 값 생성과 설치만 하면 됐다. 다만 내부 이름 바인딩이 TDZ로 선언되지 않아 계산 키에서 조용히 `undefined`를 읽던 문제를 함께 고쳤다.
 

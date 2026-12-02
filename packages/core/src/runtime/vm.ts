@@ -45,6 +45,12 @@ interface Frame {
   thisVal: unknown;
   /** Instance created by `new`; a constructor return value replaces it only when object-like. */
   constructTarget: unknown;
+  /** Home object for `super` lookups (class prototype, class value, or an arrow's inherited home). */
+  home: unknown;
+  /** Class whose constructor this frame is running, so `super()` can find the parent. */
+  ctorClass: VmClass | null;
+  /** Guards against calling `super()` twice in one constructor. */
+  superCalled: boolean;
 }
 
 interface AsyncCapability {
@@ -90,18 +96,44 @@ interface RuntimeContext {
 
 /** A callable reference to a VM function together with its captured cells. */
 export class VmClosure {
+  /** Home object for `super`, set when the closure is installed as a method. */
+  home: unknown;
+
   constructor(
     readonly fnId: number,
     readonly cells: readonly Cell[] = [],
     /** Creation-time `this`, used when this closure is an arrow function. */
     readonly thisVal: unknown = undefined,
-  ) {}
+    home: unknown = undefined,
+  ) {
+    this.home = home;
+  }
+}
+
+const VM_CLASSES = new WeakSet<object>();
+
+function isVmClass(value: unknown): value is VmClass {
+  return typeof value === 'object' && value !== null && VM_CLASSES.has(value);
+}
+
+/** `super` looks up on the home object's prototype; a root class uses Function.prototype. */
+function superBaseOf(home: unknown): object | null {
+  if (home === null || home === undefined) {
+    throw new TypeError("'super' keyword unexpected here");
+  }
+  const base = Object.getPrototypeOf(home as object) as object | null;
+  if (isVmClass(home) && base === VmClass.prototype) return Function.prototype;
+  return base;
 }
 
 /**
  * A class value: the optional VM constructor closure plus the prototype that
  * `new` instances inherit from. `prototype` and `name` are real properties so
  * `GET_PROP`/`SET_PROP` reach them without extra opcodes.
+ *
+ * The value's own [[Prototype]] is rewired for static inheritance, so
+ * `instanceof VmClass` no longer identifies one. A module-local WeakSet is the
+ * brand instead.
  */
 export class VmClass {
   readonly prototype: Record<PropertyKey, unknown>;
@@ -109,8 +141,11 @@ export class VmClass {
   constructor(
     readonly ctor: VmClosure | null,
     readonly name: string,
+    readonly parent: VmClass | null = null,
   ) {
+    VM_CLASSES.add(this);
     const prototype: Record<PropertyKey, unknown> = {};
+    if (parent !== null) Object.setPrototypeOf(prototype, parent.prototype);
     Object.defineProperty(prototype, 'constructor', {
       value: this,
       writable: true,
@@ -118,6 +153,8 @@ export class VmClass {
       configurable: true,
     });
     this.prototype = prototype;
+    // Static members inherit through the class value's own prototype chain.
+    if (parent !== null) Object.setPrototypeOf(this, parent);
   }
 }
 
@@ -196,6 +233,8 @@ function makeFrame(
   thisVal: unknown = undefined,
   cells: readonly Cell[] = [],
   constructTarget: unknown = undefined,
+  home: unknown = undefined,
+  ctorClass: VmClass | null = null,
 ): Frame {
   const fn = context.program.functions[fnId];
   if (fn === undefined) {
@@ -219,7 +258,7 @@ function makeFrame(
   for (let i = 0; i < installed; i++) {
     slots[fn.capturedSlots[i]!] = cells[i];
   }
-  return { fn, slots, pc: 0, retDst, thisVal, constructTarget };
+  return { fn, slots, pc: 0, retDst, thisVal, constructTarget, home, ctorClass, superCalled: false };
 }
 
 function drive(
@@ -241,11 +280,13 @@ function drive(
     thisVal: unknown = undefined,
     cells: readonly Cell[] = [],
     constructTarget: unknown = undefined,
+    home: unknown = undefined,
+    ctorClass: VmClass | null = null,
   ): Frame => {
     if (frames.length >= context.maxCallDepth) {
       throw new RangeError('Maximum call stack size exceeded');
     }
-    const frame = makeFrame(context, fnId, fnArgs, retDst, thisVal, cells, constructTarget);
+    const frame = makeFrame(context, fnId, fnArgs, retDst, thisVal, cells, constructTarget, home, ctorClass);
     frames.push(frame);
     return frame;
   };
@@ -420,12 +461,12 @@ function drive(
           const target = program.functions[callee.fnId];
           const boundThis = target?.isArrow === true ? callee.thisVal : undefined;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis);
+            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, boundThis, callee.home);
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells);
+          frame = enter(callee.fnId, callArgs, dst, boundThis, callee.cells, undefined, callee.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -456,12 +497,12 @@ function drive(
           const target = program.functions[method.fnId];
           const callThis = target?.isArrow === true ? method.thisVal : receiver;
           if (target?.isAsync === true) {
-            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis);
+            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis, method.home);
             pc += 6;
             break;
           }
           frame.pc = pc + 6;
-          frame = enter(method.fnId, callArgs, dst, callThis, method.cells);
+          frame = enter(method.fnId, callArgs, dst, callThis, method.cells, undefined, method.home);
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -482,7 +523,7 @@ function drive(
         break;
       }
       case Op.MAKE_FUNCTION: {
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, [], thisVal);
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, [], thisVal, frame.home);
         pc += 3;
         break;
       }
@@ -511,8 +552,120 @@ function drive(
         const start = code[pc + 4]!;
         const cells: Cell[] = [];
         for (let i = 0; i < count; i++) cells.push(slots[start + i] as Cell);
-        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells, thisVal);
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!, cells, thisVal, frame.home);
         pc += 5;
+        break;
+      }
+      case Op.MAKE_CLASS: {
+        const ctor = slots[code[pc + 2]!];
+        const parent = slots[code[pc + 3]!];
+        const name = consts[code[pc + 4]!] as string;
+        if (parent !== null && !isVmClass(parent)) {
+          throw new TypeError(`Class extends value ${String(parent)} is not a constructor or null`);
+        }
+        slots[code[pc + 1]!] = new VmClass(ctor as VmClosure | null, name, parent);
+        pc += 5;
+        break;
+      }
+      case Op.GET_SUPER: {
+        const base = superBaseOf(frame.home);
+        slots[code[pc + 1]!] = Reflect.get(base as object, slots[code[pc + 2]!] as PropertyKey, thisVal);
+        pc += 3;
+        break;
+      }
+      case Op.CALL_SUPER: {
+        const dst = code[pc + 1]!;
+        const base = superBaseOf(frame.home);
+        const key = slots[code[pc + 2]!] as PropertyKey;
+        const argCount = code[pc + 3]!;
+        const argStart = code[pc + 4]!;
+        const method = Reflect.get(base as object, key, thisVal);
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
+        if (method instanceof VmClosure) {
+          const target = program.functions[method.fnId];
+          const callThis = target?.isArrow === true ? method.thisVal : thisVal;
+          if (target?.isAsync === true) {
+            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, callThis, method.home);
+            pc += 5;
+            break;
+          }
+          frame.pc = pc + 5;
+          frame = enter(method.fnId, callArgs, dst, callThis, method.cells, undefined, method.home);
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
+        }
+        if (typeof method !== 'function') {
+          throw new TypeError(`${String(key)} is not a function`);
+        }
+        slots[dst] = (method as (...callArgs: unknown[]) => unknown).apply(thisVal, callArgs);
+        pc += 5;
+        break;
+      }
+      case Op.SUPER_CALL: {
+        const dst = code[pc + 1]!;
+        const argCount = code[pc + 2]!;
+        const argStart = code[pc + 3]!;
+        const owner = frame.ctorClass;
+        if (owner === null) {
+          throw new TypeError('super() is only valid in a derived constructor');
+        }
+        if (frame.superCalled) {
+          throw new ReferenceError('Super constructor may only be called once');
+        }
+        frame.superCalled = true;
+        if (owner.parent === null) {
+          throw new TypeError('super() is only valid in a derived constructor');
+        }
+        // A default constructor forwards the arguments up the chain.
+        let target: VmClass | null = owner.parent;
+        while (target !== null && target.ctor === null) target = target.parent;
+        if (target === null || target.ctor === null) {
+          slots[dst] = thisVal;
+          pc += 4;
+          break;
+        }
+        const targetCtor = target.ctor;
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
+        frame.pc = pc + 4;
+        frame = enter(
+          targetCtor.fnId,
+          callArgs,
+          dst,
+          thisVal,
+          targetCtor.cells,
+          thisVal,
+          targetCtor.home,
+          target,
+        );
+        code = frame.fn.code;
+        consts = frame.fn.consts;
+        slots = frame.slots;
+        thisVal = frame.thisVal;
+        pc = 0;
+        break;
+      }
+      case Op.SET_THIS: {
+        const value = slots[code[pc + 1]!];
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+          throw new TypeError('Super constructor must return an object');
+        }
+        thisVal = value;
+        frame.thisVal = value;
+        // The constructor's implicit return must now yield the replacement this.
+        if (frame.constructTarget !== undefined) frame.constructTarget = value;
+        pc += 2;
+        break;
+      }
+      case Op.SET_HOME: {
+        const closure = slots[code[pc + 1]!];
+        if (closure instanceof VmClosure) closure.home = slots[code[pc + 2]!];
+        pc += 3;
         break;
       }
       case Op.MAKE_CLASS: {
@@ -532,15 +685,28 @@ function drive(
         if (ctor instanceof VmClosure) {
           throw new TypeError('constructing virtualized functions is not supported yet');
         }
-        if (ctor instanceof VmClass) {
+        if (isVmClass(ctor)) {
           const instance = Object.create(ctor.prototype) as object;
-          if (ctor.ctor === null) {
+          // A missing constructor forwards arguments to the nearest ancestor
+          // constructor, like the implicit derived constructor.
+          let owner: VmClass | null = ctor;
+          while (owner !== null && owner.ctor === null) owner = owner.parent;
+          if (owner === null || owner.ctor === null) {
             slots[dst] = instance;
             pc += 5;
             break;
           }
           frame.pc = pc + 5;
-          frame = enter(ctor.ctor.fnId, callArgs, dst, instance, ctor.ctor.cells, instance);
+          frame = enter(
+            owner.ctor.fnId,
+            callArgs,
+            dst,
+            instance,
+            owner.ctor.cells,
+            instance,
+            owner.ctor.home,
+            owner,
+          );
           code = frame.fn.code;
           consts = frame.fn.consts;
           slots = frame.slots;
@@ -732,7 +898,7 @@ function drive(
           throw new ReferenceError('Cannot access a binding before initialization');
         }
         slots[code[pc + 1]!] =
-          value instanceof VmClosure || value instanceof VmClass ? 'function' : typeof value;
+          value instanceof VmClosure || isVmClass(value) ? 'function' : typeof value;
         pc += 3;
         break;
       }
@@ -976,6 +1142,7 @@ function startAsync(
   fnArgs: readonly unknown[],
   cells: readonly Cell[],
   thisVal: unknown,
+  home: unknown = undefined,
 ): Promise<unknown> {
   let resolve: ((value: unknown) => void) | undefined;
   let reject: ((reason: unknown) => void) | undefined;
@@ -985,7 +1152,7 @@ function startAsync(
   });
   const capability: AsyncCapability = { promise, resolve: resolve!, reject: reject! };
   try {
-    const frame = makeFrame(context, fnId, fnArgs, -1, thisVal, cells);
+    const frame = makeFrame(context, fnId, fnArgs, -1, thisVal, cells, undefined, home);
     const outcome = drive(context, { frames: [frame], capability });
     if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
   } catch (error) {

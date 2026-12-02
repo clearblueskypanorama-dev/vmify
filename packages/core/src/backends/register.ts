@@ -218,7 +218,27 @@ function emitOp(
       assembler.construct(op.dst, op.ctor, op.argCount, op.argStartSlot);
       return;
     case 'MAKE_CLASS':
-      assembler.makeClass(op.dst, op.ctor, requireName(module, op.nameConstIdx, fn, blockId));
+      assembler.makeClass(
+        op.dst,
+        op.ctor,
+        op.parent,
+        requireName(module, op.nameConstIdx, fn, blockId),
+      );
+      return;
+    case 'GET_SUPER':
+      assembler.getSuper(op.dst, op.key);
+      return;
+    case 'CALL_SUPER':
+      assembler.callSuper(op.dst, op.key, op.argCount, op.argStartSlot);
+      return;
+    case 'SUPER_CALL':
+      assembler.superCall(op.dst, op.argCount, op.argStartSlot);
+      return;
+    case 'SET_THIS':
+      assembler.setThis(op.src);
+      return;
+    case 'SET_HOME':
+      assembler.setHome(op.closure, op.home);
       return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);

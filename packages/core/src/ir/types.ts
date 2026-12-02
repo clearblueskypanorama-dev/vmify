@@ -77,7 +77,12 @@ export type IrOp =
     }
   | { op: 'NEW'; dst: number; ctor: number; argCount: number; argStartSlot: number }
   | { op: 'NEW_TARGET'; dst: number }
-  | { op: 'MAKE_CLASS'; dst: number; ctor: number; nameConstIdx: number };
+  | { op: 'MAKE_CLASS'; dst: number; ctor: number; parent: number; nameConstIdx: number }
+  | { op: 'GET_SUPER'; dst: number; key: number }
+  | { op: 'CALL_SUPER'; dst: number; key: number; argCount: number; argStartSlot: number }
+  | { op: 'SUPER_CALL'; dst: number; argCount: number; argStartSlot: number }
+  | { op: 'SET_THIS'; src: number }
+  | { op: 'SET_HOME'; closure: number; home: number };
 
 export type IrTerminator =
   | { op: 'JMP'; targetBlock: number }

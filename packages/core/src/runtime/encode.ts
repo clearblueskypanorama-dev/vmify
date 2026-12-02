@@ -229,6 +229,10 @@ export class Assembler {
     return this.emit(Op.REST_ARGS, dst, start);
   }
 
+  getArgs(dst: number): this {
+    return this.emit(Op.GET_ARGS, dst);
+  }
+
   arrayRest(dst: number, src: number, start: number): this {
     return this.emit(Op.ARRAY_REST, dst, src, start);
   }

@@ -45,6 +45,8 @@ interface Frame {
   thisVal: unknown;
   /** Incoming arguments, retained for rest parameters. */
   args: readonly unknown[];
+  /** Lazily built strict `arguments` object, stable for the frame's lifetime. */
+  argsObject?: Record<PropertyKey, unknown>;
   /** Instance created by `new`; a constructor return value replaces it only when object-like. */
   constructTarget: unknown;
   /** Home object for `super` lookups (class prototype, class value, or an arrow's inherited home). */
@@ -126,6 +128,48 @@ function superBaseOf(home: unknown): object | null {
   const base = Object.getPrototypeOf(home as object) as object | null;
   if (isVmClass(home) && base === VmClass.prototype) return Function.prototype;
   return base;
+}
+
+/**
+ * Builds a strict-mode `arguments` object: an index snapshot with `length`, the
+ * array iterator and a poisoned `callee`. It is not an Arguments exotic, so
+ * `Object.prototype.toString` reports `[object Object]` and parameters do not
+ * alias the indices.
+ */
+function createArgumentsObject(args: readonly unknown[]): Record<PropertyKey, unknown> {
+  const result: Record<PropertyKey, unknown> = {};
+  for (let index = 0; index < args.length; index++) {
+    Object.defineProperty(result, String(index), {
+      value: args[index],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  Object.defineProperty(result, 'length', {
+    value: args.length,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(result, Symbol.iterator, {
+    value: Array.prototype.values,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  const poison = (): never => {
+    throw new TypeError(
+      "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions",
+    );
+  };
+  Object.defineProperty(result, 'callee', {
+    get: poison,
+    set: poison,
+    enumerable: false,
+    configurable: false,
+  });
+  return result;
 }
 
 /**
@@ -759,6 +803,12 @@ function drive(
         const closure = slots[code[pc + 1]!];
         if (closure instanceof VmClosure) closure.home = slots[code[pc + 2]!];
         pc += 3;
+        break;
+      }
+      case Op.GET_ARGS: {
+        frame.argsObject ??= createArgumentsObject(frame.args);
+        slots[code[pc + 1]!] = frame.argsObject;
+        pc += 2;
         break;
       }
       case Op.REST_ARGS: {

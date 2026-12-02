@@ -258,6 +258,9 @@ function emitOp(
     case 'REST_ARGS':
       assembler.restArgs(op.dst, op.start);
       return;
+    case 'GET_ARGS':
+      assembler.getArgs(op.dst);
+      return;
     case 'ARRAY_REST':
       assembler.arrayRest(op.dst, op.src, op.start);
       return;

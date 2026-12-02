@@ -10,11 +10,11 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * function expressions and arrows, destructuring in declarations, parameters,
  * `catch` and assignment, `for-of`, template literals, classes with
  * `extends`/`super` over VM classes, rest parameters or rest elements in
- * patterns, named function expressions, and spread in calls, `new`, array
- * literals and object literals. Tagged templates, `extends null`, class fields,
- * private members, getter/setter, static blocks and `super` assignment are
- * rejected with `UnsupportedSyntaxError`; extending a non-VM constructor is a
- * runtime `TypeError`.
+ * patterns, named function expressions, `arguments`, and spread in calls,
+ * `new`, array literals and object literals. Tagged templates, `extends null`,
+ * class fields, private members, getter/setter, static blocks and `super`
+ * assignment are rejected with `UnsupportedSyntaxError`; extending a non-VM
+ * constructor is a runtime `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -166,6 +166,8 @@ class FunctionBuilder {
     isArrow = false,
     bodyExpression: AstNode | undefined = undefined,
     params: readonly AstNode[] = [],
+    usesArguments = false,
+    isMappedArguments = false,
   ): FunctionIR {
     this.isAsync = isAsync;
     this.isArrow = isArrow;
@@ -194,6 +196,18 @@ class FunctionBuilder {
       this.capturedSlots.push(slot);
     }
     this.initializeScope(this.scopeId);
+    if (usesArguments) {
+      // The `arguments` binding is an implicit parameter, written before defaults
+      // so `function f(a = arguments.length) {}` sees the real argument list.
+      const argumentsBinding = this.scopes.bindings.find(
+        (binding) => binding.scopeId === this.scopeId && binding.kind === 'arguments',
+      );
+      if (argumentsBinding !== undefined) {
+        const value = this.alloc();
+        this.emit({ op: 'GET_ARGS', dst: value });
+        this.writeBinding(argumentsBinding, value);
+      }
+    }
     if (this.stagedParams) {
       // Parameters initialize left to right, so a default may read earlier ones
       // and a later one is still in TDZ.
@@ -227,8 +241,8 @@ class FunctionBuilder {
       strict,
       isAsync: this.isAsync,
       isArrow: this.isArrow,
-      usesArguments: false,
-      isMappedArguments: false,
+      usesArguments,
+      isMappedArguments,
       paramCount,
       totalParams,
       localCount: this.nextRegister,
@@ -2517,6 +2531,8 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         isArrow,
         bodyExpression,
         asNodes(entry.node.params),
+        info.usesArguments,
+        info.isMappedArguments,
       ),
     );
   }

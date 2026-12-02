@@ -230,6 +230,10 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async method spread keeps this after resuming',
     code: 'class C { constructor() { this.n = 3; } async m(a) { await null; return this.n + a; } } __done = new C().m(...[4]);',
   },
+  {
+    name: 'async function arguments survive a suspension',
+    code: 'async function f() { out = arguments.length; await null; return arguments.length + ":" + arguments[0]; } __done = f(1, 2);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

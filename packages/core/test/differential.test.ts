@@ -972,6 +972,100 @@ const CORPUS: { name: string; code: string }[] = [
     code: 'const { a, nested: { b, ...nr }, ...rest } = { a: 1, nested: { b: 2, c: 3 }, d: 4 }; out = a + b + nr.c + rest.d;',
   },
 
+  // arguments
+  {
+    name: 'arguments exposes length and indices',
+    code: 'function f() { "use strict"; return arguments.length + ":" + arguments[0] + ":" + arguments[2]; } out = f("a", "b", "c");',
+  },
+  {
+    name: 'arguments keeps extra arguments beyond the parameters',
+    code: 'function f(a) { "use strict"; return a + ":" + arguments.length + ":" + arguments[2]; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'arguments fills missing arguments with undefined',
+    code: 'function f(a, b) { "use strict"; return arguments.length + ":" + (arguments[1] === undefined); } out = f(1);',
+  },
+  {
+    name: 'arguments has a stable identity per call',
+    code: 'function f() { "use strict"; return arguments === arguments; } out = f(1);',
+  },
+  {
+    name: 'parameters do not alias arguments indices',
+    code: 'function f(a) { "use strict"; a = 9; return arguments[0]; } out = f(1);',
+  },
+  {
+    name: 'arguments indices do not alias parameters',
+    code: 'function f(a) { "use strict"; arguments[0] = 9; return a; } out = f(1);',
+  },
+  {
+    name: 'assigning beyond length keeps length fixed',
+    code: 'function f(a) { "use strict"; arguments[4] = 7; return arguments.length + ":" + arguments[4]; } out = f(1, 2);',
+  },
+  {
+    name: 'arguments length is writable',
+    code: 'function f() { "use strict"; arguments.length = 1; return arguments.length; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'arrow captures the enclosing arguments',
+    code: 'function f(a, b) { "use strict"; const g = () => arguments.length + ":" + arguments[1]; return g(); } out = f(1, 2);',
+  },
+  {
+    name: 'nested arrows share one arguments object',
+    code: 'function f() { "use strict"; const g = () => () => arguments.length; return g()(); } out = f(1, 2, 3);',
+  },
+  {
+    name: 'nested function has its own arguments',
+    code: 'function outer() { "use strict"; function inner() { return arguments.length; } return inner(1, 2); } out = outer(9, 9, 9);',
+  },
+  {
+    name: 'method arguments',
+    code: 'const o = { m: function () { "use strict"; return arguments.length + ":" + arguments[0]; } }; out = o.m(4, 5);',
+  },
+  {
+    name: 'constructor arguments',
+    code: 'class C { constructor() { this.n = arguments.length; this.first = arguments[0]; } } const c = new C(1, 2); out = c.n + ":" + c.first;',
+  },
+  {
+    name: 'rest parameters keep arguments unmapped',
+    code: 'function f(a, ...rest) { a = 9; return arguments.length + ":" + arguments[0] + ":" + rest.length; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'default parameter reads arguments length',
+    code: 'function f(a = arguments.length) { return a; } out = f(undefined);',
+  },
+  {
+    name: 'default parameter reads an argument index',
+    code: 'function f(a = arguments[1]) { return a; } out = f(undefined, 8);',
+  },
+  {
+    name: 'delete removes an arguments index',
+    code: 'function f() { "use strict"; delete arguments[0]; return arguments.length + ":" + (0 in arguments) + ":" + arguments[0]; } out = f(1, 2);',
+  },
+  {
+    name: 'for-of iterates arguments',
+    code: 'function f() { "use strict"; let s = 0; for (const v of arguments) s += v; return s; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'spread forwards arguments',
+    code: 'function sum(a, b, c) { "use strict"; return a + b + c; } function f() { "use strict"; return sum(...arguments); } out = f(1, 2, 3);',
+  },
+  {
+    name: 'object spread copies arguments indices',
+    code: 'function f() { "use strict"; const o = { ...arguments }; return o[0] + o[1]; } out = f(1, 2);',
+  },
+  {
+    name: 'Object.keys lists arguments indices',
+    code: 'function f() { "use strict"; return Object.keys(arguments).join(","); } out = f(1, 2);',
+  },
+  {
+    name: 'arguments is an ordinary object, not an array',
+    code: 'function f() { "use strict"; return Array.isArray(arguments) + ":" + typeof arguments; } out = f(1);',
+  },
+  {
+    name: 'strict arguments callee throws',
+    code: 'function f() { "use strict"; return arguments.callee; } out = f(1);',
+  },
+
   // spread
   {
     name: 'call spread passes array elements',

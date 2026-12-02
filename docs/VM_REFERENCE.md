@@ -285,11 +285,26 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **알려진 차이:** spread로 조기 종료할 때 `iterator.return()`을 부르지 않는 점은 `for-of`와 같다. VM 클로저를 이터레이터로 쓰는 경우 `next()`는 정상 호출되지만, 네이티브 콜백으로 넘기는 것은 여전히 지원하지 않는다.
 
-## 15. 예정된 장
+## 15. `arguments`
+
+| 결정 | 내용 |
+| :--- | :--- |
+| opcode | `GET_ARGS dst`가 현재 프레임의 `arguments` 객체를 반환한다. 프레임에 캐시해 호출당 한 번만 만들고, `arguments === arguments`가 성립한다 |
+| 초기화 시점 | `usesArguments`인 함수는 **프롤로그**에서 `GET_ARGS`를 `arguments` 바인딩에 쓴다. 기본값 평가보다 먼저 실행되므로 `function f(a = arguments.length) {}`가 실제 인자 수를 본다 |
+| 화살표 | 화살표에는 `arguments` 바인딩이 없으므로 스코프 패스가 바깥 함수 바인딩으로 해석한다. 기존 클로저 캡처(셀)로 같은 객체를 보므로, 참조마다 `GET_ARGS`를 내리는 방식과 달리 화살표 프레임을 잘못 읽지 않는다 |
+| 엄격 모드 | lowering이 모듈 전용이라 항상 strict다. `isMappedArguments`는 `false`이고 인덱스는 스냅샷이며, 매개변수와 `arguments[i]`가 서로 영향을 주지 않는다 |
+| 객체 형태 | 인덱스는 쓰기·열거·설정 가능, `length`는 실제 인자 수, `Symbol.iterator`는 `Array.prototype.values`, `callee`는 `TypeError`를 던지는 접근자다. 배열이 아니므로 `Array.isArray`는 `false` |
+| 전파 | `FunctionIR.usesArguments`/`isMappedArguments`에 스코프 패스 결과를 그대로 복사한다(이전에는 항상 `false`) |
+
+**→ 이전에는 `arguments`가 조용히 `undefined`였다.** 스코프 패스는 바인딩을 만들었지만 IR에 플래그가 전달되지 않았고 `GET_ARGS`가 ISA·런타임에 없어서, 미초기화 슬롯을 읽었다.
+
+**알려진 차이:** 실제 Arguments exotic이 아니므로 `Object.prototype.toString.call(arguments)`는 `[object Object]`다. `Symbol.toStringTag`를 붙이면 own 심볼 키로 관측되므로 넣지 않았다. mapped arguments(슬로피 전용)는 지원하지 않는다.
+
+## 16. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 16. 함정 코퍼스
+## 17. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

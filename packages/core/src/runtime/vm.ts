@@ -25,6 +25,8 @@ export interface VmFunction {
   blocks?: readonly VmBlockStart[];
   /** Catch handlers, innermost last for equal starts. */
   handlers?: readonly VmHandler[];
+  /** True when calls run on a resumable async execution. */
+  isAsync?: boolean;
 }
 
 export interface VmProgram {
@@ -39,6 +41,47 @@ interface Frame {
   pc: number;
   retDst: number;
   thisVal: unknown;
+}
+
+interface AsyncCapability {
+  readonly promise: Promise<unknown>;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (reason: unknown) => void;
+}
+
+/**
+ * One VM call stack. Async calls get their own execution, so a suspension ends
+ * only the frames of that call instead of unwinding the caller's stack.
+ */
+interface Execution {
+  readonly frames: Frame[];
+  readonly capability: AsyncCapability | null;
+}
+
+interface SuspendRecord {
+  readonly frames: Frame[];
+  readonly frame: Frame;
+  readonly dst: number;
+  /** Address of the `AWAIT` instruction, used to find handlers on rejection. */
+  readonly awaitPc: number;
+  readonly resumePc: number;
+  readonly promise: unknown;
+  readonly capability: AsyncCapability;
+}
+
+type ExecutionOutcome =
+  | { kind: 'return'; value: unknown }
+  | { kind: 'settled' }
+  | { kind: 'suspend'; record: SuspendRecord };
+
+interface RuntimeContext {
+  program: VmProgram;
+  maxCallDepth: number;
+  counters: Uint32Array | undefined;
+  objects: readonly unknown[];
+  globals: Record<string, unknown>;
+  globalLexical: Map<string, GlobalCell>;
+  slotKind: SlotKind;
 }
 
 /** A callable reference to a VM function together with its captured cells. */
@@ -95,13 +138,71 @@ export function runVm(
   args: readonly unknown[] = [],
   options: VmRunOptions = {},
 ): unknown {
-  const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
-  const counters = options.counters;
-  const objects = options.objects ?? [];
-  const globals = options.globals ?? (globalThis as unknown as Record<string, unknown>);
-  const globalLexical = options.globalLexical ?? new Map<string, GlobalCell>();
-  const slotKind: SlotKind = options.slotKind ?? 'general';
-  const frames: Frame[] = [];
+  const context: RuntimeContext = {
+    program,
+    maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
+    counters: options.counters,
+    objects: options.objects ?? [],
+    globals: options.globals ?? (globalThis as unknown as Record<string, unknown>),
+    globalLexical: options.globalLexical ?? new Map<string, GlobalCell>(),
+    slotKind: options.slotKind ?? 'general',
+  };
+  const entry = program.functions[entryFnId];
+  if (entry?.isAsync === true) {
+    return startAsync(context, entryFnId, args, [], undefined);
+  }
+  const outcome = drive(context, {
+    frames: [makeFrame(context, entryFnId, args, -1)],
+    capability: null,
+  });
+  if (outcome.kind === 'return') return outcome.value;
+  throw new TypeError('the VM entry function suspended unexpectedly');
+}
+
+function makeFrame(
+  context: RuntimeContext,
+  fnId: number,
+  fnArgs: readonly unknown[],
+  retDst: number,
+  thisVal: unknown = undefined,
+  cells: readonly Cell[] = [],
+): Frame {
+  const fn = context.program.functions[fnId];
+  if (fn === undefined) {
+    throw new RangeError(`Unknown function id ${String(fnId)}`);
+  }
+  const slots: SlotFile =
+    context.slotKind === 'int32'
+      ? new Int32Array(fn.slotCount)
+      : context.slotKind === 'float64'
+        ? new Float64Array(fn.slotCount)
+        : context.slotKind === 'mixed'
+          ? makeMixedSlotFile(fn.slotCount)
+          : context.slotKind === 'number'
+            ? new Array<number>(fn.slotCount).fill(0)
+            : new Array<unknown>(fn.slotCount).fill(undefined);
+  const copied = Math.min(fnArgs.length, fn.paramCount);
+  for (let i = 0; i < copied; i++) {
+    slots[i] = fnArgs[i]!;
+  }
+  const installed = Math.min(cells.length, fn.capturedSlots.length);
+  for (let i = 0; i < installed; i++) {
+    slots[fn.capturedSlots[i]!] = cells[i];
+  }
+  return { fn, slots, pc: 0, retDst, thisVal };
+}
+
+function drive(
+  context: RuntimeContext,
+  execution: Execution,
+  pendingThrow?: { value: unknown },
+): ExecutionOutcome {
+  const program = context.program;
+  const counters = context.counters;
+  const objects = context.objects;
+  const globals = context.globals;
+  const globalLexical = context.globalLexical;
+  const frames = execution.frames;
 
   const enter = (
     fnId: number,
@@ -110,45 +211,28 @@ export function runVm(
     thisVal: unknown = undefined,
     cells: readonly Cell[] = [],
   ): Frame => {
-    const fn = program.functions[fnId];
-    if (fn === undefined) {
-      throw new RangeError(`Unknown function id ${String(fnId)}`);
-    }
-    if (frames.length >= maxCallDepth) {
+    if (frames.length >= context.maxCallDepth) {
       throw new RangeError('Maximum call stack size exceeded');
     }
-    const slots: SlotFile =
-      slotKind === 'int32'
-        ? new Int32Array(fn.slotCount)
-        : slotKind === 'float64'
-          ? new Float64Array(fn.slotCount)
-          : slotKind === 'mixed'
-            ? makeMixedSlotFile(fn.slotCount)
-            : slotKind === 'number'
-              ? new Array<number>(fn.slotCount).fill(0)
-              : new Array<unknown>(fn.slotCount).fill(undefined);
-    const copied = Math.min(fnArgs.length, fn.paramCount);
-    for (let i = 0; i < copied; i++) {
-      slots[i] = fnArgs[i]!;
-    }
-    const installed = Math.min(cells.length, fn.capturedSlots.length);
-    for (let i = 0; i < installed; i++) {
-      slots[fn.capturedSlots[i]!] = cells[i];
-    }
-    const frame: Frame = { fn, slots, pc: 0, retDst, thisVal };
+    const frame = makeFrame(context, fnId, fnArgs, retDst, thisVal, cells);
     frames.push(frame);
     return frame;
   };
 
-  let frame = enter(entryFnId, args, -1);
+  let frame = frames[frames.length - 1]!;
   let code = frame.fn.code;
   let consts = frame.fn.consts;
   let slots = frame.slots;
   let thisVal = frame.thisVal;
-  let pc = 0;
+  let pc = frame.pc;
 
   for (;;) {
     try {
+    if (pendingThrow !== undefined) {
+      const thrown = pendingThrow.value;
+      pendingThrow = undefined;
+      throw thrown;
+    }
     for (;;) {
     const op = code[pc]! as Opcode;
     if (counters !== undefined) {
@@ -280,6 +364,11 @@ export function runVm(
         for (let i = 0; i < argCount; i++) {
           callArgs.push(slots[argStart + i]);
         }
+        if (program.functions[fnId]?.isAsync === true) {
+          slots[dst] = startAsync(context, fnId, callArgs, [], undefined);
+          pc += 5;
+          break;
+        }
         frame.pc = pc + 5;
         frame = enter(fnId, callArgs, dst, undefined);
         code = frame.fn.code;
@@ -297,6 +386,11 @@ export function runVm(
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (callee instanceof VmClosure) {
+          if (program.functions[callee.fnId]?.isAsync === true) {
+            slots[dst] = startAsync(context, callee.fnId, callArgs, callee.cells, undefined);
+            pc += 5;
+            break;
+          }
           frame.pc = pc + 5;
           frame = enter(callee.fnId, callArgs, dst, undefined, callee.cells);
           code = frame.fn.code;
@@ -326,6 +420,11 @@ export function runVm(
         const callArgs: unknown[] = [];
         for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (method instanceof VmClosure) {
+          if (program.functions[method.fnId]?.isAsync === true) {
+            slots[dst] = startAsync(context, method.fnId, callArgs, method.cells, receiver);
+            pc += 6;
+            break;
+          }
           frame.pc = pc + 6;
           frame = enter(method.fnId, callArgs, dst, receiver, method.cells);
           code = frame.fn.code;
@@ -461,7 +560,11 @@ export function runVm(
         frames.pop();
         const caller = frames[frames.length - 1];
         if (caller === undefined) {
-          return value;
+          if (execution.capability !== null) {
+            execution.capability.resolve(value);
+            return { kind: 'settled' };
+          }
+          return { kind: 'return', value };
         }
         caller.slots[frame.retDst] = value;
         frame = caller;
@@ -471,6 +574,28 @@ export function runVm(
         thisVal = caller.thisVal;
         pc = caller.pc;
         break;
+      }
+      case Op.AWAIT: {
+        const dst = code[pc + 1]!;
+        const promise = slots[code[pc + 2]!];
+        const resumePc = code[pc + 3]!;
+        const capability = execution.capability;
+        if (capability === null) {
+          throw new TypeError('await outside an async function');
+        }
+        frame.pc = resumePc;
+        return {
+          kind: 'suspend',
+          record: {
+            frames,
+            frame,
+            dst,
+            awaitPc: pc,
+            resumePc,
+            promise,
+            capability,
+          },
+        };
       }
       case Op.ADD_ANY: {
         slots[code[pc + 1]!] = addAny(slots[code[pc + 2]!], slots[code[pc + 3]!]);
@@ -720,7 +845,13 @@ export function runVm(
         }
         frames.pop();
         const caller = frames[frames.length - 1];
-        if (caller === undefined) throw thrown;
+        if (caller === undefined) {
+          if (execution.capability !== null) {
+            execution.capability.reject(thrown);
+            return { kind: 'settled' };
+          }
+          throw thrown;
+        }
         frame = caller;
         code = caller.fn.code;
         consts = caller.fn.consts;
@@ -731,6 +862,71 @@ export function runVm(
       continue;
     }
   }
+}
+
+function scheduleResume(context: RuntimeContext, record: SuspendRecord): void {
+  Promise.resolve(record.promise).then(
+    (value) => {
+      resumeAsync(context, record, true, value);
+    },
+    (reason: unknown) => {
+      resumeAsync(context, record, false, reason);
+    },
+  );
+}
+
+function resumeAsync(
+  context: RuntimeContext,
+  record: SuspendRecord,
+  fulfilled: boolean,
+  value: unknown,
+): void {
+  if (fulfilled) {
+    record.frame.pc = record.resumePc;
+    record.frame.slots[record.dst] = value;
+  } else {
+    // Rejections re-raise at the `AWAIT` instruction so the function's own
+    // try/catch handlers can see them.
+    record.frame.pc = record.awaitPc;
+  }
+  const execution: Execution = { frames: record.frames, capability: record.capability };
+  try {
+    const outcome = fulfilled
+      ? drive(context, execution)
+      : drive(context, execution, { value });
+    if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
+  } catch (error) {
+    record.capability.reject(error);
+  }
+}
+
+/**
+ * Starts an async call. The body runs synchronously up to its first `await`,
+ * which keeps the sync prefix synchronous (`INV-T1`), and then continues from
+ * promise reactions.
+ */
+function startAsync(
+  context: RuntimeContext,
+  fnId: number,
+  fnArgs: readonly unknown[],
+  cells: readonly Cell[],
+  thisVal: unknown,
+): Promise<unknown> {
+  let resolve: ((value: unknown) => void) | undefined;
+  let reject: ((reason: unknown) => void) | undefined;
+  const promise = new Promise<unknown>((resolveFn, rejectFn) => {
+    resolve = resolveFn;
+    reject = rejectFn;
+  });
+  const capability: AsyncCapability = { promise, resolve: resolve!, reject: reject! };
+  try {
+    const frame = makeFrame(context, fnId, fnArgs, -1, thisVal, cells);
+    const outcome = drive(context, { frames: [frame], capability });
+    if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
+  } catch (error) {
+    capability.reject(error);
+  }
+  return promise;
 }
 
 /** Finds the block containing `pc`, or undefined when the pc is out of range. */

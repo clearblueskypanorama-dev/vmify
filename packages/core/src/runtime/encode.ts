@@ -201,6 +201,13 @@ export class Assembler {
     return this.emit(Op.NEW, dst, ctor, argCount, argStart);
   }
 
+  awaitAt(dst: number, promise: number, labelId: number): this {
+    const at = this.words.length + 3;
+    this.words.push(Op.AWAIT, dst, promise, 0);
+    this.fixups.push({ at, label: labelId });
+    return this;
+  }
+
   ret(src: number): this {
     return this.emit(Op.RET, src);
   }

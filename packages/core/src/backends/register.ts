@@ -82,7 +82,7 @@ function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
   });
 
   const assembled = assembler.finish();
-  return { ...assembled, blocks, handlers };
+  return { ...assembled, blocks, handlers, isAsync: fn.isAsync };
 }
 
 function labelFor(labels: Map<number, number>, blockId: number, fn: FunctionIR, from: number): number {
@@ -245,6 +245,13 @@ function emitTerminator(
       return;
     case 'THROW':
       assembler.throwValue(terminator.errSlot);
+      return;
+    case 'AWAIT':
+      assembler.awaitAt(
+        terminator.dstSlot,
+        terminator.promiseSlot,
+        labelFor(labels, terminator.resumeBlock, fn, blockId),
+      );
       return;
     default:
       throw new UnsupportedIrError(terminator.op, fn.id, blockId);

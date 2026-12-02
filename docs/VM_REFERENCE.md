@@ -154,11 +154,17 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 2. `async function f(){ throw 1 }`은 동기적으로 던지지 않는다 — 호출자는 거부된 프롬프트를 받는다
 3. `await` 중 정지된 프레임이 `refCount`를 잡아 Wipe가 보류된다(`N-10`)
 
-**우리 결정 (예약):** IR의 `AWAIT`는 `{ dstSlot, promiseSlot, resumeBlock }`을 유지한다. 프레임에 완료 스택과 `pendingException`을 두는 것은 `finally` 설계와 같은 장부다.
+**우리 결정 (구현 완료, 2026-12-02):** IR의 `AWAIT`는 `{ dstSlot, promiseSlot, resumeBlock }`이고, ISA에는 `AWAIT dst, promise, resumeTarget`(id 69, flow `jump`)로 내려간다. 런타임은 async 호출마다 **별도 실행 스택**(`{ frames, capability }`)을 만들고, 동기 접두부를 그대로 실행한 뒤 Promise를 반환한다. `AWAIT`는 프레임을 저장하고 반환하며, `Promise.resolve(v).then(...)`이 `{ frame, dst, awaitPc, resumePc }`로 재개한다.
+
+- **거부 경로:** `await` 거부는 `AWAIT`의 pc에서 다시 throw하므로 async 함수 자신의 `try/catch/finally`가 잡는다.
+- **미처리:** async 프레임에서 핸들러가 없으면 호출자로 전파하지 않고 capability를 거부한다(`async function f(){ throw 1 }`이 동기적으로 던지지 않는 규칙).
+- **정지 시 스택:** `await`는 async 함수 본문에만 올 수 있어 정지 시점의 실행 스택은 async 프레임 하나다. 중첩 async 호출은 각자 독립 실행 스택을 쓴다.
+- **`finally` 복제와의 관계:** 사본마다 독립적인 resume 블록이 생기므로 `await`가 `finally` 안에 있어도 동작한다. 대신 사본 수만큼 코드가 늘어난다. 완료 스택은 여전히 미도입이다.
+- **범위 밖:** async 화살표·함수 표현식은 일반 함수 표현식 lowering이 필요해 후속 조각으로 남긴다. VM 클로저는 호스트 함수가 아니므로 `.then(vmFunction)`처럼 네이티브 API에 콜백으로 넘길 수 없다(기존 한계).
 
 **→ 구현 현황 (2026-12-02):** `try/catch/finally`를 지원한다. 백엔드가 블록 워드 오프셋과 핸들러 표를 생성하고, 인터프리터가 `try/catch`로 감싼 루프에서 예외를 받아 가장 안쪽 핸들러로 점프한다. 핸들러가 없으면 프레임을 pop하며 호출자로 전파한다.
 
-**→ `finally` 전략 (2026-12-02, 임시):** 권고안은 "사본 1개 + 완료 스택"이지만, 지금은 **lowering 시점 복제**로 구현했다. 정상 완료·`return`·`break`·`continue`·예외 경로마다 finalizer를 복제하고, 예외 경로는 `finally` 후 재던지기 블록을 쓴다. 런타임에 완료 레코드가 필요 없어 단순하고, `return`/`throw`가 finally 안에서 대기 중 완료를 덮는 규칙이 자연스럽게 나온다. **`AWAIT`가 들어오면 각 사본이 재개 지점을 만들어야 하므로 완료 스택 방식으로 재검토한다.**
+**→ `finally` 전략 (2026-12-02, 임시):** 권고안은 "사본 1개 + 완료 스택"이지만, 지금은 **lowering 시점 복제**로 구현했다. 정상 완료·`return`·`break`·`continue`·예외 경로마다 finalizer를 복제하고, 예외 경로는 `finally` 후 재던지기 블록을 쓴다. 런타임에 완료 레코드가 필요 없어 단순하고, `return`/`throw`가 finally 안에서 대기 중 완료를 덮는 규칙이 자연스럽게 나온다. **`AWAIT`가 들어온 뒤에도 각 사본이 독립적인 재개 지점을 가져 그대로 동작함을 확인했다(2026-12-02).** 코드 크기가 문제가 되면 완료 스택 방식으로 재검토한다.
 
 **→ 측정 주의:** 인터프리터 루프를 호스트 `try/catch`로 감싸면 느려질 수 있다는 우려가 있었지만, 같은 조건에서 비교하니 차이가 없었다. 처음 관측한 3배 저하는 **네이티브 기준선도 함께 2배 느려진 기계 부하** 때문이었다. 성능 회귀를 의심할 때는 반드시 같은 실행의 네이티브 기준선을 함께 본다.
 

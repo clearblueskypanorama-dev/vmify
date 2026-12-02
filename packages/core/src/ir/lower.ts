@@ -121,6 +121,7 @@ class FunctionBuilder {
   private readonly finallyStack: AstNode[] = [];
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
+  private isAsync = false;
 
   constructor(
     private readonly module: ModuleBuilder,
@@ -134,7 +135,15 @@ class FunctionBuilder {
     this.currentScopeId = scopeId;
   }
 
-  build(name: string, strict: boolean, totalParams: number, paramCount: number, body: readonly AstNode[]): FunctionIR {
+  build(
+    name: string,
+    strict: boolean,
+    totalParams: number,
+    paramCount: number,
+    body: readonly AstNode[],
+    isAsync = false,
+  ): FunctionIR {
+    this.isAsync = isAsync;
     this.current = this.createBlock();
     // Parameters occupy the first slots, in declaration order.
     for (const binding of this.scopes.bindings) {
@@ -155,7 +164,7 @@ class FunctionBuilder {
       id: this.functionId,
       name,
       strict,
-      isAsync: false,
+      isAsync: this.isAsync,
       isArrow: false,
       usesArguments: false,
       isMappedArguments: false,
@@ -736,6 +745,8 @@ class FunctionBuilder {
         return this.lowerCall(node);
       case 'NewExpression':
         return this.lowerNew(node);
+      case 'AwaitExpression':
+        return this.lowerAwait(node);
       case 'ObjectExpression':
         return this.lowerObject(node);
       case 'ArrayExpression':
@@ -1144,6 +1155,28 @@ class FunctionBuilder {
     this.writeBinding(binding, value);
   }
 
+  private lowerAwait(node: AstNode): number {
+    if (!this.isAsync) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'await outside an async function');
+    }
+    const argument = asNode(node.argument);
+    if (argument === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing awaited value');
+    }
+    const promiseSlot = this.lowerExpression(argument);
+    const dst = this.alloc();
+    const resumeBlock = this.createBlock();
+    this.terminate({
+      op: 'AWAIT',
+      dstSlot: dst,
+      promiseSlot,
+      resumeBlock: resumeBlock.id,
+    });
+    this.current = resumeBlock;
+    this.reachable = true;
+    return dst;
+  }
+
   private lowerNew(node: AstNode): number {
     const callee = asNode(node.callee);
     if (callee === undefined) {
@@ -1400,6 +1433,7 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         info.totalParams,
         info.paramCount,
         bodyStatements,
+        info.isAsync,
       ),
     );
   }

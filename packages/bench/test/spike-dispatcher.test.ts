@@ -180,8 +180,38 @@ describe('@vmify/bench G-1 dispatcher spike', () => {
     expect(Number.isNaN(runtime.runVm({ functions: [notANumber.finish()] }, 0))).toBe(true);
   });
 
-  it('returns undefined for out-of-bounds indexed loads', () => {
-    const a = new runtime.Assembler(3, 0);
+  it('returns JS booleans from comparison opcodes', () => {
+    for (const op of ['LT', 'LTE', 'GT', 'GTE', 'SEQ'] as const) {
+      const a = new runtime.Assembler(3, 0);
+      a.loadConst(0, 1);
+      a.loadConst(1, 1);
+      a.bin(op, 2, 0, 1);
+      a.ret(2);
+      const result = runtime.runVm({ functions: [a.finish()] }, 0);
+      expect(typeof result, op).toBe('boolean');
+    }
+  });
+
+  it('does not let extra arguments overwrite local slots', () => {
+    const a = new runtime.Assembler(4, 1);
+    a.ret(1);
+    expect(runtime.runVm({ functions: [a.finish()] }, 0, [10, 20, 30])).toBeUndefined();
+  });
+
+  it('rejects operands that do not fit the 16-bit word encoding', () => {
+    const a = new runtime.Assembler(1, 0);
+    expect(() => a.ret(70_000)).toThrow(/16-bit word/);
+    expect(() => a.ret(1.5)).toThrow(/16-bit word/);
+  });
+
+  it('rejects placing the same label twice', () => {
+    const a = new runtime.Assembler(1, 0);
+    const label = a.label();
+    a.place(label);
+    expect(() => a.place(label)).toThrow(/placed twice/);
+  });
+
+  it('returns undefined for out-of-bounds indexed loads', () => {    const a = new runtime.Assembler(3, 0);
     a.loadConst(0, 0);
     a.loadConst(1, 5);
     a.loadIdx(2, 0, 1);

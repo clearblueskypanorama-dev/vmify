@@ -157,7 +157,7 @@ export interface ExceptionEntry {
 
 `oxc-parser`가 스코프/심볼 메타데이터를 제공하지 않으므로(`N-12`), lowering 직전에 자체 패스를 돌린다. 출력은 `ScopeGraph`이며 lowering은 이 그래프만 보고 슬롯/셀 승격과 컨텍스트 opcode를 결정한다.
 
-- `scopes`: `global`/`function`/`block`/`catch`/`class`와 부모·소유 함수·`strict` 전파.
+- `scopes`: `global`/`function`/`function-name`/`block`/`catch`/`class`와 부모·소유 함수·`strict` 전파. `switch` 케이스 본문은 자체 블록 스코프를 갖고, 명명 함수 표현식의 이름은 함수 스코프 밖 `function-name` 스코프에 놓인다.
 - `bindings`: `var`/`let`/`const`/`function`/`class`/`param`/`catch`/`import`/`arguments`. `tdz` 플래그, `for (let)` 반복 바인딩의 `perIteration` 플래그, 참조 목록.
 - `references`: 이름, 등장 스코프, **해석된 바인딩 id**(미해석이면 `null` = 전역), 읽기/쓰기.
 - `functions`: `strict`, `isArrow`, `isAsync`, `isGenerator`, `usesThis`, `usesArguments`, `usesNewTarget`, `usesSuper`, `paramCount`(`fn.length`), `totalParams`, `isMappedArguments`.

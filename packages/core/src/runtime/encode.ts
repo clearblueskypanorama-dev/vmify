@@ -25,7 +25,7 @@ export type BinaryOp =
   | 'SEQ';
 
 const MAX_WORDS = 0xffff;
-
+const MAX_WORD = 0xffff;
 /**
  * Emits the fixed-width word encoding consumed by `runVm`.
  * Labels resolve at `finish()`; every label must be placed exactly once.
@@ -47,6 +47,9 @@ export class Assembler {
   }
 
   place(labelId: number): this {
+    if (this.labels.has(labelId)) {
+      throw new Error(`Label ${String(labelId)} placed twice`);
+    }
     this.labels.set(labelId, this.words.length);
     return this;
   }
@@ -144,6 +147,8 @@ export class Assembler {
   }
 
   private emit(op: number, ...operands: number[]): this {
+    checkWord(op, 'opcode');
+    for (const operand of operands) checkWord(operand, 'operand');
     this.words.push(op, ...operands);
     return this;
   }
@@ -151,7 +156,20 @@ export class Assembler {
   private constantIndex(value: unknown): number {
     const existing = this.consts.findIndex((entry) => Object.is(entry, value));
     if (existing >= 0) return existing;
+    if (this.consts.length > MAX_WORD) {
+      throw new RangeError(`Constant pool exceeds ${String(MAX_WORD)} entries`);
+    }
     this.consts.push(value);
     return this.consts.length - 1;
+  }
+}
+
+/**
+ * The encoding stores every operand in one 16-bit word, so anything outside that
+ * range would be silently truncated by `Uint16Array`.
+ */
+function checkWord(value: number, role: string): void {
+  if (!Number.isInteger(value) || value < 0 || value > MAX_WORD) {
+    throw new RangeError(`${role} ${String(value)} does not fit in a 16-bit word`);
   }
 }

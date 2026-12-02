@@ -14,7 +14,7 @@
  *   needs statement ordering and belongs to lowering.
  */
 
-export type ScopeKind = 'global' | 'function' | 'block' | 'catch' | 'class';
+export type ScopeKind = 'global' | 'function' | 'function-name' | 'block' | 'catch' | 'class';
 
 export type BindingKind =
   | 'var'
@@ -275,8 +275,20 @@ class ScopeBuilder {
         if (body !== undefined) this.visit(body, head);
         return;
       }
-      case 'CatchClause': {
-        const catchScope = this.createScope(
+      case 'SwitchStatement': {
+        const discriminant = asNode(node.discriminant);
+        if (discriminant !== undefined) this.visit(discriminant, scopeId);
+        // The case bodies share one block scope; the discriminant is outside it.
+        const switchScope = this.createScope(
+          'block',
+          scopeId,
+          this.currentScope(scopeId).functionId,
+          this.currentScope(scopeId).strict,
+        );
+        for (const switchCase of asNodes(node.cases)) this.visit(switchCase, switchScope);
+        return;
+      }
+      case 'CatchClause': {        const catchScope = this.createScope(
           'catch',
           scopeId,
           this.currentScope(scopeId).functionId,
@@ -576,21 +588,32 @@ class ScopeBuilder {
     const body = asNode(node.body);
     const outer = this.currentScope(outerScopeId);
     const strict = outer.strict || (body?.type === 'BlockStatement' && hasUseStrict(body));
-    const functionId = this.functions.length;
-    const functionScope = this.createScope('function', outerScopeId, functionId, strict);
     const parentFunctionId = this.currentFunctionId;
 
-    const params = asNodes(node.params);
-    let paramCount = params.length;
-    let simple = true;
-    for (let index = 0; index < params.length; index++) {
-      const param = params[index]!;
-      if (param.type !== 'Identifier') {
-        simple = false;
-        if (paramCount === params.length) paramCount = index;
-      }
-      this.declarePattern(param, functionScope, 'param');
+    // A named function expression binds its own name outside the function scope,
+    // so a `let`/`var` of the same name inside shadows it.
+    let enclosingScopeId = outerScopeId;
+    const expressionName = asNode(node.id);
+    if (node.type === 'FunctionExpression' && expressionName !== undefined) {
+      enclosingScopeId = this.createScope('function-name', outerScopeId, outer.functionId, strict);
+      this.declare(enclosingScopeId, String(expressionName.name), 'function');
     }
+
+    const functionId = this.functions.length;
+    const functionScope = this.createScope('function', enclosingScopeId, functionId, strict);
+
+    const params = asNodes(node.params);
+    let simple = true;
+    for (const param of params) {
+      if (param.type !== 'Identifier') simple = false;
+    }
+    // `fn.length` counts parameters before the first default or rest parameter.
+    let paramCount = 0;
+    for (const param of params) {
+      if (param.type === 'AssignmentPattern' || param.type === 'RestElement') break;
+      paramCount++;
+    }
+    for (const param of params) this.declarePattern(param, functionScope, 'param');
 
     const info: FunctionInfo = {
       id: functionId,
@@ -612,10 +635,6 @@ class ScopeBuilder {
 
     if (!isArrow) {
       this.declare(functionScope, 'arguments', 'arguments');
-    }
-    if (node.type === 'FunctionExpression') {
-      const id = asNode(node.id);
-      if (id !== undefined) this.declare(functionScope, String(id.name), 'function');
     }
 
     this.currentFunctionId = functionId;

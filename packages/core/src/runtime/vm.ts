@@ -75,7 +75,7 @@ export function runVm(
             : slotKind === 'number'
               ? new Array<number>(fn.slotCount).fill(0)
               : new Array<unknown>(fn.slotCount).fill(undefined);
-    const copied = Math.min(fnArgs.length, fn.slotCount);
+    const copied = Math.min(fnArgs.length, fn.paramCount);
     for (let i = 0; i < copied; i++) {
       slots[i] = fnArgs[i]!;
     }
@@ -171,31 +171,31 @@ export function runVm(
       }
       case Op.LT: {
         slots[code[pc + 1]!] =
-          (slots[code[pc + 2]!] as number) < (slots[code[pc + 3]!] as number) ? 1 : 0;
+          (slots[code[pc + 2]!] as number) < (slots[code[pc + 3]!] as number) ? true : false;
         pc += 4;
         break;
       }
       case Op.LTE: {
         slots[code[pc + 1]!] =
-          (slots[code[pc + 2]!] as number) <= (slots[code[pc + 3]!] as number) ? 1 : 0;
+          (slots[code[pc + 2]!] as number) <= (slots[code[pc + 3]!] as number) ? true : false;
         pc += 4;
         break;
       }
       case Op.GT: {
         slots[code[pc + 1]!] =
-          (slots[code[pc + 2]!] as number) > (slots[code[pc + 3]!] as number) ? 1 : 0;
+          (slots[code[pc + 2]!] as number) > (slots[code[pc + 3]!] as number) ? true : false;
         pc += 4;
         break;
       }
       case Op.GTE: {
         slots[code[pc + 1]!] =
-          (slots[code[pc + 2]!] as number) >= (slots[code[pc + 3]!] as number) ? 1 : 0;
+          (slots[code[pc + 2]!] as number) >= (slots[code[pc + 3]!] as number) ? true : false;
         pc += 4;
         break;
       }
       case Op.SEQ: {
         slots[code[pc + 1]!] =
-          (slots[code[pc + 2]!] as number) === (slots[code[pc + 3]!] as number) ? 1 : 0;
+          (slots[code[pc + 2]!] as number) === (slots[code[pc + 3]!] as number) ? true : false;
         pc += 4;
         break;
       }

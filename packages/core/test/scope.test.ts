@@ -148,4 +148,25 @@ describe('@vmify/core scope analysis', () => {
     expect(a).toHaveLength(1);
     expect(resolveOf(graph, 'A')).toBe(a[0]!.id);
   });
+
+  it('gives switch case bodies their own block scope', () => {
+    const graph = analyze(
+      'function f(a) { let x = 1; switch (a) { case 1: let x = 2; return x; } return x; }',
+    );
+    expect(graph.bindings.filter((binding) => binding.name === 'x')).toHaveLength(2);
+  });
+
+  it('binds a named function expression name outside the function scope', () => {
+    const graph = analyze('const g = function f() { let f = 1; return f; }');
+    const fs = graph.bindings.filter((binding) => binding.name === 'f');
+    expect(fs).toHaveLength(2);
+    expect(fs.map((binding) => binding.kind).sort()).toEqual(['function', 'let']);
+    expect(resolveOf(graph, 'f')).toBe(fs.find((binding) => binding.kind === 'let')!.id);
+  });
+
+  it('counts destructuring parameters in fn.length', () => {
+    const graph = analyze('function f({ a }, b) {}');
+    expect(graph.functions[0]!.paramCount).toBe(2);
+    expect(graph.functions[0]!.isMappedArguments).toBe(false);
+  });
 });

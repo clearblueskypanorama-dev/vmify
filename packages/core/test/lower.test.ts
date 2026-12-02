@@ -176,14 +176,8 @@ describe('lowering: control flow and calls', () => {
     );
   });
 
-  it('refuses to call a function binding that is reassigned', () => {
-    const parsed = parseSync('case.mjs', 'function f() { return 1; } f = 2; out = f();', {
-      sourceType: 'module',
-      preserveParens: false,
-    });
-    expect(() => lowerProgram(parsed.program, { sourceType: 'module' })).toThrow(
-      UnsupportedSyntaxError,
-    );
+  it('calls a reassigned function binding dynamically and fails at run time', () => {
+    expect(evaluate('function f() { return 1; } f = 2; out = f();').error).toBeInstanceOf(TypeError);
   });
 });
 
@@ -205,7 +199,6 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('try { out = 1; } catch (e) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('for (const x of []) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const { a } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('out = console.log(1);')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const f = () => 1;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);

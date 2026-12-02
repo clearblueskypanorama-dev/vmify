@@ -167,6 +167,18 @@ function emitOp(
     case 'CALL_DIRECT':
       assembler.callDirect(op.dst, op.fnId, op.argCount, op.argStartSlot);
       return;
+    case 'CALL':
+      assembler.call(op.dst, op.callee, op.argCount, op.argStartSlot);
+      return;
+    case 'CALL_METHOD':
+      assembler.callMethod(op.dst, op.obj, op.key, op.argCount, op.argStartSlot);
+      return;
+    case 'GET_THIS':
+      assembler.getThis(op.dst);
+      return;
+    case 'MAKE_FUNCTION':
+      assembler.makeFunction(op.dst, op.fnId);
+      return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);
   }

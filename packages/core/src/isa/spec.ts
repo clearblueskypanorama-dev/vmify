@@ -91,6 +91,10 @@ export const OPS = {
   SET_PROP: { id: 57, operands: ['R', 'R', 'R', 'I'], flow: 'next' },
   DEL_PROP: { id: 58, operands: ['W', 'R', 'R', 'I'], flow: 'next' },
   IN: { id: 59, operands: ['W', 'R', 'R'], flow: 'next' },
+  CALL: { id: 60, operands: ['W', 'R', 'I', 'N'], flow: 'next' },
+  CALL_METHOD: { id: 61, operands: ['W', 'R', 'R', 'I', 'N'], flow: 'next' },
+  GET_THIS: { id: 62, operands: ['W'], flow: 'next' },
+  MAKE_FUNCTION: { id: 63, operands: ['W', 'I'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

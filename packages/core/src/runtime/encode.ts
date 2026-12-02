@@ -157,6 +157,28 @@ export class Assembler {
     return this.emit(Op.CALL_DIRECT, dst, fnId, argCount, argStart);
   }
 
+  call(dst: number, callee: number, argCount: number, argStart: number): this {
+    return this.emit(Op.CALL, dst, callee, argCount, argStart);
+  }
+
+  callMethod(
+    dst: number,
+    obj: number,
+    key: number,
+    argCount: number,
+    argStart: number,
+  ): this {
+    return this.emit(Op.CALL_METHOD, dst, obj, key, argCount, argStart);
+  }
+
+  getThis(dst: number): this {
+    return this.emit(Op.GET_THIS, dst);
+  }
+
+  makeFunction(dst: number, fnId: number): this {
+    return this.emit(Op.MAKE_FUNCTION, dst, fnId);
+  }
+
   ret(src: number): this {
     return this.emit(Op.RET, src);
   }

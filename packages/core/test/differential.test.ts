@@ -14,7 +14,8 @@ import { runtime } from '../src/index.js';
  * because thrown errors are compared by constructor.
  *
  * Snippets must therefore only assign to keys the harness seeds, and must stay
- * inside the v0 subset (module semantics otherwise).
+ * inside the v0 subset (module semantics otherwise). They must not depend on
+ * strict-mode `this` coercion: the native side is sloppy, the VM side is strict.
  */
 
 interface Outcome {
@@ -181,6 +182,19 @@ const CORPUS: { name: string; code: string }[] = [
   { name: 'typeof object literal', code: 'out = typeof { a: 1 };' },
   { name: 'null property read throws', code: 'out = null.x;' },
   { name: 'undefined property read throws', code: 'let o; out = o.x;' },
+
+  // dynamic calls, method receivers and this
+  { name: 'global function call', code: 'out = Math.floor(3.7);' },
+  { name: 'global function with several arguments', code: 'out = Math.max(1, 5, 3);' },
+  { name: 'builtin method on array', code: 'out = [1, 2, 3].join("-");' },
+  { name: 'builtin method on string', code: 'out = "abc".toUpperCase();' },
+  { name: 'typeof a function value', code: 'out = typeof Math.floor;' },
+  { name: 'function value through a binding', code: 'let g = Math.abs; out = g(-3);' },
+  {
+    name: 'this inside a called method',
+    code: 'function f() { return this.v; } let o = { v: 5, f: f }; out = o.f();',
+  },
+  { name: 'method on a returned object', code: 'function f() { return { n: 2 }; } out = f().n;' },
 ];
 
 describe('differential: native vs lowered VM', () => {

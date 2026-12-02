@@ -20,6 +20,12 @@ interface Frame {
   slots: SlotFile;
   pc: number;
   retDst: number;
+  thisVal: unknown;
+}
+
+/** A callable reference to a VM function. Cells arrive with the closure slice. */
+export class VmClosure {
+  constructor(readonly fnId: number) {}
 }
 
 /**
@@ -71,7 +77,7 @@ export function runVm(
   const slotKind: SlotKind = options.slotKind ?? 'general';
   const frames: Frame[] = [];
 
-  const enter = (fnId: number, fnArgs: readonly unknown[], retDst: number): Frame => {
+  const enter = (fnId: number, fnArgs: readonly unknown[], retDst: number, thisVal: unknown = undefined): Frame => {
     const fn = program.functions[fnId];
     if (fn === undefined) {
       throw new RangeError(`Unknown function id ${String(fnId)}`);
@@ -93,7 +99,7 @@ export function runVm(
     for (let i = 0; i < copied; i++) {
       slots[i] = fnArgs[i]!;
     }
-    const frame: Frame = { fn, slots, pc: 0, retDst };
+    const frame: Frame = { fn, slots, pc: 0, retDst, thisVal };
     frames.push(frame);
     return frame;
   };
@@ -102,6 +108,7 @@ export function runVm(
   let code = frame.fn.code;
   let consts = frame.fn.consts;
   let slots = frame.slots;
+  let thisVal = frame.thisVal;
   let pc = 0;
 
   for (;;) {
@@ -236,11 +243,75 @@ export function runVm(
           callArgs.push(slots[argStart + i]);
         }
         frame.pc = pc + 5;
-        frame = enter(fnId, callArgs, dst);
+        frame = enter(fnId, callArgs, dst, undefined);
         code = frame.fn.code;
         consts = frame.fn.consts;
         slots = frame.slots;
+        thisVal = frame.thisVal;
         pc = 0;
+        break;
+      }
+      case Op.CALL: {
+        const dst = code[pc + 1]!;
+        const callee = slots[code[pc + 2]!];
+        const argCount = code[pc + 3]!;
+        const argStart = code[pc + 4]!;
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
+        if (callee instanceof VmClosure) {
+          frame.pc = pc + 5;
+          frame = enter(callee.fnId, callArgs, dst, undefined);
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
+        }
+        if (typeof callee !== 'function') {
+          throw new TypeError(`${String(callee)} is not a function`);
+        }
+        slots[dst] = (callee as (...callArgs: unknown[]) => unknown).apply(undefined, callArgs);
+        pc += 5;
+        break;
+      }
+      case Op.CALL_METHOD: {
+        const dst = code[pc + 1]!;
+        const receiver = slots[code[pc + 2]!];
+        const key = slots[code[pc + 3]!] as PropertyKey;
+        const argCount = code[pc + 4]!;
+        const argStart = code[pc + 5]!;
+        if (receiver === null || receiver === undefined) {
+          throw new TypeError(`Cannot read properties of ${String(receiver)} (reading '${String(key)}')`);
+        }
+        const method = (receiver as Record<PropertyKey, unknown>)[key];
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
+        if (method instanceof VmClosure) {
+          frame.pc = pc + 6;
+          frame = enter(method.fnId, callArgs, dst, receiver);
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
+        }
+        if (typeof method !== 'function') {
+          throw new TypeError(`${String(key)} is not a function`);
+        }
+        slots[dst] = (method as (...callArgs: unknown[]) => unknown).apply(receiver, callArgs);
+        pc += 6;
+        break;
+      }
+      case Op.GET_THIS: {
+        slots[code[pc + 1]!] = thisVal;
+        pc += 2;
+        break;
+      }
+      case Op.MAKE_FUNCTION: {
+        slots[code[pc + 1]!] = new VmClosure(code[pc + 2]!);
+        pc += 3;
         break;
       }
       case Op.JMP: {
@@ -313,6 +384,7 @@ export function runVm(
         code = caller.fn.code;
         consts = caller.fn.consts;
         slots = caller.slots;
+        thisVal = caller.thisVal;
         pc = caller.pc;
         break;
       }

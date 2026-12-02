@@ -204,9 +204,14 @@ class FunctionBuilder {
   private initializeScope(scopeId: number): void {
     for (const binding of this.scopes.bindings) {
       if (binding.scopeId !== scopeId) continue;
-      // Function and import bindings have no frame representation; the syntax
-      // that introduces them is rejected where it is lowered.
-      if (binding.kind === 'function' || binding.kind === 'import') continue;
+      if (binding.kind === 'import') continue;
+      if (binding.kind === 'function') {
+        const fnId = this.module.functionIdByBinding.get(binding.id);
+        if (fnId === undefined) continue;
+        const slot = this.slotFor(binding);
+        this.emit({ op: 'MAKE_FUNCTION', dst: slot, fnId });
+        continue;
+      }
       const slot = this.slotFor(binding);
       if (binding.kind === 'var') {
         this.emit({ op: 'MOV', dst: slot, src: this.undefinedSlot() });
@@ -490,6 +495,11 @@ class FunctionBuilder {
         return this.lowerArray(node);
       case 'MemberExpression':
         return this.lowerMember(node);
+      case 'ThisExpression': {
+        const dst = this.alloc();
+        this.emit({ op: 'GET_THIS', dst });
+        return dst;
+      }
       default:
         throw new UnsupportedSyntaxError(node.type, startOf(node), 'not lowered in v0');
     }
@@ -617,9 +627,6 @@ class FunctionBuilder {
     }
     const binding = this.bindings.get(reference.bindingId);
     if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
-    if (binding.kind === 'function') {
-      throw new UnsupportedSyntaxError('Identifier', startOf(node), 'function values are not modeled');
-    }
     const source = this.slotFor(binding);
     if (binding.tdz) this.emit({ op: 'CHECK_TDZ', src: source });
     // Copy into a fresh register: a later write must not change a value already read.
@@ -885,27 +892,12 @@ class FunctionBuilder {
   }
 
   private lowerCall(node: AstNode): number {
-    const callee = asNode(node.callee);
-    if (callee === undefined || callee.type !== 'Identifier') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'only direct calls to named functions');
-    }
-    const reference = this.references.get(startOf(callee));
-    if (reference === undefined || reference.bindingId === null) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is not a top-level function');
-    }
-    const binding = this.bindings.get(reference.bindingId);
-    if (binding === undefined || binding.kind !== 'function') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is not a function declaration');
-    }
-    if (this.module.reassignedBindings.has(binding.id)) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is reassigned');
-    }
-    const fnId = this.module.functionIdByBinding.get(binding.id);
-    if (fnId === undefined) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target has no compiled body');
-    }
     if (node.optional === true) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional call');
+    }
+    const callee = asNode(node.callee);
+    if (callee === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing callee');
     }
     const args = asNodes(node.arguments);
     for (const argument of args) {
@@ -913,16 +905,72 @@ class FunctionBuilder {
         throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread arguments');
       }
     }
+
+    // Method call: the receiver must be bound to the callee.
+    if (callee.type === 'MemberExpression') {
+      if (callee.optional === true) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional chaining');
+      }
+      const receiver = this.lowerExpression(asNode(callee.object)!);
+      const key = this.memberKey(callee);
+      const values = args.map((argument) => this.lowerExpression(argument));
+      const argStart = this.contiguous(values);
+      const dst = this.alloc();
+      this.emit({
+        op: 'CALL_METHOD',
+        dst,
+        obj: receiver,
+        key,
+        argCount: values.length,
+        argStartSlot: argStart,
+      });
+      return dst;
+    }
+
+    if (callee.type !== 'Identifier') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'unsupported callee');
+    }
+
+    // Fast path: a top-level function declaration that is never reassigned.
+    const reference = this.references.get(startOf(callee));
+    const binding = reference?.bindingId == null ? undefined : this.bindings.get(reference.bindingId);
+    const directId =
+      binding !== undefined &&
+      binding.kind === 'function' &&
+      !this.module.reassignedBindings.has(binding.id)
+        ? this.module.functionIdByBinding.get(binding.id)
+        : undefined;
+
+    if (directId !== undefined) {
+      const values = args.map((argument) => this.lowerExpression(argument));
+      const argStart = this.contiguous(values);
+      const dst = this.alloc();
+      this.emit({ op: 'CALL_DIRECT', dst, fnId: directId, argCount: values.length, argStartSlot: argStart });
+      return dst;
+    }
+
+    const calleeValue = this.lowerExpression(callee);
     const values = args.map((argument) => this.lowerExpression(argument));
     const argStart = this.contiguous(values);
     const dst = this.alloc();
-    this.emit({ op: 'CALL_DIRECT', dst, fnId, argCount: values.length, argStartSlot: argStart });
+    this.emit({ op: 'CALL', dst, callee: calleeValue, argCount: values.length, argStartSlot: argStart });
     return dst;
   }
 }
 
-function sameConstant(left: ConstantValue, right: ConstantValue): boolean {
-  if (left.kind !== right.kind) return false;
+function collectFunctionDeclarations(node: AstNode, out: AstNode[]): void {
+  if (node.type === 'FunctionDeclaration') out.push(node);
+  for (const value of Object.values(node)) {
+    const child = asNode(value);
+    if (child !== undefined) {
+      collectFunctionDeclarations(child, out);
+      continue;
+    }
+    for (const entry of asNodes(value)) collectFunctionDeclarations(entry, out);
+  }
+}
+
+function sameConstant(left: ConstantValue, right: ConstantValue): boolean {  if (left.kind !== right.kind) return false;
   switch (left.kind) {
     case 'null':
     case 'undefined':
@@ -960,27 +1008,37 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
   const statements = asNodes(root.body);
 
   // Function ids first: calls need the target id before bodies are lowered.
+  const declarationNodes: AstNode[] = [];
+  collectFunctionDeclarations(root, declarationNodes);
   const declarations: { node: AstNode; fnId: number }[] = [];
-  for (const statement of statements) {
-    if (statement.type !== 'FunctionDeclaration') continue;
+  declarationNodes.forEach((statement, index) => {
     const id = asNode(statement.id);
     if (id === undefined) {
       throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'anonymous function declaration');
     }
+    const innerScope = scopes.scopes.find(
+      (entry) => entry.kind === 'function' && entry.start === startOf(statement),
+    );
+    if (innerScope === undefined || innerScope.parentId === null) {
+      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'missing function scope');
+    }
     const binding = scopes.bindings.find(
-      (entry) => entry.scopeId === 0 && entry.name === String(id.name) && entry.kind === 'function',
+      (entry) =>
+        entry.scopeId === innerScope.parentId &&
+        entry.name === String(id.name) &&
+        entry.kind === 'function',
     );
     if (binding === undefined) {
       throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'missing function binding');
     }
-    const fnId = declarations.length + 1;
+    const fnId = index + 1;
     declarations.push({ node: statement, fnId });
     module.functionIdByBinding.set(binding.id, fnId);
     const assigned = scopes.references.some(
       (reference) => reference.bindingId === binding.id && reference.isWrite,
     );
     if (assigned) module.reassignedBindings.add(binding.id);
-  }
+  });
 
   // Entry function keeps id 0.
   module.functions.push(

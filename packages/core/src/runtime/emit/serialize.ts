@@ -1,0 +1,75 @@
+import type { VmFunction } from '../types.js';
+
+function serializeConst(value: unknown): string {
+  if (value === undefined) return 'void 0';
+  if (value === null) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') {
+    if (Object.is(value, -0)) return '-0';
+    if (Number.isNaN(value)) return 'NaN';
+    if (value === Infinity) return 'Infinity';
+    if (value === -Infinity) return '-Infinity';
+    return String(value);
+  }
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  if (typeof value === 'string') return JSON.stringify(value);
+  throw new TypeError(`Unsupported VM constant value type: ${typeof value}`);
+}
+
+function serializeBlocks(blocks: NonNullable<VmFunction['blocks']>): string {
+  return `b:[${blocks.map((b) => `[${String(b.id)},${String(b.offset)}]`).join(',')}]`;
+}
+
+function serializeHandlers(handlers: NonNullable<VmFunction['handlers']>): string {
+  return `h:[${handlers
+    .map((h) => {
+      const base = `[${String(h.tryStart)},${String(h.tryEnd)},${String(h.catchOffset)},${h.catchSlot === null ? -1 : String(h.catchSlot)}`;
+      return h.catchNode === undefined ? `${base}]` : `${base},${String(h.catchNode)}]`;
+    })
+    .join(',')}]`;
+}
+
+/**
+ * Emits one function literal. Mesh functions drop the top-level `c`/`k`
+ * because they are identical to `nodes[0]`.
+ */
+export function serializeFunction(fn: VmFunction): string {
+  const hasNodes = fn.nodes !== undefined && fn.nodes.length > 0;
+  const fields: string[] = hasNodes
+    ? [`s:${String(fn.slotCount)}`, `p:${String(fn.paramCount)}`]
+    : [
+        `c:new Uint16Array([${Array.from(fn.code).join(',')}])`,
+        `k:[${fn.consts.map(serializeConst).join(',')}]`,
+        `s:${String(fn.slotCount)}`,
+        `p:${String(fn.paramCount)}`,
+      ];
+  if (fn.capturedSlots.length > 0) {
+    fields.push(`u:[${fn.capturedSlots.join(',')}]`);
+  }
+  if (hasNodes) {
+    fields.push(
+      `n:[${fn.nodes!
+        .map((node) => {
+          const nodeFields = [
+            `c:new Uint16Array([${Array.from(node.code).join(',')}])`,
+            `k:[${node.consts.map(serializeConst).join(',')}]`,
+          ];
+          if (node.blocks.length > 0) nodeFields.push(serializeBlocks(node.blocks));
+          if (node.handlers.length > 0) nodeFields.push(serializeHandlers(node.handlers));
+          return `{${nodeFields.join(',')}}`;
+        })
+        .join(',')}]`,
+    );
+  } else if (
+    fn.blocks !== undefined &&
+    fn.blocks.length > 0 &&
+    fn.handlers !== undefined &&
+    fn.handlers.length > 0
+  ) {
+    fields.push(serializeBlocks(fn.blocks));
+    fields.push(serializeHandlers(fn.handlers));
+  }
+  if (fn.isAsync === true) fields.push('a:1');
+  if (fn.isArrow === true) fields.push('w:1');
+  return `{${fields.join(',')}}`;
+}

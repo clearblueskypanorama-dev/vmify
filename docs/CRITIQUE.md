@@ -356,4 +356,4 @@ H(node n)  = KDF(moduleSeed, n, digest(concat(pred_1..pred_k 를 nodeId 오름�
 
 | 라운드 | 날짜 | 대상 | 결과 | 문서 |
 | :--- | :--- | :--- | :--- | :--- |
-| Round 3 | 2026-12-02 | ADR-0005, SPEC §3.1/§4/Phase 2, `G-2`, THREAT_MODEL §4.1 | C 2 / H 5 / M 3 (10건, 전건 반영) | [2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md) |
+| Round 3 | 2026-12-02 | ADR-0005, SPEC §3.1/§4/Phase 2, `G-2`, THREAT_MODEL §4.1 | C 3 / H 5 / M 3 (11건, 전건 반영) | [2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md) |

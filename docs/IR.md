@@ -147,7 +147,7 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `JMP` | `targetBlock` | 동일 노드 내 무조건 분기. |
 | `JMP_IF_FALSE` | `condSlot, thenBlock, elseBlock` | `slots[condSlot]` falsy 여부로 조건 분기. |
-| `MESH_JUMP` | `targetNodeId, targetPc` (혼돈 활성 시 `opaqueTicket`) | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계에서는 `(targetNodeId, targetBlock)`을 유지하고, 백엔드 emit 단계에서 **`(nodeId, pc)`**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`). 예약 `stateHint`는 제거한다. |
+| `MESH_JUMP` | `targetNodeId, targetBlock` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계는 `(targetNodeId, targetBlock)`이고, 백엔드 emit 단계에서 **`(nodeId, pc)`**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`). 예약 `stateHint`는 제거한다. |
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
 | `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. `for await`는 각 step과 sync 폴백 값을 이 terminator로 기다린다. 최상위 `await`가 있으면 엔트리 함수를 async로 빌드한다. |
@@ -226,8 +226,8 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 3. **핫 루프·Region 응집용 Superset 핸들러 규칙 (`P2-10`)**:
    - §4.8의 아키타입 매핑은 **기본 배정 힌트**다. 예를 들어 `for (...) { s = (s + obj.x) | 0 }`처럼 핫 루프 내부에 `compute`(`ADD_I32`)와 `data`(`GET_PROP`)가 섞인 경우, 정적 1:1 매핑을 강제하면 루프 내부에 `MESH_JUMP`가 생겨 [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §2-4("핫 루프 내 `MESH_JUMP` 금지")와 정면 충돌한다.
-   - 따라서 파티셔너는 핫 루프(`loopDepth >= 1`) 및 edge-closed region을 단일 노드에 응집하기 위해 그 노드의 엔진에 **해당 region이 실제 사용하는 opcode 핸들러를 추가 포함(superset)**할 수 있다.
-   - **트리셰이킹 단위는 아키타입이 아니라 `(아키타입, 실제 사용 opcode)` 쌍**이다.
+   - 따라서 **각 노드 엔진은 배정된 블록이 실제 사용하는 opcode 핸들러를 반드시 포함한다(superset은 허용이 아니라 의무다).** 핫 루프·edge-closed region 응집뿐 아니라, 동기 코드가 `async` 소속 opcode를 쓰는 경우처럼 §4.8의 기본 배정이 어긋나는 경우도 이 규칙이 흡수한다.
+   - **트리셰이킹 단위는 아키타입이 아니라 `(아키타입, 실제 사용 opcode)` 쌍**이며, §4.8은 엔진 내용의 **상한이 아니다**.
 4. **`G-2` 선행 게이트 (`M2.0`)**: 다중 `π_k`·아키타입·혼돈 수풀 도입 전에 **2노드 메쉬 + 단일 `π` + 교차 `JMP`/예외/`finally`/`await` 차등 코퍼스**로 위 5종 재작성 규칙을 먼저 검증한다.
 
 ### 4.8 아키타입별 Opcode·Terminator 완전 분할표 (`P2-10`)
@@ -244,14 +244,14 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 | :--- | :--- | :--- | :--- | :---: |
 | **`compute`** | `CONST`, `MOV`, `INC`, `DEC`, `POST_INC`, `POST_DEC`, `ADD_I32`, `SUB_I32`, `MUL_I32`, `IMUL32`, `ADD_ANY`, `SUB_ANY`, `MUL_ANY`, `DIV_ANY`, `MOD_ANY`, `POW_ANY`, `BIT_AND`, `BIT_OR`, `BIT_XOR`, `SHL`, `SHR`, `USHR`, `LT`, `LTE`, `GT`, `GTE`, `SEQ`, `EQ`, `NEQ`, `SNEQ`, `NEG`, `POS`, `NOT`, `BIT_NOT`, `TYPEOF`, `LEN`, `LOAD_IDX`, `JLT`, `JGT`, `JSEQ`, `JBITNZ`, `XOR_USHR`, `ROTL`, `ADD_JMP` (44) | `VOID` (1) | `JMP`, `JMP_IF_FALSE` (2) | **47** |
 | **`data`** | `OBJ_NEW`, `ARR_NEW`, `GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`, `ARRAY_REST`, `OBJECT_REST`, `NEW_REGEXP` (11) | `INSTANCEOF`, `GET_KEYS` (2) | *(없음)* (0) | **13** |
-| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS` (26) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **31** |
-| **`async`** | `REQUIRE_OBJECT` (1) | *(없음)* (0) | `AWAIT` (1) | **2** |
+| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS`, `REQUIRE_OBJECT` (27) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **32** |
+| **`async`** | *(없음)* (0) | *(없음)* (0) | `AWAIT` (1) | **1** |
 
 - **프리셋별 적용**:
   - `fast`: 아키타입 분할 없이 **단일 통합 레지스터 엔진**이 실제 사용 opcode 전부를 하나의 `switch`에 트리셰이킹해 실행한다(Phase 1 기준선과 정합).
   - `balanced`: `compute` + `data` + `control` + §4.7 superset 규칙 (`isAsync` 존재 시 최소 비동기 브릿지만 트리셰이킹).
   - `hardened`: 4종 (`async` 기본 포함, `isAsync` 부재 시 트리셰이킹) + §4.7 superset 규칙.
-- **`M2.2` 착수 조건 (커버리지 테스트)**: `packages/core/test/`에 `OPS`의 모든 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 테스트를 둔다(누락·중복 시 빌드/테스트 실패).
+- **`M2.2` 착수 조건 (커버리지 테스트)**: `packages/core/test/`에 `OPS`의 모든 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 테스트를 둔다(누락·중복 시 빌드/테스트 실패). 여기에 더해, **각 노드 엔진이 배정된 블록이 실제 사용하는 opcode 핸들러를 전부 포함하는지**(§4.7 superset 의무)도 함께 검사한다 — 프리셋별로 엔진을 조립한 뒤 사용 opcode 집합과 핸들러 집합의 차집합이 비어 있어야 한다.
 
 ---
 

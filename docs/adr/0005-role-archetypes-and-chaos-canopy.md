@@ -1,6 +1,6 @@
 # ADR-0005: 역할 특화 마이크로-VM 아키타입, 혼돈의 수풀(Chaos Canopy), 동적 노드 풀 및 2단계 서버 합성 API
 
-- **상태**: 채택 (Accepted, Round 3 검토 `P2-1`~`P2-10` 반영)
+- **상태**: 채택 (Accepted, Round 3 검토 `P2-1`~`P2-11` 반영)
 - **날짜**: 2026-12-02
 - **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [THREAT_MODEL.md](../THREAT_MODEL.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0002](./0002-mvp-backend-topology.md), [2026-12-02-phase2-design.md](../reviews/2026-12-02-phase2-design.md)
 
@@ -30,15 +30,15 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
 | :--- | :--- | :--- | :--- | :--- |
 | **`compute`** | 상수·이동·산술/정수·비트·비교·단항·`LEN`/`LOAD_IDX`·융합 슈퍼오퍼·로컬 분기 (`JMP`/`JMP_IF_FALSE`) | 초소형 레지스터 `switch`, `loopDepth >= 1` 응집, V8 Smi/Int32 친화 | **비균일 피연산자 순서** + **비정형 융합 매크로-op** (속도 상승과 정적 가독성 파괴 동시 달성) | `balanced` / `hardened` |
 | **`data`** | 객체/배열 리터럴·프로퍼티(`GET`/`SET`/`DEL_PROP`/`IN`)·`SPREAD`/`REST`·`NEW_REGEXP` | 프로퍼티/배열 접근 특화 (**Phase 2.5 `StackBackend` 자연 편입 대상**) | **키 블라인딩 스트림**(문자열·프로퍼티 키 언블라인딩 + 정/역방향 바이트코드 스트림) | `balanced` / `hardened` (미사용 시 제거) |
-| **`control`** | `CALL*`, `NEW`, `MAKE_FUNCTION`/`MAKE_CLOSURE`, `CELL_*`, `MAKE_CLASS`, `*SUPER*`, 전역 해석(`LOAD`/`STORE`/`TYPEOF_GLOBAL`), TDZ/컨텍스트, `MESH_JUMP`/`RET`/`THROW`/`END_FINALLY` | 가상 프레임 push/pop·스코프/전역·예외 언와인드 전담 | **CSP-Safe 핸들러 컴포저** (정적 `switch` 제거, `H(n, epoch)` 기반 동적 핸들러 테이블 조립) | `balanced` / `hardened` (미사용 시 제거) |
-| **`async`** | `AWAIT`, `REQUIRE_OBJECT` | 동기 엔진에서 Promise/정지 상태 완전 격리 (`INV-T1` 보장 + 동기 번들 크기 0 증가) | Phase 4 **비동기 메쉬 호핑** (`INV-T3`) | `hardened` 기본 포함 (`isAsync` 부재 시 트리셰이킹) |
+| **`control`** | `CALL*`, `NEW`, `MAKE_FUNCTION`/`MAKE_CLOSURE`, `CELL_*`, `MAKE_CLASS`, `*SUPER*`, 전역 해석(`LOAD`/`STORE`/`TYPEOF_GLOBAL`), TDZ/컨텍스트, 이터레이터 close 검사(`REQUIRE_OBJECT`), `MESH_JUMP`/`RET`/`THROW`/`END_FINALLY` | 가상 프레임 push/pop·스코프/전역·예외 언와인드 전담 | **CSP-Safe 핸들러 컴포저** (정적 `switch` 제거, `H(n, epoch)` 기반 동적 핸들러 테이블 조립) | `balanced` / `hardened` (미사용 시 제거) |
+| **`async`** | `AWAIT` | 동기 엔진에서 Promise/정지 상태 완전 격리 (`INV-T1` 보장 + 동기 번들 크기 0 증가) | Phase 4 **비동기 메쉬 호핑** (`INV-T3`) | `hardened` 기본 포함 (`isAsync` 부재 시 트리셰이킹) |
 
 - **프리셋별 엔진·혼돈 요약 (`P2-5`, `P2-10`)**:
   - `fast`: **단일 통합 레지스터 엔진(사용 opcode 전부를 단일 `switch`에 트리셰이킹, Phase 1 `gzip 1,805 B` 기준선과 정합)** + `0-hop` (최소 크기·최대 속도; `isAsync` 존재 시 최소 비동기 브릿지만 포함)
   - `balanced`: `compute` + `data` + `control` (미사용 아키타입 제거, `isAsync` 존재 시 최소 비동기 브릿지만 트리셰이킹) + 경계 `1-hop`
   - `hardened`: 4종 (`async` 기본 포함, `isAsync` 부재 시 트리셰이킹) + `1~3-hop`
-- **Superset 핸들러 포함 규칙 (`P2-10`)**:
-  - [IR.md](../IR.md) §4.8의 1:1 아키타입 매핑은 **기본 배정 힌트**다. 파티셔너는 핫 루프(`loopDepth >= 1`, 예: `for (...) { s = (s + obj.x) | 0 }`) 및 edge-closed region을 단일 노드에 응집하기 위해 그 노드의 엔진에 **해당 region이 실제 사용하는 opcode 핸들러를 추가 포함(superset)**할 수 있다.
+- **Superset 핸들러 포함 규칙 (`P2-10`, `P2-11`)**:
+  - [IR.md](../IR.md) §4.8의 1:1 아키타입 매핑은 **기본 배정 힌트**다. **각 노드 엔진은 배정된 블록이 실제 사용하는 opcode 핸들러를 반드시 포함한다(superset은 의무다).** 이는 핫 루프(`loopDepth >= 1`, 예: `for (...) { s = (s + obj.x) | 0 }`)·edge-closed region 응집뿐 아니라, 동기 코드가 `async` 소속 opcode를 쓰는 경우처럼 기본 배정이 어긋나는 경우도 흡수한다. §4.8은 엔진 내용의 상한이 아니다.
   - 따라서 **트리셰이킹 단위는 아키타입이 아니라 `(아키타입, 실제 사용 opcode)` 쌍**이다. 이를 통해 핫 루프 내 `MESH_JUMP` 금지(`G-1` 속도 보존)와 `P2-1` edge-closed region 제약을 동시에 만족한다.
   - **`M2.2` 착수 조건**: `packages/core/test/`에 `OPS` 전 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 커버리지 테스트를 둔다.
 - **명칭 통일 규칙 (`P2-8`)**: `Lv.1`(동적 팩토리) / `Lv.2`(`new Function` Opt-in) / `Lv.3`(불변 지문 체인)은 **동적 인스턴스화 단계**([SPEC.md](../SPEC.md) §1)에만 사용하고, 초안의 `Lv.A/B/C` 라벨은 폐기한다. 본 문서의 기법은 설명적 명칭(**핸들러 컴포저**, **키 블라인딩 스트림**, **2단계 서버 합성**)으로 통일한다.

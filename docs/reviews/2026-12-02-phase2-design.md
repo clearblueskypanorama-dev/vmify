@@ -1,7 +1,7 @@
 # Phase 2 설계 검토 (Round 3)
 
 **심각도**: [CRITIQUE.md §0](../CRITIQUE.md) 정의를 그대로 쓴다 (`C`/`H`/`M`/`L`).
-**상태**: 10건 등록 — 전건 `반영` (`P2-1`~`P2-10`, 2026-12-02 설계 문서 반영 완료). 구성: **C 2 / H 5 / M 3**. 마일스톤 `M2.0`~`M2.5` 재정렬은 채택됨.
+**상태**: 11건 등록 — 전건 `반영` (`P2-1`~`P2-11`, 2026-12-02 설계 문서 반영 완료). 구성: **C 3 / H 5 / M 3**. 마일스톤 `M2.0`~`M2.5` 재정렬은 채택됨.
 **대상**:
 - [ADR-0005](../adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 노드 풀·2단계 API) — 작업 트리 개정안
 - [SPEC.md](../SPEC.md) §2 표, §3 다이어그램·§3.1, §4 프리셋 표, Phase 2 절 — 작업 트리 개정안
@@ -27,7 +27,7 @@ ADR-0005의 방향은 타당하다. 고정 노드 수와 단순 Hot/Cold 이분�
 | **경계 순수 연산 한정** | 혼돈 VM이 예외·강제변환을 건드리지 않으므로 `INV-T2`·JS 시맨틱 위험이 0에 가깝다 |
 | **핫 루프 내 혼돈 진입 금지** | `G-1` 기준선(`k-int-hash` 12.46 ns/op)을 지키는 유일한 방어선 |
 | **`INV-C1` DAG 키 + 지연 스폰** | 경로 비의존 키와 수요 기반 스폰은 양립 가능. Phase 0 결정과 일관 |
-| **`prepareIR` / `synthesizeFromIR` 분리** | 빌드 1회 + 시드당 재합성은 CSP-Safe Lv.C 경로의 전제 |
+| **`prepareIR` / `synthesizeFromIR` 분리** | 빌드 1회 + 시드당 재합성은 2단계 서버 합성 경로의 전제 |
 
 ---
 
@@ -44,7 +44,8 @@ ADR-0005의 방향은 타당하다. 고정 노드 수와 단순 Hot/Cold 이분�
 | **P2-7** | M | 측정기는 `packages/bench`에 있으나 `obfuscate` 산출물·프리셋 상한에 연결되지 않았다 | 반영 ([BENCH_GATES.md §3.3](../BENCH_GATES.md), `M2.1`) |
 | **P2-8** | M | `Lv.1/2/3`(ADR-0001)과 `Lv.A/B/C`(ADR-0005) 두 체계가 같은 표에서 혼용된다 | 반영 (`Lv.A/B/C` 폐기·설명적 명칭 통일) |
 | **P2-9** | M | `env` 라이브 getter 브리지가 미해결 식별자·`delete`/`typeof`/`in`에서 네이티브와 달라진다 | 반영 ([IR.md §4.4](../IR.md), `M2.5`) |
-| **P2-10** | H | 아키타입 담당 연산이 86 opcode + 7 terminator의 완전 분할이 아니다. `fast`는 `control` 없이 `CALL`/`RET`/`MESH_JUMP`를 실행할 수 없다 | 반영 ([IR.md §4.7·§4.8](../IR.md), [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md), `M2.2`) |
+| **P2-10** | H | 아키타입 담당 연산이 `OPS` 87 + `IrOp` 전용 4 + `IrTerminator` 7의 완전 분할이 아니었다. `fast`는 `control` 없이 `CALL`/`RET`/`MESH_JUMP`를 실행할 수 없었다 | 반영 ([IR.md §4.7·§4.8](../IR.md), [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md), `M2.2`) |
+| **P2-11** | **C** | `REQUIRE_OBJECT`를 `async`에 배정했으나 동기 `for-of` close에서도 emit된다. `balanced`에는 `async` 엔진이 없어 기본 프리셋에서 미정의 핸들러가 된다 | 반영 (`control`로 이동 + superset 의무화, [IR.md §4.7·§4.8](../IR.md)) |
 
 ---
 
@@ -294,7 +295,7 @@ ADR-0005에 매핑표를 넣거나, 새 체계를 폐기하고 기존 `Lv.1/2/3`
 
 **심각도**: H · **상태**: 반영 (2026-12-02)
 
-**근거**: [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md) 표·프리셋 요약(29~39행), [SPEC.md §4.1](../SPEC.md), `packages/core/src/isa/spec.ts`(opcode 86개), `packages/core/src/ir/types.ts:98-105`(terminator 7종)
+**근거**: [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md) 표·프리셋 요약(29~39행), [SPEC.md §4.1](../SPEC.md), `packages/core/src/isa/spec.ts`(OPS 87개), `packages/core/src/ir/types.ts:98-105`(terminator 7종)
 
 **증상**
 
@@ -312,7 +313,7 @@ M2.2 파티셔너가 opcode를 만날 때 배정 규칙이 없으면 임의 엔�
 **봉합안**
 
 1. `fast` 정의를 **"단일 통합 레지스터 엔진 — 사용 opcode 전부를 한 스위치에"**로 바꾸고 `compute` 단일 표기를 삭제한다. Phase 1 엔진(= 현재 `gzip 1,805 B` 기준선)과 정합한다.
-2. [IR.md](../IR.md)에 **opcode 86개 + terminator 7종 전체 → 아키타입 매핑표**를 추가한다. "표에 없음"이 곧 "미배정"이 되지 않게 한다.
+2. [IR.md](../IR.md)에 **`OPS` 87개 + `IrOp` 전용 4개 + `IrTerminator` 7종 전체 → 아키타입 매핑표**를 추가한다. "표에 없음"이 곧 "미배정"이 되지 않게 한다.
 3. `packages/core/test/`에 커버리지 테스트를 둔다: `Op`의 모든 키와 `IrTerminator['op']` 전건이 **정확히 하나**의 아키타입에 배정되었는지 검사한다(ISA `assertNever`와 같은 방식). **`M2.2` 착수 조건**으로 건다.
 4. `async` 문구를 정리한다: `hardened` 기본 포함, `isAsync` 부재 시 트리셰이킹, `fast`/`balanced`는 최소 비동기 브릿지만.
 
@@ -323,6 +324,37 @@ M2.2 파티셔너가 opcode를 만날 때 배정 규칙이 없으면 임의 엔�
 
 ---
 
+### P2-11. `REQUIRE_OBJECT`의 오분류 — `balanced`에서 동기 이터레이터 close가 실패한다
+
+**심각도**: C · **상태**: 반영 (2026-12-02)
+
+**근거**: `packages/core/src/ir/lower/iterators.ts:320-321`, [IR.md §4.8](../IR.md), [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md), [SPEC.md §4.1](../SPEC.md)
+
+**증상**
+
+`REQUIRE_OBJECT`는 async 전용이 아니다. 이터레이터 close lowering은 다음처럼 **동기·비동기 공통 경로**에서 이 opcode를 emit한다.
+
+```ts
+const returned = isAsync ? ctx.awaitSlot(result) : result;
+if (!ignoreErrors) ctx.emit({ op: 'REQUIRE_OBJECT', src: returned });
+```
+
+P2-10의 분할표는 이를 `async` 아키타입에 배정했고, `balanced`(기본값)는 `async` 엔진을 포함하지 않는다. 따라서 기본 프리셋에서 `for (const x of it) { … break; }`, `for await`가 아닌 동기 `for-of`의 `return`/본문 예외 close 경로가 **핸들러 없는 opcode**를 실행한다. M2.2 커버리지 테스트는 "정확히 하나의 아키타입에 배정"만 검사하므로 이 누락을 잡지 못한다.
+
+유일한 방어였던 superset 규칙도 "추가 포함(**할 수 있다**)"으로 임의 규정되어 있어, 그대로 구현하면 기본 프리셋에서 흔한 패턴이 죽는다.
+
+**봉합안**
+
+1. `REQUIRE_OBJECT`를 `control`로 옮긴다. 이터레이터 close는 예외·언와인드 경로이고, `for-of`는 동기 코드다.
+2. superset을 **의무**로 바꾼다: 각 노드 엔진은 배정된 블록이 쓰는 opcode 핸들러를 반드시 포함하며, §4.8은 엔진 내용의 상한이 아니다.
+
+**반영 결과 (2026-12-02)**:
+- [IR.md §4.8](../IR.md)에서 `REQUIRE_OBJECT`를 `control`로 이동했다(`control` 27 + 1 + 4 = **32**, `async` 0 + 0 + 1 = **1**, 합계 93 유지).
+- [IR.md §4.7](../IR.md) §3과 [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md)의 superset 규칙을 **의무**로 전환하고, "동기 코드가 `async` 소속 opcode를 쓰는 경우도 흡수한다"는 문장을 추가했다.
+- `async` 아키타입의 담당 연산을 `AWAIT` 하나로 줄여 "동기 번들 크기 0 증가" 주장과 일치시켰다.
+
+---
+
 ## 4. 권고 마일스톤 순서 (채택, [SPEC.md §5](../SPEC.md) 반영)
 
 현재 M2.2가 "파티셔닝 + `π_k` + 혼돈"을 한 묶음에 넣어 **가장 큰 두 위험(P2-1, P2-3)을 동시에** 진다. 분리를 권한다.
@@ -330,7 +362,7 @@ M2.2 파티셔너가 opcode를 만날 때 배정 규칙이 없으면 임의 엔�
 ```text
 M2.0  메쉬 배선만: 2노드, 단일 π, 교차 JMP/예외/finally/await 코퍼스   ← P2-1 격리
 M2.1  패커 + 크기 게이트 연결 + 프리셋 상한 + PreparedModule 직렬화  ← P2-5/P2-6/P2-7
-M2.2  아키타입 분할 + π_k + 경계 브리지 + opcode 완전 분할  ← P2-4/P2-8/P2-10
+M2.2  아키타입 분할 + π_k + 경계 브리지 + opcode 완전 분할  ← P2-4/P2-8/P2-10/P2-11
 M2.3  Chaos Canopy v1 + 우회 시 오동작 증명                            ← P2-3
 M2.4  NodePool (pin 정책 확정 후)                                      ← P2-2
 M2.5  env 브리지 + prepareIR/synthesizeFromIR 2단계 API                ← P2-9

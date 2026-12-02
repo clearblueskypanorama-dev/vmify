@@ -290,6 +290,38 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'for await rejects a non-iterable',
     code: 'async function f() { try { for await (const v of { length: 1 }) { out2 = v; } return "no"; } catch (e) { return e.constructor.name; } } __done = f();',
   },
+  {
+    name: 'for await break closes a sync iterator',
+    code: 'let log = []; async function f() { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for await (const v of it) { break; } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await return awaits the async close',
+    code: 'let log = []; async function f() { const it = { [Symbol.asyncIterator]: function () { return { next: function () { return Promise.resolve({ value: 1, done: false }); }, return: function () { log.push("r"); return Promise.resolve({}); } }; } }; for await (const v of it) { log.push(v); return log.join(","); } } __done = f();',
+  },
+  {
+    name: 'for await body throw closes and swallows close errors',
+    code: 'let log = []; async function f() { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); throw new Error("ret"); }; return o; } }; try { for await (const v of it) { throw new Error("b"); } } catch (e) { log.push("c:" + e.message); } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await next rejection does not close',
+    code: 'let log = []; async function f() { const it = { [Symbol.asyncIterator]: function () { return { next: function () { return Promise.reject(new Error("n")); }, return: function () { log.push("r"); return Promise.resolve({}); } }; } }; try { for await (const v of it) {} } catch (e) { log.push("c"); } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await rejects a primitive close result',
+    code: 'let log = []; async function f() { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return 1; }; return o; } }; try { for await (const v of it) { break; } } catch (e) { log.push(e.constructor.name); } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await close rejection propagates',
+    code: 'let log = []; async function f() { const it = { [Symbol.asyncIterator]: function () { return { next: function () { return Promise.resolve({ value: 1, done: false }); }, return: function () { log.push("r"); return Promise.reject(new Error("ret")); } }; } }; try { for await (const v of it) { break; } } catch (e) { log.push("c:" + e.message); } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await labeled continue closes the inner loop',
+    code: 'let log = []; async function f() { const make = function () { return { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; }; outer: for (let i = 0; i < 2; i++) { for await (const v of make()) { continue outer; } } return log.join(","); } __done = f();',
+  },
+  {
+    name: 'for await return in finally still awaits the close',
+    code: 'async function f() { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { out2 = (out2 || "") + "r"; return {}; }; return o; } }; for await (const v of it) { try { return 1; } finally { return 2; } } } __done = f();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

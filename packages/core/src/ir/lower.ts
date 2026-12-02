@@ -102,9 +102,22 @@ interface JumpTarget {
   breakBlock: number;
   /** Continue destination for iteration statements. */
   continueBlock: number | null;
-  /** `finally` depth at entry; abrupt jumps run only deeper finalizers. */
-  finallyDepth: number;
+  /** Abrupt actions to run on `break`; includes the loop's iterator close. */
+  actionDepth: number;
+  /** Abrupt actions to run on `continue`; excludes the target loop's close. */
+  continueDepth: number;
 }
+
+type JumpTargetOptions = Pick<JumpTarget, 'labels' | 'kind' | 'breakBlock' | 'continueBlock'> &
+  Partial<Pick<JumpTarget, 'actionDepth' | 'continueDepth'>>;
+
+/**
+ * Work that must run when control leaves a region abruptly. `finally` bodies and
+ * iterator closes share one stack so their nesting order is preserved.
+ */
+type AbruptAction =
+  | { kind: 'finally'; body: AstNode }
+  | { kind: 'close'; iterator: number; isAsync: boolean; closeState: number };
 
 class ModuleBuilder {
   readonly constants: ConstantValue[] = [];
@@ -134,7 +147,7 @@ class FunctionBuilder {
   private readonly cellSlots = new Map<number, number>();
   private readonly capturedSlots: number[] = [];
   private readonly exceptions: ExceptionEntry[] = [];
-  private readonly finallyStack: AstNode[] = [];
+  private readonly abruptStack: AbruptAction[] = [];
   private readonly jumpTargets: JumpTarget[] = [];
   private loopDepthCount = 0;
   private undefinedRegister: number | null = null;
@@ -267,8 +280,13 @@ class FunctionBuilder {
     return block;
   }
 
-  private pushJumpTarget(target: JumpTarget): void {
-    this.jumpTargets.push(target);
+  private pushJumpTarget(target: JumpTargetOptions): void {
+    const depth = this.abruptStack.length;
+    this.jumpTargets.push({
+      ...target,
+      actionDepth: target.actionDepth ?? depth,
+      continueDepth: target.continueDepth ?? depth,
+    });
     if (target.kind === 'loop') this.loopDepthCount++;
   }
 
@@ -429,14 +447,14 @@ class FunctionBuilder {
       this.emit({ op: 'MAKE_FUNCTION', dst, fnId });
       return;
     }
-    const start = this.alloc();
-    captured.forEach((bindingId, index) => {
+    const cells = captured.map((bindingId) => {
       const cell = this.cellSlots.get(bindingId);
       if (cell === undefined) {
         throw new Error(`function ${String(fnId)} needs a cell for binding ${String(bindingId)}`);
       }
-      this.emit({ op: 'MOV', dst: start + index, src: cell });
+      return cell;
     });
+    const start = this.contiguous(cells);
     this.emit({ op: 'MAKE_CLOSURE', dst, fnId, cellCount: captured.length, cellStartSlot: start });
   }
 
@@ -506,7 +524,7 @@ class FunctionBuilder {
       case 'ReturnStatement': {
         const argument = asNode(node.argument);
         const value = argument === undefined ? this.undefinedSlot() : this.lowerExpression(argument);
-        this.runEnclosingFinalizers();
+        this.runAbruptActions();
         if (this.reachable) this.terminate({ op: 'RET', valSlot: value });
         this.reachable = false;
         return;
@@ -558,7 +576,7 @@ class FunctionBuilder {
             isContinue ? 'continue outside a loop' : 'break outside a loop or switch',
           );
         }
-        this.runEnclosingFinalizers(target.finallyDepth);
+        this.runAbruptActions(isContinue ? target.continueDepth : target.actionDepth);
         if (!this.reachable) return;
         const destination = isContinue ? target.continueBlock : target.breakBlock;
         if (destination === null) {
@@ -587,7 +605,9 @@ class FunctionBuilder {
     // `finally` is duplicated at each exit rather than run from a shared block.
     // That keeps the runtime free of completion records; it becomes a problem only
     // when `await` lands inside a finalizer (each copy would need a resume point).
-    if (finalizer !== undefined) this.finallyStack.push(finalizer);
+    const finallyAction: AbruptAction | undefined =
+      finalizer === undefined ? undefined : { kind: 'finally', body: finalizer };
+    if (finallyAction !== undefined) this.abruptStack.push(finallyAction);
 
     const tryEntry = this.createBlock();
     this.terminate({ op: 'JMP', targetBlock: tryEntry.id });
@@ -603,10 +623,10 @@ class FunctionBuilder {
     const afterBlock = this.createBlock();
 
     if (this.reachable) {
-      if (finalizer !== undefined) this.runFinalizerOnce(finalizer);
+      if (finallyAction !== undefined) this.runActionOnce(finallyAction);
       this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
     }
-    if (finalizer !== undefined) this.finallyStack.pop();
+    if (finallyAction !== undefined) this.abruptStack.pop();
 
     let catchBinding: { slot: number; param: AstNode | undefined } | null = null;
     if (catchBlock !== undefined) {
@@ -627,11 +647,11 @@ class FunctionBuilder {
         catchSlot: exceptionSlot,
         finallyBlock: null,
       });
-      this.lowerRethrowBlock(rethrowBlock, finalizer!, exceptionSlot);
+      this.lowerRethrowBlock(rethrowBlock, finallyAction!, exceptionSlot);
     }
 
     if (catchBlock !== undefined) {
-      if (finalizer !== undefined) this.finallyStack.push(finalizer);
+      if (finallyAction !== undefined) this.abruptStack.push(finallyAction);
       this.current = catchBlock;
       this.reachable = true;
       const catchScope = this.scopeAt(handler!, 'catch');
@@ -648,11 +668,11 @@ class FunctionBuilder {
       if (catchBody !== undefined) this.lowerStatement(catchBody);
       const lastCatchId = this.blocks[this.blocks.length - 1]!.id;
       if (this.reachable) {
-        if (finalizer !== undefined) this.runFinalizerOnce(finalizer);
+        if (finallyAction !== undefined) this.runActionOnce(finallyAction);
         this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
       }
-      if (finalizer !== undefined) {
-        this.finallyStack.pop();
+      if (finallyAction !== undefined) {
+        this.abruptStack.pop();
         if (rethrowBlock !== undefined) {
           const exceptionSlot = this.alloc();
           this.exceptions.push({
@@ -662,7 +682,7 @@ class FunctionBuilder {
             catchSlot: exceptionSlot,
             finallyBlock: null,
           });
-          this.lowerRethrowBlock(rethrowBlock, finalizer, exceptionSlot);
+          this.lowerRethrowBlock(rethrowBlock, finallyAction, exceptionSlot);
         }
       }
     }
@@ -671,29 +691,43 @@ class FunctionBuilder {
     this.reachable = true;
   }
 
-  /** Runs enclosing finalizers above `depth`, innermost first, before an abrupt jump. */
-  private runEnclosingFinalizers(depth = 0): void {
-    if (this.finallyStack.length <= depth) return;
-    const saved = this.finallyStack.splice(depth, this.finallyStack.length - depth);
-    for (let index = saved.length - 1; index >= 0; index--) {
-      this.lowerStatement(saved[index]!);
-      if (!this.reachable) break;
+  /**
+   * Runs the abrupt actions above `depth`, innermost first, before a jump or
+   * return. Each action is popped before it runs, so a new abrupt completion
+   * inside one of them still runs the remaining outer actions.
+   */
+  private runAbruptActions(depth = 0): void {
+    const removed: AbruptAction[] = [];
+    while (this.abruptStack.length > depth && this.reachable) {
+      const action = this.abruptStack.pop()!;
+      removed.push(action);
+      this.runAction(action);
     }
-    this.finallyStack.push(...saved);
+    for (let index = removed.length - 1; index >= 0; index--) {
+      this.abruptStack.push(removed[index]!);
+    }
   }
 
-  /** Runs `finalizer` once at the current point, without letting it re-enter itself. */
-  private runFinalizerOnce(finalizer: AstNode): void {
-    const index = this.finallyStack.lastIndexOf(finalizer);
-    const saved = this.finallyStack.splice(index >= 0 ? index : 0, this.finallyStack.length);
-    this.lowerStatement(finalizer);
-    this.finallyStack.push(...saved);
+  private runAction(action: AbruptAction): void {
+    if (action.kind === 'finally') {
+      this.lowerStatement(action.body);
+      return;
+    }
+    this.lowerIteratorClose(action.iterator, action.isAsync, action.closeState, false);
   }
 
-  private lowerRethrowBlock(block: BasicBlock, finalizer: AstNode, exceptionSlot: number): void {
+  /** Runs `action` once at the current point, without letting it re-enter itself. */
+  private runActionOnce(action: AbruptAction): void {
+    const index = this.abruptStack.lastIndexOf(action);
+    const saved = this.abruptStack.splice(index >= 0 ? index : 0, this.abruptStack.length);
+    this.runAction(action);
+    this.abruptStack.push(...saved);
+  }
+
+  private lowerRethrowBlock(block: BasicBlock, action: AbruptAction, exceptionSlot: number): void {
     this.current = block;
     this.reachable = true;
-    this.runFinalizerOnce(finalizer);
+    this.runActionOnce(action);
     if (this.reachable) this.terminate({ op: 'THROW', errSlot: exceptionSlot });
   }
 
@@ -805,7 +839,6 @@ class FunctionBuilder {
       kind: 'switch',
       breakBlock: exitBlock.id,
       continueBlock: null,
-      finallyDepth: this.finallyStack.length,
     });
     for (let index = 0; index < cases.length; index++) {
       this.current = bodyBlocks[index]!;
@@ -866,7 +899,6 @@ class FunctionBuilder {
           kind: 'label',
           breakBlock: exitBlock.id,
           continueBlock: null,
-          finallyDepth: this.finallyStack.length,
         });
         this.lowerStatement(inner);
         this.popJumpTarget();
@@ -900,7 +932,6 @@ class FunctionBuilder {
       kind: 'loop',
       breakBlock: exitBlock.id,
       continueBlock: testBlock.id,
-      finallyDepth: this.finallyStack.length,
     });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
@@ -924,7 +955,6 @@ class FunctionBuilder {
       kind: 'loop',
       breakBlock: exitBlock.id,
       continueBlock: testBlock.id,
-      finallyDepth: this.finallyStack.length,
     });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
@@ -988,7 +1018,6 @@ class FunctionBuilder {
       kind: 'loop',
       breakBlock: exitBlock.id,
       continueBlock: copyBlock.id,
-      finallyDepth: this.finallyStack.length,
     });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
@@ -1058,6 +1087,15 @@ class FunctionBuilder {
       iterator = this.lowerSyncIterator(iterable);
     }
 
+    // Falsy until an iterator close starts; the throw handler checks it so a
+    // close that throws is never retried.
+    const closeState = this.alloc();
+    this.emit({
+      op: 'CONST',
+      dst: closeState,
+      constIdx: this.module.addConstant({ kind: 'boolean', value: false }),
+    });
+
     const testBlock = this.createBlock();
     const bodyBlock = this.createBlock();
     const exitBlock = this.createBlock();
@@ -1104,17 +1142,54 @@ class FunctionBuilder {
     this.currentScopeId = loopScope ?? previousScope;
     this.lowerForOfHead(left, elementValue, loopScope);
 
+    const close: AbruptAction = { kind: 'close', iterator, isAsync: isAwait, closeState };
+    const actionDepth = this.abruptStack.length;
+    this.abruptStack.push(close);
     this.pushJumpTarget({
       labels,
       kind: 'loop',
       breakBlock: exitBlock.id,
       continueBlock: testBlock.id,
-      finallyDepth: this.finallyStack.length,
+      actionDepth,
+      continueDepth: actionDepth + 1,
     });
     const body = asNode(node.body);
     if (body !== undefined) this.lowerStatement(body);
     this.popJumpTarget();
+    this.abruptStack.pop();
     if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    // A throw from the head or body closes the iterator. `next()` runs in the
+    // test block, outside this range, and must not close (native behavior).
+    const bodyLastId = this.blocks[this.blocks.length - 1]!.id;
+    const closeCatch = this.createBlock();
+    const skipBlock = this.createBlock();
+    const closeBlock = this.createBlock();
+    const exceptionSlot = this.alloc();
+    this.exceptions.push({
+      tryStartBlock: bodyBlock.id,
+      tryEndBlock: bodyLastId,
+      catchBlock: closeCatch.id,
+      catchSlot: exceptionSlot,
+      finallyBlock: null,
+    });
+    this.current = closeCatch;
+    this.reachable = true;
+    // A close that throws on the normal path can land here; `closeState` keeps
+    // `return()` from being called a second time.
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: closeState,
+      thenBlock: skipBlock.id,
+      elseBlock: closeBlock.id,
+    });
+    this.current = closeBlock;
+    this.reachable = true;
+    this.lowerIteratorCloseSwallowing(iterator, isAwait, closeState);
+    this.terminate({ op: 'JMP', targetBlock: skipBlock.id });
+    this.current = skipBlock;
+    this.reachable = true;
+    this.terminate({ op: 'THROW', errSlot: exceptionSlot });
 
     this.current = exitBlock;
     this.reachable = true;
@@ -1236,6 +1311,97 @@ class FunctionBuilder {
     this.current = mergeBlock;
     this.reachable = true;
     return { iterator, syncFallback };
+  }
+
+  /**
+   * Calls `iterator.return()` for an abrupt loop exit. A missing method is a
+   * no-op; `for await` awaits the result. Normal exits additionally require an
+   * object result, which `REQUIRE_OBJECT` enforces.
+   */
+  private lowerIteratorClose(
+    iterator: number,
+    isAsync: boolean,
+    closeState: number,
+    ignoreErrors: boolean,
+  ): void {
+    // Mark the close as started before lookup so a throwing getter or call is
+    // never followed by a second attempt from the loop's throw handler.
+    this.emit({
+      op: 'CONST',
+      dst: closeState,
+      constIdx: this.module.addConstant({ kind: 'boolean', value: true }),
+    });
+    const method = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: method,
+      obj: iterator,
+      key: this.constantSlot({ kind: 'string', value: 'return' }),
+    });
+    const isNull = this.alloc();
+    this.emit({ op: 'EQ', dst: isNull, a: method, b: this.constantSlot({ kind: 'null' }) });
+
+    const skipBlock = this.createBlock();
+    const callBlock = this.createBlock();
+    const mergeBlock = this.createBlock();
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: isNull,
+      thenBlock: skipBlock.id,
+      elseBlock: callBlock.id,
+    });
+
+    this.current = callBlock;
+    this.reachable = true;
+    const emptyArgs = this.alloc();
+    this.emit({ op: 'ARR_NEW', dst: emptyArgs, count: 0, startSlot: this.contiguous([]) });
+    const result = this.alloc();
+    this.emit({
+      op: 'CALL_ARGS',
+      dst: result,
+      callee: method,
+      thisVal: iterator,
+      args: emptyArgs,
+    });
+    const returned = isAsync ? this.awaitSlot(result) : result;
+    if (!ignoreErrors) this.emit({ op: 'REQUIRE_OBJECT', src: returned });
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = skipBlock;
+    this.reachable = true;
+    this.terminate({ op: 'JMP', targetBlock: mergeBlock.id });
+
+    this.current = mergeBlock;
+    this.reachable = true;
+  }
+
+  /**
+   * Closes the iterator on the throw path. Errors thrown by `return()` itself are
+   * swallowed so the original exception survives.
+   */
+  private lowerIteratorCloseSwallowing(
+    iterator: number,
+    isAsync: boolean,
+    closeState: number,
+  ): void {
+    const startId = this.current.id;
+    this.lowerIteratorClose(iterator, isAsync, closeState, true);
+    const lastId = this.blocks[this.blocks.length - 1]!.id;
+    const afterBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+    const swallowBlock = this.createBlock();
+    this.exceptions.push({
+      tryStartBlock: startId,
+      tryEndBlock: lastId,
+      catchBlock: swallowBlock.id,
+      catchSlot: null,
+      finallyBlock: null,
+    });
+    this.current = swallowBlock;
+    this.reachable = true;
+    this.terminate({ op: 'JMP', targetBlock: afterBlock.id });
+    this.current = afterBlock;
+    this.reachable = true;
   }
 
   private lowerForOfHead(left: AstNode, value: number, loopScope: number | undefined): void {

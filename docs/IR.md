@@ -122,6 +122,7 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `GET_THIS` | `dst` | `strict === true`: `frame.thisVal` 그대로. `strict === false`: `null`/`undefined`면 `globalThis`, 원시값이면 `Object(thisVal)` 박싱. |
 | `GET_ARGS` | `dst` | 현재 프레임의 `arguments` 객체를 반환한다. 프레임당 한 번 만들어 캐시하므로 `arguments === arguments`가 성립한다. 모듈 lowering은 항상 strict라 **unmapped**다: 인덱스는 스냅샷이고 `length`는 실제 인자 수, `Symbol.iterator`는 `Array.prototype.values`, `callee`는 `TypeError`를 던지는 접근자다. mapped arguments는 만들지 않는다. |
+| `REQUIRE_OBJECT` | `src` | `slots[src]`가 `null`이 아니고 `typeof`가 `object`/`function`이 아니면 `TypeError`. `iterator.return()`의 정상 종료 결과 검사에 쓴다. |
 | `MAKE_CLOSURE` | `dst, fnId, cellCount, cellStartSlot` | `FunctionIR[fnId]`와 캡처된 셀 목록을 묶은 네이티브 호출 가능 클로저 래퍼 생성. |
 | `CALL` | `dst, callee, argCount, argStartSlot` | `callee`가 VM 함수면 가상 `CallFrame` push(재귀 안전)하며 `frame.newTarget = undefined`로 설정한다. 네이티브면 `callee.apply(undefined, args)`. |
 | `CALL_DIRECT` | `dst, fnId, argCount, argStartSlot` | 프런트엔드가 **정적으로 확정한** VM 함수 직접 호출. 동적 `CALL`과 달리 callee 슬롯이 없다. 대상 함수가 재할당되지 않고 최상위 함수 선언임이 증명된 경우에만 생성한다. |

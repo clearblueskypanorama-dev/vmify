@@ -261,6 +261,9 @@ function emitOp(
     case 'GET_ARGS':
       assembler.getArgs(op.dst);
       return;
+    case 'REQUIRE_OBJECT':
+      assembler.requireObject(op.src);
+      return;
     case 'ARRAY_REST':
       assembler.arrayRest(op.dst, op.src, op.start);
       return;

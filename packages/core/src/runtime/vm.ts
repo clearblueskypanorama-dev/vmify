@@ -811,6 +811,15 @@ function drive(
         pc += 2;
         break;
       }
+      case Op.REQUIRE_OBJECT: {
+        // `IteratorClose` on a normal completion requires an object result.
+        const value = slots[code[pc + 1]!];
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+          throw new TypeError(`Iterator result ${String(value)} is not an object`);
+        }
+        pc += 2;
+        break;
+      }
       case Op.REST_ARGS: {
         slots[code[pc + 1]!] = frame.args.slice(code[pc + 2]!);
         pc += 3;

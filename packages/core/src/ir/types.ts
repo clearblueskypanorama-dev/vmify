@@ -65,6 +65,7 @@ export type IrOp =
   // 3.4 Functions, Calls, Context
   | { op: 'GET_THIS'; dst: number }
   | { op: 'GET_ARGS'; dst: number }
+  | { op: 'REQUIRE_OBJECT'; src: number }
   | { op: 'MAKE_CLOSURE'; dst: number; fnId: number; cellCount: number; cellStartSlot: number }
   | { op: 'CALL'; dst: number; callee: number; argCount: number; argStartSlot: number }
   | { op: 'CALL_DIRECT'; dst: number; fnId: number; argCount: number; argStartSlot: number }

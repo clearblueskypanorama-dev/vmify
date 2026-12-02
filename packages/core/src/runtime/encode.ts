@@ -233,6 +233,10 @@ export class Assembler {
     return this.emit(Op.GET_ARGS, dst);
   }
 
+  requireObject(src: number): this {
+    return this.emit(Op.REQUIRE_OBJECT, src);
+  }
+
   arrayRest(dst: number, src: number, start: number): this {
     return this.emit(Op.ARRAY_REST, dst, src, start);
   }

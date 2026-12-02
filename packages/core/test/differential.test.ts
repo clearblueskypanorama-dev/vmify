@@ -1066,6 +1066,76 @@ const CORPUS: { name: string; code: string }[] = [
     code: 'function f() { "use strict"; return arguments.callee; } out = f(1);',
   },
 
+  // iterator close
+  {
+    name: 'break calls iterator return once',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { log.push(v); if (v === 2) break; } out = log.join(",");',
+  },
+  {
+    name: 'return calls iterator return',
+    code: 'let log = []; function f() { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { return v; } } f(); out = log.join(",");',
+  },
+  {
+    name: 'continue does not close the loop',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { if (v === 1) continue; log.push(v); break; } out = log.join(",");',
+  },
+  {
+    name: 'a throwing body closes the iterator',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; try { for (const v of it) { throw new Error("b"); } } catch (e) { log.push("c:" + e.message); } out = log.join(",");',
+  },
+  {
+    name: 'a throwing next does not close',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { return { next: function () { throw new Error("n"); }, return: function () { log.push("r"); return {}; } }; } }; try { for (const v of it) {} } catch (e) { log.push("c"); } out = log.join(",");',
+  },
+  {
+    name: 'a throwing head closes the iterator',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { let i = 0; return { next: function () { i++; return { value: null, done: false }; }, return: function () { log.push("r"); return {}; } }; } }; try { for (const [a] of it) {} } catch (e) { log.push(e.constructor.name); } out = log.join(",");',
+  },
+  {
+    name: 'a primitive return result throws',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return 1; }; return o; } }; try { for (const v of it) { break; } } catch (e) { log.push(e.constructor.name); } out = log.join(",");',
+  },
+  {
+    name: 'a throwing return replaces a break',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); throw new Error("ret"); }; return o; } }; try { for (const v of it) { break; } } catch (e) { log.push("c:" + e.message); } out = log.join(",");',
+  },
+  {
+    name: 'a throwing return does not replace a thrown body',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); throw new Error("ret"); }; return o; } }; try { for (const v of it) { throw new Error("b"); } } catch (e) { log.push("c:" + e.message); } out = log.join(",");',
+  },
+  {
+    name: 'a missing return is a no-op',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; return o; } }; for (const v of it) { break; } out = log.length + ":" + 1;',
+  },
+  {
+    name: 'an inner finally runs before the close',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { try { break; } finally { log.push("f"); } } out = log.join(",");',
+  },
+  {
+    name: 'the close runs before an outer finally',
+    code: 'let log = []; function f() { try { const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { return 1; } } finally { log.push("f"); } } out = f() + ":" + log.join(",");',
+  },
+  {
+    name: 'labeled continue closes only the inner loop',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; outer: for (let i = 0; i < 2; i++) { for (const v of it) { continue outer; } } out = log.join(",");',
+  },
+  {
+    name: 'breaking an outer loop closes both iterators',
+    code: 'let log = []; const make = function (name) { return { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push(name); return {}; }; return o; } }; }; const inner = make("i"); const outer = make("o"); outer: for (const a of outer) { for (const b of inner) { break outer; } } out = log.join(",");',
+  },
+  {
+    name: 'a return in finally still closes the loop',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; function f() { for (const v of it) { try { return 1; } finally { return 2; } } } out = f() + ":" + log.join(",");',
+  },
+  {
+    name: 'a return in an inner finally still runs outer finallys',
+    code: 'let log = []; function f() { try { try { return 1; } finally { return 2; } } finally { log.push("o"); } } out = f() + ":" + log.join(",");',
+  },
+  {
+    name: 'continue runs an inner finally but not the close',
+    code: 'let log = []; const it = { [Symbol.iterator]: function () { const o = { i: 0 }; o.next = function () { o.i++; return { value: o.i, done: false }; }; o.return = function () { log.push("r"); return {}; }; return o; } }; for (const v of it) { if (v === 1) { try { continue; } finally { log.push("f"); } } break; } out = log.join(",");',
+  },
+
   // spread
   {
     name: 'call spread passes array elements',

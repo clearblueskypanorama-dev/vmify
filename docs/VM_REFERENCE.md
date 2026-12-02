@@ -193,8 +193,8 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 | 반복자 획득 | `iterable[Symbol.iterator]()`를 한 번만 호출한다. `Symbol`은 `LOAD_GLOBAL` + `GET_PROP("iterator")`로 얻는다(지역 `Symbol` 섀도잉은 무시) |
 | 반복 | 매 단계 `iterator.next()`를 `CALL_METHOD`로 부르고 `done`/`value`를 읽는다. `next` 프로퍼티를 매번 다시 조회하므로 루프 중 `next`를 교체하면 네이티브와 달라진다 |
 | 바인딩 | 요소는 기존 패턴 lowering으로 쓴다. `let`/`const` 헤드 바인딩은 이터러블 평가 중 TDZ이고, 클로저가 캡처하면 반복마다 새 셀을 만든다(`for (let)`과 같은 규칙) |
-| 조기 종료 | `break`·`return`·예외로 빠질 때 **`iterator.return()`을 부르지 않는다.** 영구적인 한계가 아니라 아직 구현하지 않은 부분이다 |
-| 거부 | `for await` |
+| 조기 종료 | `break`·`continue`(바깥 루프)·`return`은 타깃 루프들의 `iterator.return()`을 안쪽부터 부른다. 본문/head 예외는 합성 핸들러가 close한 뒤 원래 예외를 rethrow한다. `next()` 자체가 던지면 close하지 않는다(native와 같다) |
+| `for await` | §16과 같은 규칙이며 close 결과를 await한다 |
 
 **→ 배열 fast path는 두지 않았다.** 네이티브 배열 이터레이터를 그대로 쓰므로 배열·문자열·`Map`/`Set`·사용자 이터러블이 같은 경로로 동작한다. 성능이 문제가 되면 인덱스 루프로 내리는 최적화를 Phase 2에서 검토한다.
 
@@ -283,7 +283,7 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **→ 배열 spread를 런타임 헬퍼(`for...of`)로 처리하면 VM 클로저 이터레이터가 깨진다.** 호스트 엔진은 `VmClosure`를 callable로 보지 않으므로 `source is not iterable`이 된다. `for-of` lowering과 같은 인라인 루프로 옮겨 VM·네이티브 이터레이터를 모두 지원한다.
 
-**알려진 차이:** spread로 조기 종료할 때 `iterator.return()`을 부르지 않는 점은 `for-of`와 같다. VM 클로저를 이터레이터로 쓰는 경우 `next()`는 정상 호출되지만, 네이티브 콜백으로 넘기는 것은 여전히 지원하지 않는다.
+**→ spread는 예외 시 `iterator.return()`을 부르지 않는다.** native도 `next`·`done`/`value` getter 오류 모두 close하지 않는 것을 확인했다. `for-of`/`for await` 본문 예외와 다른 규칙이므로 spread에는 close를 넣지 않았다. VM 클로저를 이터레이터로 쓰는 경우 `next()`는 정상 호출되지만, 네이티브 콜백으로 넘기는 것은 여전히 지원하지 않는다.
 
 ## 15. `arguments`
 
@@ -314,13 +314,32 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **→ `for await`는 별도 opcode가 필요 없었다.** `AWAIT`가 terminator라 재개 지점을 블록으로 표현할 수 있어, 동기/비동기 이터레이터와 값 대기를 모두 기존 IR로 조립한다.
 
-**알려진 차이:** 조기 `break`/`return` 시 `iterator.return()`을 호출하지 않는 점은 `for-of`·spread와 같다. 최상위 `await` 모듈의 native 오라클은 data URL 모듈이다.
+**→ close:** `for await`의 조기 종료는 §17의 규칙을 그대로 따르며 close 결과를 await한다. sync 폴백의 `return` 결과 내부 promise를 다시 await하지 않는 것은 아주 좁은 차이다. 최상위 `await` 모듈의 native 오라클은 data URL 모듈이다.
 
-## 17. 예정된 장
+## 17. `iterator.return()`
+
+| 결정 | 내용 |
+| :--- | :--- |
+| 공유 스택 | `finally` 본문과 iterator close를 하나의 abrupt-action 스택에 쌓는다. `break`/`continue`/`return`이 안쪽부터 실행하므로 "안쪽 finally → close → 바깥 finally" 순서가 native와 같다 |
+| 점프 깊이 | `JumpTarget.actionDepth`는 `break`가, `continueDepth`는 `continue`가 실행할 깊이다. `break`는 타깃 루프의 close까지, `continue`는 타깃 루프의 close를 제외한다 |
+| close 절차 | `closeState`를 먼저 `true`로 쓴 뒤 `iterator.return`을 조회한다. `null`/`undefined`면 생략하고, 있으면 `CALL_ARGS`로 호출한다. `for await`는 결과를 await한다 |
+| 정상 종료 검사 | `break`/`continue`/`return` 경로는 `REQUIRE_OBJECT`로 결과가 객체인지 확인하고 아니면 `TypeError` |
+| throw 경로 | 루프 본문 블록 범위에 합성 예외 엔트리를 둔다. catch는 close(오류 삼킴) 후 원래 예외를 rethrow하고, close 자체의 오류는 중첩 엔트리로 삼킨다 |
+| 중복 방지 | close가 던진 오류가 루프 핸들러로 다시 들어오면 `closeState`가 `true`라 close를 건너뛰고 rethrow만 한다. native처럼 `return()`은 한 번만 호출된다 |
+| `next()` 예외 | `next()`는 test 블록에서 실행되므로 핸들러 범위 밖이다. close하지 않는다 |
+| 재진입 | `runAbruptActions`는 action을 pop한 뒤 실행한다. finally 안의 새 `return`이 남은 바깥 action을 계속 실행하므로, 기존에 누락되던 중첩 finally `return`도 함께 고쳐졌다 |
+
+**→ 합성 핸들러의 범위는 블록 id 구간이다.** 그래서 close를 여는 블록보다 rethrow 블록을 먼저 만들어야 구간에 rethrow가 포함되지 않는다. 이 순서를 반대로 두면 원래 예외가 close 핸들러로 다시 잡혀 무한 루프가 된다.
+
+**→ 함께 고친 버그:** `functionValue`가 캡처 셀 창을 1칸만 예약해, 셀을 2개 이상 캡처하는 함수 값을 마지막에 만들면 `slot_out_of_range`가 났다. `contiguous`로 전체 창을 예약한다.
+
+**알려진 차이:** sync 폴백 `return` 결과의 `value`가 promise면 native는 그 값까지 await하지만 여기서는 결과 객체만 확인한다.
+
+## 18. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 18. 함정 코퍼스
+## 19. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

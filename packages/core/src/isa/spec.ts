@@ -116,6 +116,7 @@ export const OPS = {
   NEW_ARGS: { id: 82, operands: ['W', 'R', 'R'], flow: 'next' },
   SUPER_CALL_ARGS: { id: 83, operands: ['W', 'R'], flow: 'next' },
   GET_ARGS: { id: 84, operands: ['W'], flow: 'next' },
+  REQUIRE_OBJECT: { id: 85, operands: ['R'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

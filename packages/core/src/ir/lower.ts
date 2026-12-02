@@ -7,9 +7,9 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * Supported: expressions, variables and TDZ, control flow, objects/arrays,
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
- * arrows, destructuring in declarations, parameters and `catch`, `for-of` and
- * template literals. Rest elements, assignment destructuring, named function
- * expressions, tagged templates, classes and `for await` are rejected with
+ * arrows, destructuring in declarations, parameters, `catch` and assignment,
+ * `for-of` and template literals. Rest elements, named function expressions,
+ * tagged templates, classes and `for await` are rejected with
  * `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
@@ -869,19 +869,8 @@ class FunctionBuilder {
 
   private lowerForOfHead(left: AstNode, value: number, loopScope: number | undefined): void {
     if (left.type !== 'VariableDeclaration') {
-      if (left.type !== 'Identifier') {
-        throw new UnsupportedSyntaxError(left.type, startOf(left), 'for-of target must be an identifier');
-      }
-      const reference = this.references.get(startOf(left));
-      if (reference === undefined || reference.bindingId === null) {
-        throw new UnsupportedSyntaxError(left.type, startOf(left), 'for-of assignment needs a resolvable binding');
-      }
-      const binding = this.bindings.get(reference.bindingId);
-      if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
-      if (binding.kind === 'const') {
-        throw new UnsupportedSyntaxError(left.type, startOf(left), 'const reassignment needs a runtime TypeError');
-      }
-      this.writeBinding(binding, value);
+      // Assignment form: identifiers, members and patterns over existing bindings.
+      this.lowerAssignmentPattern(left, value);
       return;
     }
 
@@ -944,19 +933,37 @@ class FunctionBuilder {
    * elements need a length loop and are rejected for now.
    */
   private lowerPattern(pattern: AstNode, value: number, scopeId: number, fresh = false): void {
+    this.walkPattern(pattern, value, (target, held) => {
+      if (target.type !== 'Identifier') {
+        throw new UnsupportedSyntaxError(target.type, startOf(target), 'unsupported binding pattern');
+      }
+      const binding = this.bindingByName(scopeId, String(target.name));
+      if (binding === undefined) {
+        throw new UnsupportedSyntaxError(target.type, startOf(target), `no binding for ${String(target.name)}`);
+      }
+      this.writeTarget(binding, held, fresh);
+    });
+  }
+
+  /** Writes an assignment pattern: identifiers and members, no declarations. */
+  private lowerAssignmentPattern(pattern: AstNode, value: number): void {
+    this.walkPattern(pattern, value, (target, held) => this.writeAssignmentTarget(target, held));
+  }
+
+  /**
+   * Walks the shape of a pattern, reading each level from the source value and
+   * handing the leaves to `write`. Defaults stay lazy because `defaultedValue`
+   * branches before the leaf is reached.
+   */
+  private walkPattern(
+    pattern: AstNode,
+    value: number,
+    write: (target: AstNode, value: number) => void,
+  ): void {
     switch (pattern.type) {
-      case 'Identifier': {
-        const binding = this.bindingByName(scopeId, String(pattern.name));
-        if (binding === undefined) {
-          throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), `no binding for ${String(pattern.name)}`);
-        }
-        this.writeTarget(binding, value, fresh);
+      case 'AssignmentPattern':
+        this.walkPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), write);
         return;
-      }
-      case 'AssignmentPattern': {
-        this.lowerPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), scopeId, fresh);
-        return;
-      }
       case 'ObjectPattern': {
         for (const property of asNodes(pattern.properties)) {
           if (property.type === 'RestElement') {
@@ -975,7 +982,7 @@ class FunctionBuilder {
           if (target === undefined) {
             throw new UnsupportedSyntaxError(property.type, startOf(property), 'missing pattern target');
           }
-          this.lowerPattern(target, held, scopeId, fresh);
+          this.walkPattern(target, held, write);
         }
         return;
       }
@@ -995,15 +1002,39 @@ class FunctionBuilder {
             obj: value,
             key: this.constantSlot({ kind: 'number', value: index }),
           });
-          this.lowerPattern(element, held, scopeId, fresh);
+          this.walkPattern(element, held, write);
         }
         return;
       }
       case 'RestElement':
         throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'rest element');
       default:
-        throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), 'unsupported binding pattern');
+        write(pattern, value);
     }
+  }
+
+  private writeAssignmentTarget(target: AstNode, value: number): void {
+    if (target.type === 'MemberExpression') {
+      if (target.optional === true) {
+        throw new UnsupportedSyntaxError(target.type, startOf(target), 'optional chaining');
+      }
+      const object = this.lowerExpression(asNode(target.object)!);
+      const key = this.memberKey(target);
+      this.emit({ op: 'SET_PROP', obj: object, key, val: value });
+      return;
+    }
+    if (target.type !== 'Identifier') {
+      throw new UnsupportedSyntaxError(target.type, startOf(target), 'assignment target must be an identifier or member');
+    }
+    const reference = this.references.get(startOf(target));
+    if (reference === undefined) {
+      throw new UnsupportedSyntaxError(target.type, startOf(target), 'no reference recorded');
+    }
+    const binding = reference.bindingId === null ? undefined : this.bindings.get(reference.bindingId);
+    if (binding !== undefined && binding.kind === 'const') {
+      throw new UnsupportedSyntaxError(target.type, startOf(target), 'const reassignment needs a runtime TypeError');
+    }
+    this.storeReference(target, binding, value);
   }
 
   /** `left = right`: the right side runs only when the value is undefined. */
@@ -1456,6 +1487,14 @@ class FunctionBuilder {
     const left = asNode(node.left);
     if (left !== undefined && left.type === 'MemberExpression') {
       return this.lowerMemberAssignment(node, left);
+    }
+    if (left !== undefined && (left.type === 'ObjectPattern' || left.type === 'ArrayPattern')) {
+      if (operator !== '=') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), `assignment operator ${operator}`);
+      }
+      const value = this.lowerExpression(asNode(node.right)!);
+      this.lowerAssignmentPattern(left, value);
+      return value;
     }
     if (left === undefined || left.type !== 'Identifier') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'assignment target must be an identifier or member');

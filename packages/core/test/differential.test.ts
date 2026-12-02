@@ -496,6 +496,60 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'template with a conditional substitution',
     code: 'let v = 3; out = `n=${v > 2 ? "big" : "small"}`;',
   },
+
+  // assignment destructuring
+  {
+    name: 'array assignment destructuring',
+    code: 'let a = 0; let b = 0; [a, b] = [1, 2]; out = a + "," + b;',
+  },
+  {
+    name: 'destructuring assignment swaps two values',
+    code: 'let a = 1; let b = 2; [a, b] = [b, a]; out = a + "," + b;',
+  },
+  {
+    name: 'object assignment destructuring',
+    code: 'let a = 0; let b = 0; ({ a, b } = { a: 3, b: 4 }); out = a + b;',
+  },
+  {
+    name: 'assignment destructuring into a member',
+    code: 'let o = {}; ({ a: o.x } = { a: 5 }); out = o.x;',
+  },
+  {
+    name: 'array destructuring into members',
+    code: 'let o = {}; [o.x, o.y] = [1, 2]; out = o.x + o.y;',
+  },
+  {
+    name: 'nested assignment destructuring',
+    code: 'let a = 0; let b = 0; [{ a }, [b]] = [{ a: 1 }, [2]]; out = a + b;',
+  },
+  {
+    name: 'assignment destructuring defaults',
+    code: 'let a = 0; let b = 0; ({ a = 7, b = 8 } = {}); out = a + b;',
+  },
+  {
+    name: 'assignment default stays lazy',
+    code: 'let log = ""; function note() { log += "n"; return 1; } let a = 0; ({ a = note() } = { a: 5 }); out = a + ":" + log;',
+  },
+  {
+    name: 'assignment destructuring evaluates the source once',
+    code: 'let n = 0; function src() { n += 1; return [1, 2]; } let a = 0; let b = 0; [a, b] = src(); out = n + ":" + (a + b);',
+  },
+  {
+    name: 'chained destructuring assignments',
+    code: 'let a = 0; let b = 0; [a] = [b] = [9]; out = a + b;',
+  },
+  {
+    name: 'for-of destructures into existing bindings',
+    code: 'let a = 0; let b = 0; let s = 0; for ([a, b] of [[1, 2], [3, 4]]) s += a + b; out = s;',
+  },
+  {
+    name: 'for-of assigns to a member',
+    code: 'let o = { v: 0 }; for (o.v of [5]) { } out = o.v;',
+  },
+  {
+    name: 'for-of object pattern into a binding',
+    code: 'let a = 0; for ({ x: a } of [{ x: 2 }]) { } out = a;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

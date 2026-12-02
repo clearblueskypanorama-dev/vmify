@@ -107,11 +107,52 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 ## 5. 예외 되감기 (`try`/`catch`/`finally`)
 
-> 조사 중. 확정 후 작성.
+| | V8 Ignition | Dalvik/ART | Lua 5.4 | CPython 3.11 | Hermes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 핸들러 저장 | `HandlerTable`: `(start,end,target,context,prediction)` | `try_item[]`(정렬·**비중첩**) + `encoded_catch_handler` | 없음. C `lua_longjmp` 체인 | `co_exceptiontable`: `(start,size,target,depth,lasti)` | `HBCExceptionHandlerInfo{start,end,target}` |
+| 디스패치 | 네이티브 스택 워크 | `FindCatchBlock` → `dex_pc` 설정 후 같은 루프 재진입 | `luaD_throw` → `longjmp` | 가상 스택을 `depth`까지 자르고 점프 | 선형 스캔 → `goto exception` |
+| `finally` | **사본 1개 + 토큰 레지스터** | dex에 없음. 컴파일러가 본문 복제 | 없음 | **복제**(정상/예외 각 1부) | **복제**(각 출구마다) |
+| 중단 완료 | `CMD_RETURN/BREAK/CONTINUE/RETHROW` 토큰 | 복제된 사본으로 분기 | 없음 | 각 출구에 인라인 사본 | 각 출구에 인라인 사본 |
+| `await` | `SuspendGenerator` + `SwitchOnGeneratorState` | — | — | `YIELD_VALUE`, 프레임 유지 | `yield` + JS 드라이버 |
+
+**조사에서 정정된 것:** Lua 5.4에는 `OP_PCALL`이 없다(`pcall`은 C 함수). Dalvik dex에는 finally 테이블이 없다(컴파일러가 복제).
+
+**설계 권고:**
+- **런타임 조회 구조는 중첩 범위 목록이 아니라 블록→핸들러 매핑**으로 둔다. IR 생성 후 각 블록을 **가장 안쪽** `ExceptionEntry` 인덱스에 매핑하고(`blockOwner`), 각 엔트리에 `outer`를 둔다. `THROW`는 던진 블록으로 O(1) 조회하고 전파는 `outer`를 따라간다. `tryStart..tryEnd`는 진단용으로만 남긴다. 블록이 try 경계를 가로지르면 분할한다(호출·`AWAIT`가 경계를 넘는 블록에 있으면 안 됨).
+- **`finally`는 복제하지 않고 사본 1개 + 완료 스택**으로 구현한다. 복제는 코드를 늘릴 뿐 아니라 **`finally` 안의 `AWAIT` 재개 지점을 사본 수만큼** 만들어낸다. 완료 스택은 프레임 상태이므로 `await`가 끼어도 특별 처리가 필요 없다.
+- **중단 완료 레코드**: `{ kind: NONE|THROW|RETURN|BREAK|CONTINUE, value, targetBlock, resumeEntry }`. `finally`에 들어갈 때 push, `END_FINALLY`에서 pop. `resumeEntry`는 같은 `finally`를 다시 타지 않게 막는다. `finally` 안에서 새 중단이 생기면 새 레코드가 push되어 기존 것을 덮는다 — `try{throw 1}finally{return 2}` 규칙 그대로다.
+
+**함정 (관측 가능한 동작):**
+1. `try{return 1}finally{return 2}` → `2`
+2. `try{throw 1}finally{return 2}` → `2` (throw 억제)
+3. `try{try{return 1}finally{return 2}}finally{log()}` → 바깥 finally 실행, 결과 `2`
+4. `finally` 안의 `break`/`continue`가 대기 중 throw를 억제하고 제어를 바꾼다
+5. `finally`에서 던진 예외가 원래 예외를 대체한다
+6. `catch (e)` 바인딩은 진입마다 새로 만들고, 클로저는 그 바인딩을 캡처
+7. `catch { let e = e }` → TDZ `ReferenceError`
+8. catch 파라미터 구조분해가 **핸들러 본문 전에** 새 예외를 던질 수 있다
+9. `await`가 낀 `finally`는 대기 중 throw를 정지 너머로 유지한다 — 동기적으로 거부되지 않는다
+10. 제너레이터 `.return()`이 `try` 안에서 정지 중이면 `finally`를 실행한다
 
 ## 6. `async`/`await` 정지·재개
 
-> 조사 중. 확정 후 작성.
+| 엔진 | 정지 | 재개 |
+| :--- | :--- | :--- |
+| V8 | `SuspendGenerator`가 레지스터 파일·컨텍스트·continuation을 저장 | `SwitchOnGeneratorState` 점프 + `ResumeGenerator`가 레지스터 복원 |
+| CPython | `YIELD_VALUE` 후 eval 루프 반환, 프레임 유지 | `_PyEval_EvalFrameDefault` 재진입 |
+| Hermes | `SaveGenerator`, `savedContext_` ArrayStorage + `nextIPOffset_` | `StartGenerator`가 `nextIP`로 점프 |
+
+**설계 권고:** 우리 슬롯은 이미 힙에 있으므로 V8처럼 레지스터를 내보낼 필요가 없다. 최소 재개 상태는 `{ functionId, resumeBlock, slots, completionStack, pendingException, resumeMode, capability }`다. `AWAIT`는 `frame.resumeBlock`을 설정하고 드라이버에 `SUSPEND`를 반환하며, `Promise.resolve(v).then(...)`이 `{frame, mode, value}`를 **준비 큐**에 넣는다. 재진입은 "pc/slots 복원 → 프레임 push → 루프 계속"이다.
+
+**→ 재개는 반드시 최상위 준비 큐를 통해 한다.** `.then` 안에서 동기적으로 이어서 실행하면 마이크로태스크 순서와 `INV-T1`(동기 부분은 동기 유지)이 동시에 깨진다.
+
+**함정:**
+1. `return await p`는 `return p`보다 마이크로태스크 한 턴이 늘어난다
+2. `async function f(){ throw 1 }`은 동기적으로 던지지 않는다 — 호출자는 거부된 프롬프트를 받는다
+3. `await` 중 정지된 프레임이 `refCount`를 잡아 Wipe가 보류된다(`N-10`)
+
+**우리 결정 (예약):** IR의 `AWAIT`는 `{ dstSlot, promiseSlot, resumeBlock }`을 유지한다. 프레임에 완료 스택과 `pendingException`을 두는 것은 `finally` 설계와 같은 장부다.
+
 
 ## 7. 예정된 장
 

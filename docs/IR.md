@@ -65,6 +65,8 @@ export interface ExceptionEntry {
 }
 ```
 
+`ExceptionEntry[]`는 **선언 형태**이고, 백엔드는 여기서 런타임 조회 구조를 파생한다. 중첩 범위를 매번 선형 탐색하지 않도록 각 블록을 **가장 안쪽** 엔트리에 매핑한 `blockOwner`와, 엔트리마다 바깥 엔트리를 가리키는 `outer`를 만든다. `THROW`는 던진 블록으로 O(1) 조회하고 전파는 `outer`를 따라간다. 블록이 try 경계를 가로지르면(호출·`AWAIT` 포함) 분할한다. 근거는 [VM_REFERENCE.md](./VM_REFERENCE.md) §5.
+
 ---
 
 ## 3. IR Opcode 의미표 (Semantics Table)
@@ -129,7 +131,7 @@ export interface ExceptionEntry {
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
 | `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. |
-| `END_FINALLY` | `nextBlock` | `finally` 종료. 보류 중이던 `abruptKind`가 `THROW`/`RETURN`이면 재개, `NONE`이면 `nextBlock`으로 진행. |
+| `END_FINALLY` | `nextBlock` | `finally` 종료. 프레임의 **완료 스택**에서 레코드 `{ kind, value, targetBlock, resumeEntry }`를 pop한다. `NONE`이면 `nextBlock`으로 진행하고, `THROW`/`RETURN`이면 수행하며, `resumeEntry`가 다른 `finally`를 가리키면 같은 레코드를 그쪽으로 넘긴다. `finally` 안에서 발생한 새 중단은 새 레코드로 push되어 기존 것을 덮는다(`try{throw 1}finally{return 2}` → `2`). 근거는 [VM_REFERENCE.md](./VM_REFERENCE.md) §5. |
 
 ---
 

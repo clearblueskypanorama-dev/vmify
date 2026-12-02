@@ -30,7 +30,7 @@
 | **구현 기술 스택** | **TypeScript** (Node.js v26 + `pnpm` v11) + 고속 파서(`oxc-parser` 등) | npm·프론트엔드 번들러 직결, 추후 Wasm 직접 생성 가능 |
 | **MVP JS 문법 범위** | **ES6 핵심 + `async/await`** (AST Desugaring 선행, `strict` 모드 명시) | [IR.md](./IR.md) (`class`/`generator`는 2차, 양방향 외부 클로저 캡처는 Phase 2) |
 | **CSP & 동적 인스턴스화** | **CSP-Safe 기본**: Lv.1 동적 팩토리 + Lv.3 **불변 지문(`H`) DAG 체인** + `NodePool`(0→지연 스폰·`pins===0` LRU Wipe) + **2단계 서버 합성 API**(`prepareIR`/`synthesizeFromIR`) | [ADR-0001](./adr/0001-node-cache-key-invariant.md), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), `INV-C1` (클라이언트 Lv.2 `new Function` 및 `perCallDecode`는 Opt-in) |
-| **메쉬 백엔드 & 혼돈 수풀** | **Phase 2: 프리셋 유도 역할 아키타입(`fast`: `compute` / `balanced`: `compute`·`data`·`control` / `hardened`: 4종) × 가변 논리 노드 풀 + 혼돈의 수풀(Chaos Canopy)** → **Phase 2.5: `data`에 `StackBackend` 편입** | [ADR-0002](./adr/0002-mvp-backend-topology.md), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [IR.md](./IR.md) `VmBackend` 계약 |
+| **메쉬 백엔드 & 혼돈 수풀** | **Phase 2: 프리셋 유도 엔진(`fast`: 단일 통합 레지스터 / `balanced`: `compute`·`data`·`control` / `hardened`: 4종, `async` 미사용 시 제거) × 가변 논리 노드 풀 + 혼돈의 수풀(Chaos Canopy)** → **Phase 2.5: `data`에 `StackBackend` 편입** | [ADR-0002](./adr/0002-mvp-backend-topology.md), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [IR.md](./IR.md) §4.8·`VmBackend` 계약 |
 | **동기 파이버 기본값** | `fast`/`balanced`는 **단일 트램펄린** 기본, 동기 파이버 인터리빙은 **`hardened`/Opt-in 격리** | [ADR-0004](./adr/0004-sync-fiber-default-preset.md), `INV-T1~T4` |
 | **성능·크기 기준선** | **`1.0× = 비난독화 네이티브 JS`**, 현재 표는 **잠정 목표**이며 **Phase 1 스파이크(`G-1`) 실측 후 확정** | [ADR-0003](./adr/0003-spike-gate-and-budgets.md), [BENCH_GATES.md](./BENCH_GATES.md) |
 | **자기방어(안티디버깅)** | **탐지/대응 분리** — 비침습 기본(`passive`), 공격적 트랩은 `hardened` + `aggressiveTrap: true` 전용 | [THREAT_MODEL.md](./THREAT_MODEL.md) |
@@ -91,8 +91,8 @@ flowchart TD
 1. **프레임 배열 공유(Frame Sharing), 슬롯 퍼뮤테이션(Slot Permutation) 및 혼돈 브릿지**:
    - **프레임 배열 공유**: 단일 `CallFrame` 내 `slots[]` 배열을 메쉬 노드 간 공유한다. (재귀·병렬 호출 시에는 호출마다 독립된 `CallFrame`을 할당한다 — [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.)
    - **컴파일 타임 슬롯 퍼뮤테이션**: `fast`는 함수별 단일 물리 슬롯 배치 $\pi_{fn}(r)$로 `MESH_JUMP` 복사 비용 `0`을 유지하고, `balanced`/`hardened`는 노드별 독립 슬롯 배치 $\pi_k(r)$를 부여해 경계의 **혼돈 VM(Chaos Canopy)**이 $\pi_A \to \pi_B$ 재배치와 다음 목적지 산출을 수행한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md)).
-2. **역할 특화 파티셔닝(Edge-Closed Region) & 혼돈의 수풀(Chaos Canopy)**:
-   - 파티셔닝 단위는 **edge-closed region**([IR.md](./IR.md) §4.7)이며, 프리셋과 IR 사용량에 따라 역할 아키타입(`fast`: `compute` 단일 / `balanced`: `compute`·`data`·`control` / `hardened`: 4종, `async`는 조건부)에 배정한다. `loopDepth >= 1` 핫 루프 블록은 `compute` 노드에 응집해 루프 내부 `MESH_JUMP` 및 혼돈 VM 진입을 금지한다.
+2. **역할 특화 파티셔닝(Edge-Closed Region + Superset) & 혼돈의 수풀(Chaos Canopy)**:
+   - 파티셔닝 단위는 **edge-closed region**([IR.md](./IR.md) §4.7)이며, `fast`는 단일 통합 레지스터 엔진(사용 opcode 트리셰이킹)을 쓰고, `balanced`(`compute`·`data`·`control`, `isAsync` 시 최소 브릿지)·`hardened`(4종, `async` 기본 포함·`isAsync` 부재 시 제거)는 [IR.md](./IR.md) §4.8 완전 분할표를 기본 배정 힌트로 사용한다. 핫 루프(`loopDepth >= 1`) 및 region 응집을 위해 `(아키타입, 실제 사용 opcode)` 쌍 단위로 필요한 핸들러를 추가 포함(superset)해 루프 내부 `MESH_JUMP` 및 혼돈 VM 진입을 금지한다.
    - 전문화 VM들은 혼돈 VM의 존재를 전혀 모른 채 불투명 `MESH_JUMP(opaqueTicket)`만 라우터에 전달하며, 라우터가 경계에서 **교차 1회용 무상태**·비예외 순수 연산 기반의 기괴 ISA(`RingQueue-VM`, `SwapMix-VM`, Phase 3 `OISC`) 혼돈 VM을 투명하게 삽입한다.
 3. **물리 템플릿(소수) × 동적 논리 노드 풀(`NodePool`, 다수·가변) & `INV-C1` 체인**:
    - 물리 엔진 코드는 소수 아키타입 + 초소형 혼돈 마이크로 엔진으로 억제하고, **동일 아키타입 내 노드 간 차이는 데이터(`π_k`, opcode LUT, 암호화 슬라이스)로 한정**한다. 논리 노드 수 `K`는 프리셋별 범위(`fast` 1~2, `balanced` 4~16, `hardened` 8~32+)에서 `nodeCount` 상한 옵션을 먼저 노출하고 자동 결정식은 M2 실측 후 확정한다.
@@ -114,7 +114,7 @@ flowchart TD
 
 | 항목 | `fast` | `balanced` (기본값) | `hardened` |
 | :--- | :--- | :--- | :--- |
-| **물리 아키타입 / 논리 노드 수 (`K`)** | `compute` 단일 엔진 / **1~2 논리 노드** (`nodeCount` 상한 옵션) | `compute`·`data`·`control`(트리셰이킹) / **4~16 논리 노드** (`NodePool` LRU) | 4종(`async` 조건부) + 혼돈 / **8~32+ 논리 노드** (`NodePool` LRU+에폭) |
+| **물리 아키타입 / 논리 노드 수 (`K`)** | 단일 통합 레지스터 엔진 (사용 opcode 트리셰이킹) / **1~2 논리 노드** (`nodeCount` 상한 옵션) | `compute`·`data`·`control`(트리셰이킹, `isAsync` 시 최소 브릿지) / **4~16 논리 노드** (`NodePool` LRU) | 4종(`async` 기본 포함, `isAsync` 부재 시 제거) + 혼돈 / **8~32+ 논리 노드** (`NodePool` LRU+에폭) |
 | **슈퍼오퍼레이터** | 활성 (성능 최적화 중심) | 활성 (성능+난독화 균형) | 적극 활성 |
 | **동기 압축 (LZSS > 1KB)** | 활성 | 활성 | 활성 |
 | **고정 런타임 크기 (min+gzip, 잠정)** | **≤ 5 KB** | **5 ~ 10 KB** | 10 ~ 20 KB |
@@ -190,7 +190,7 @@ flowchart TD
 - **Phase 2 (`G-2`) — 역할 특화 아키타입 메쉬 + 혼돈의 수풀 + 동적 `NodePool` + 양방향 클로저 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [Round 3 검토](./reviews/2026-12-02-phase2-design.md))**
   - **M2.0 (메쉬 배선 격리 — `P2-1`)**: 2노드 메쉬, 단일 `π`, edge-closed region 분할 + 블록 참조 5종 재작성(`JMP`/`JMP_IF_FALSE`→`MESH_JUMP(nodeId, pc)`, `ExceptionEntry`, `finally`, `AWAIT`, `CALL` 반환 `(nodeId, pc)` 복원), 교차 JMP·예외·`finally`·`await` 차등 코퍼스 통과.
   - **M2.1 (패커·크기 게이트·직렬화 — `P2-5`/`P2-6`/`P2-7`)**: 동기 바이트코드 패커(`Varint → [>1KB LZSS] → Rolling XOR(H) → Base64`) 라운드트립/퍼즈, `obfuscate()` 고정 픽스처 3종 크기 게이트 및 프리셋별 상한 단정문 연결, 패스별 독립 서브시드(`deriveSubSeed`) 및 `PreparedModule`(`schemaVersion: 1`) JSON 왕복 바이트 동일성 검증.
-  - **M2.2 (아키타입 분할·`π_k`·경계 브릿지 — `P2-4`/`P2-8`)**: 프리셋 유도 역할 아키타입(`compute` 초소형 스위치 / `data` 키 블라인딩 스트림 / `control` 핸들러 컴포저 / `async` 조건부), 데이터 한정 논리 노드(`K` 실측 확정, `nodeCount` 상한), 노드별 슬롯 퍼뮤테이션(`π_k`) & ISA/피연산자 셔플, `INV-C1` DAG 정적 다이제스트 체인.
+  - **M2.2 (아키타입 분할·`π_k`·경계 브릿지·opcode 완전 분할 — `P2-4`/`P2-8`/`P2-10`)**: **`M2.2` 착수 조건으로 `OPS` 전 키 + `IrTerminator` 7종 1:1 아키타입 커버리지 테스트 추가**, 프리셋 유도 엔진(`fast` 단일 통합 레지스터 / `balanced` `compute`·`data`·`control` / `hardened` 4종) + `(아키타입, 실제 사용 opcode)` superset 트리셰이킹, 데이터 한정 논리 노드(`K` 실측 확정, `nodeCount` 상한), 노드별 슬롯 퍼뮤테이션(`π_k`) & ISA/피연산자 셔플, `INV-C1` DAG 정적 다이제스트 체인.
   - **M2.3 (Chaos Canopy v1 — `P2-3`)**: 교차 1회용 무상태 혼돈 VM(`RingQueue-VM` + `SwapMix-VM`, 전문화 VM 비인지, `π_A→π_B` 브릿지 & 동적 라우트 산출) 및 **혼돈 VM 우회 시 오동작 증명(DCE 불가 검증)**.
   - **M2.4 (`NodePool` — `P2-2`)**: 0→지연 스폰, 노드 단위 `pins: number` 수명 관리(`pins === 0` LRU Wipe, soft-cap 일시 초과, 재개 경로 `ensureNode` 불변식, `perCallDecode` `CallFrame` 격리).
   - **M2.5 (양방향 `env` 브릿지 & 2단계 API & `G-2` 종결 — `P2-9`)**: `ScopeGraph` 확인 외부 바인딩 전용 `env` 라이브 getter/setter 브릿지(`const` `TypeError` 테스트, 미지원 경계 거부), `prepareIR`/`synthesizeFromIR` 2단계 API, `G-2` 3축 최종 검증(`k-int-hash` 속도 회복, 프리셋별 크기 예산 확정, 2시드 해밍 거리/핸들러 비중복률/키 블라인딩 리포트).

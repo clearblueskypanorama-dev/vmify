@@ -84,7 +84,7 @@ IR Bytecode → Compact Varint 직렬화
 
 ### 3.2 크기·속도 예산 (`G-1` 속도 기준선 확정, 크기·다중 노드 수치는 `G-2` 실측 후 확정)
 
-> **Phase 1 기준선 실측 (`P2-5`/`P2-7`, 2026-12-02, Node v26.13.0, commit `51bef94`)**: 소형 루프 1개(`mode: 'full'`, `sourceType: 'module'`) 기준 `raw 5,113 B / min+gzip 1,805 B` (프리셋 차등 전). `fast ≤ 5 KB` 예산에서 이미 ~1.8 KB를 사용하므로, Phase 2 아키타입은 프리셋에서 유도하고(`fast`는 `compute` 단일 엔진) 미사용 아키타입·핸들러는 트리셰이킹한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §1).
+> **Phase 1 기준선 실측 (`P2-5`/`P2-7`, 2026-12-02, Node v26.13.0, commit `51bef94`)**: 소형 루프 1개(`mode: 'full'`, `sourceType: 'module'`) 기준 `raw 5,113 B / min+gzip 1,805 B` (프리셋 차등 전). `fast ≤ 5 KB` 예산에서 이미 ~1.8 KB를 사용하므로, `fast`는 **단일 통합 레지스터 엔진(사용 opcode 트리셰이킹)**으로 유지하고 `balanced`/`hardened`는 `(아키타입, 실제 사용 opcode)` 단위로 트리셰이킹한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §1).
 
 | 지표 | `fast` | `balanced` (기본) | `hardened` |
 | :--- | :---: | :---: | :---: |

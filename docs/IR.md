@@ -224,7 +224,34 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 | **`AWAIT`** | `resumeBlock` | 재개 목적지를 `(nodeId, pc)`로 확장하고, `await` 정지 중 해당 노드의 `pins`를 유지한다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.4). |
 | **`CALL` 반환** | `caller.slots[frame.retDst]` + `caller.pc` | `slots`는 프레임마다 독립이라 안전하다. 단, callee가 타 노드에서 실행·호핑한 뒤 복귀하므로 **`CallFrame`이 `caller.nodeId`와 `caller.pc`를 함께 보존·복원**하고 복귀 노드 pin을 확인한다. |
 
-3. **`G-2` 선행 게이트 (`M2.0`)**: 다중 `π_k`·아키타입·혼돈 수풀 도입 전에 **2노드 메쉬 + 단일 `π` + 교차 `JMP`/예외/`finally`/`await` 차등 코퍼스**로 위 5종 재작성 규칙을 먼저 검증한다.
+3. **핫 루프·Region 응집용 Superset 핸들러 규칙 (`P2-10`)**:
+   - §4.8의 아키타입 매핑은 **기본 배정 힌트**다. 예를 들어 `for (...) { s = (s + obj.x) | 0 }`처럼 핫 루프 내부에 `compute`(`ADD_I32`)와 `data`(`GET_PROP`)가 섞인 경우, 정적 1:1 매핑을 강제하면 루프 내부에 `MESH_JUMP`가 생겨 [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §2-4("핫 루프 내 `MESH_JUMP` 금지")와 정면 충돌한다.
+   - 따라서 파티셔너는 핫 루프(`loopDepth >= 1`) 및 edge-closed region을 단일 노드에 응집하기 위해 그 노드의 엔진에 **해당 region이 실제 사용하는 opcode 핸들러를 추가 포함(superset)**할 수 있다.
+   - **트리셰이킹 단위는 아키타입이 아니라 `(아키타입, 실제 사용 opcode)` 쌍**이다.
+4. **`G-2` 선행 게이트 (`M2.0`)**: 다중 `π_k`·아키타입·혼돈 수풀 도입 전에 **2노드 메쉬 + 단일 `π` + 교차 `JMP`/예외/`finally`/`await` 차등 코퍼스**로 위 5종 재작성 규칙을 먼저 검증한다.
+
+### 4.8 아키타입별 Opcode·Terminator 완전 분할표 (`P2-10`)
+
+`packages/core/src/isa/spec.ts`의 `OPS` **87개(`id 0..86`)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 93개**)을 서로소(disjoint)로 분할한다.
+
+- **축 분리 규칙**: `OPS`와 `IrTerminator`의 교집합 5종(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`)은 중복 계상을 막기 위해 **`IrTerminator` 축에만** 표기한다.
+  - 비-종료 `OPS` = **82개** (`OPS` 87 − 교집합 5)
+  - `IrOp` 전용(아직 `OPS` 미하강) = **4개** (`VOID`, `INSTANCEOF`, `GET_KEYS`, `NEW_TARGET`)
+  - `IrTerminator` = **7종** (교집합 5 + IR 전용 2 [`MESH_JUMP`, `END_FINALLY`])
+  - 서로소 합계 = **82 + 4 + 7 = 93** (누락 0, 중복 0)
+
+| 주 아키타입 | 비-종료 `OPS` (82) | `IrOp` 전용 (4) | `IrTerminator` (7) | 소계 |
+| :--- | :--- | :--- | :--- | :---: |
+| **`compute`** | `CONST`, `MOV`, `INC`, `DEC`, `POST_INC`, `POST_DEC`, `ADD_I32`, `SUB_I32`, `MUL_I32`, `IMUL32`, `ADD_ANY`, `SUB_ANY`, `MUL_ANY`, `DIV_ANY`, `MOD_ANY`, `POW_ANY`, `BIT_AND`, `BIT_OR`, `BIT_XOR`, `SHL`, `SHR`, `USHR`, `LT`, `LTE`, `GT`, `GTE`, `SEQ`, `EQ`, `NEQ`, `SNEQ`, `NEG`, `POS`, `NOT`, `BIT_NOT`, `TYPEOF`, `LEN`, `LOAD_IDX`, `JLT`, `JGT`, `JSEQ`, `JBITNZ`, `XOR_USHR`, `ROTL`, `ADD_JMP` (44) | `VOID` (1) | `JMP`, `JMP_IF_FALSE` (2) | **47** |
+| **`data`** | `OBJ_NEW`, `ARR_NEW`, `GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`, `ARRAY_REST`, `OBJECT_REST`, `NEW_REGEXP` (11) | `INSTANCEOF`, `GET_KEYS` (2) | *(없음)* (0) | **13** |
+| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS` (26) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **31** |
+| **`async`** | `REQUIRE_OBJECT` (1) | *(없음)* (0) | `AWAIT` (1) | **2** |
+
+- **프리셋별 적용**:
+  - `fast`: 아키타입 분할 없이 **단일 통합 레지스터 엔진**이 실제 사용 opcode 전부를 하나의 `switch`에 트리셰이킹해 실행한다(Phase 1 기준선과 정합).
+  - `balanced`: `compute` + `data` + `control` + §4.7 superset 규칙 (`isAsync` 존재 시 최소 비동기 브릿지만 트리셰이킹).
+  - `hardened`: 4종 (`async` 기본 포함, `isAsync` 부재 시 트리셰이킹) + §4.7 superset 규칙.
+- **`M2.2` 착수 조건 (커버리지 테스트)**: `packages/core/test/`에 `OPS`의 모든 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 테스트를 둔다(누락·중복 시 빌드/테스트 실패).
 
 ---
 

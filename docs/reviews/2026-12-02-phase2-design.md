@@ -1,7 +1,7 @@
 # Phase 2 설계 검토 (Round 3)
 
 **심각도**: [CRITIQUE.md §0](../CRITIQUE.md) 정의를 그대로 쓴다 (`C`/`H`/`M`/`L`).
-**상태**: 10건 등록 — 9건 `반영`, 1건 `열림`(`P2-10`). 구성: **C 2 / H 5 / M 3**. 마일스톤 `M2.0`~`M2.5` 재정렬은 채택됨.
+**상태**: 10건 등록 — 전건 `반영` (`P2-1`~`P2-10`, 2026-12-02 설계 문서 반영 완료). 구성: **C 2 / H 5 / M 3**. 마일스톤 `M2.0`~`M2.5` 재정렬은 채택됨.
 **대상**:
 - [ADR-0005](../adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 노드 풀·2단계 API) — 작업 트리 개정안
 - [SPEC.md](../SPEC.md) §2 표, §3 다이어그램·§3.1, §4 프리셋 표, Phase 2 절 — 작업 트리 개정안
@@ -44,7 +44,7 @@ ADR-0005의 방향은 타당하다. 고정 노드 수와 단순 Hot/Cold 이분�
 | **P2-7** | M | 측정기는 `packages/bench`에 있으나 `obfuscate` 산출물·프리셋 상한에 연결되지 않았다 | 반영 ([BENCH_GATES.md §3.3](../BENCH_GATES.md), `M2.1`) |
 | **P2-8** | M | `Lv.1/2/3`(ADR-0001)과 `Lv.A/B/C`(ADR-0005) 두 체계가 같은 표에서 혼용된다 | 반영 (`Lv.A/B/C` 폐기·설명적 명칭 통일) |
 | **P2-9** | M | `env` 라이브 getter 브리지가 미해결 식별자·`delete`/`typeof`/`in`에서 네이티브와 달라진다 | 반영 ([IR.md §4.4](../IR.md), `M2.5`) |
-| **P2-10** | H | 아키타입 담당 연산이 86 opcode + 7 terminator의 완전 분할이 아니다. `fast`는 `control` 없이 `CALL`/`RET`/`MESH_JUMP`를 실행할 수 없다 | **열림** (`M2.2` 착수 조건) |
+| **P2-10** | H | 아키타입 담당 연산이 86 opcode + 7 terminator의 완전 분할이 아니다. `fast`는 `control` 없이 `CALL`/`RET`/`MESH_JUMP`를 실행할 수 없다 | 반영 ([IR.md §4.7·§4.8](../IR.md), [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md), `M2.2`) |
 
 ---
 
@@ -292,7 +292,7 @@ ADR-0005에 매핑표를 넣거나, 새 체계를 폐기하고 기존 `Lv.1/2/3`
 
 ### P2-10. 아키타입 담당 연산의 완전 분할 부재 — `fast`가 `control` 없이 호출을 실행할 수 없다
 
-**심각도**: H · **상태**: 열림
+**심각도**: H · **상태**: 반영 (2026-12-02)
 
 **근거**: [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md) 표·프리셋 요약(29~39행), [SPEC.md §4.1](../SPEC.md), `packages/core/src/isa/spec.ts`(opcode 86개), `packages/core/src/ir/types.ts:98-105`(terminator 7종)
 
@@ -315,6 +315,11 @@ M2.2 파티셔너가 opcode를 만날 때 배정 규칙이 없으면 임의 엔�
 2. [IR.md](../IR.md)에 **opcode 86개 + terminator 7종 전체 → 아키타입 매핑표**를 추가한다. "표에 없음"이 곧 "미배정"이 되지 않게 한다.
 3. `packages/core/test/`에 커버리지 테스트를 둔다: `Op`의 모든 키와 `IrTerminator['op']` 전건이 **정확히 하나**의 아키타입에 배정되었는지 검사한다(ISA `assertNever`와 같은 방식). **`M2.2` 착수 조건**으로 건다.
 4. `async` 문구를 정리한다: `hardened` 기본 포함, `isAsync` 부재 시 트리셰이킹, `fast`/`balanced`는 최소 비동기 브릿지만.
+
+**반영 결과 (2026-12-02)**:
+- `packages/core/src/isa/spec.ts`·`src/ir/types.ts` 키 순회 검증으로 정확한 서로소 분할 확정: `OPS`는 총 **87개(`id 0..86`, 54행에 `CALL_DIRECT`와 `JMP`가 같은 줄에 병기되어 줄 수 기준 86과 차이 발생)**이며 `IrTerminator` 교집합 5종(`JMP`/`JMP_IF_FALSE`/`RET`/`THROW`/`AWAIT`)을 `IrTerminator` 축에만 배치해 **비-종료 `OPS` 82 + `IrOp` 전용 4(`VOID`/`INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`) + `IrTerminator` 7 = 서로소 93**(누락 0, 중복 0)을 [IR.md §4.8](../IR.md)에 확정했다(`LOAD`/`STORE`/`TYPEOF_GLOBAL`은 `control` 배치).
+- [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md)과 [IR.md §4.7](../IR.md)에 **핫 루프·region 응집용 superset 규칙**("(아키타입, 실제 사용 opcode) 쌍 단위 트리셰이킹")을 추가하고, `fast`를 "단일 통합 레지스터 엔진(사용 opcode 트리셰이킹)"으로, `async`를 "`hardened` 기본 포함·`isAsync` 부재 시 제거, `fast`/`balanced`는 `isAsync` 시 최소 브릿지"로 통일했다.
+- [SPEC.md §5](../SPEC.md) `M2.2` 착수 조건에 `OPS` 전 키 + `IrTerminator['op']` 전건 1:1 아키타입 커버리지 테스트를 추가했다.
 
 ---
 

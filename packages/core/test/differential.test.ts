@@ -420,6 +420,61 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'catch array pattern',
     code: 'try { throw [4, 5]; } catch ([a, b]) { out = a + b; }',
   },
+
+  // for-of
+  { name: 'for-of sums an array', code: 'let s = 0; for (const v of [1, 2, 3]) s += v; out = s;' },
+  {
+    name: 'for-of iterates a string',
+    code: 'let s = ""; for (const ch of "ab") s += ch + ","; out = s;',
+  },
+  {
+    name: 'for-of break stops the loop',
+    code: 'let s = 0; for (const v of [1, 2, 3]) { if (v === 2) break; s += v; } out = s;',
+  },
+  {
+    name: 'for-of continue skips an element',
+    code: 'let s = 0; for (const v of [1, 2, 3]) { if (v === 2) continue; s += v; } out = s;',
+  },
+  {
+    name: 'for-of over an empty array',
+    code: 'let s = 0; for (const v of []) s += v; out = s;',
+  },
+  {
+    name: 'for-of let binding keeps the last value',
+    code: 'let last = 0; for (let v of [1, 2, 3]) last = v; out = last;',
+  },
+  {
+    name: 'for-of destructures each element',
+    code: 'let s = 0; for (const [a, b] of [[1, 2], [3, 4]]) s += a * b; out = s;',
+  },
+  {
+    name: 'for-of object pattern with a default',
+    code: 'let s = ""; for (const { k, v = 1 } of [{ k: "a" }, { k: "b", v: 2 }]) s += k + v; out = s;',
+  },
+  {
+    name: 'for-of gives each iteration its own binding',
+    code: 'let fns = []; for (const v of [1, 2, 3]) { fns[fns.length] = () => v; } out = fns[0]() + "," + fns[1]() + "," + fns[2]();',
+  },
+  {
+    name: 'nested for-of loops',
+    code: 'let s = 0; for (const a of [1, 2]) { for (const b of [10, 20]) s += a * b; } out = s;',
+  },
+  {
+    name: 'for-of assigns to an existing binding',
+    code: 'let x = 0; for (x of [5]) { } out = x;',
+  },
+  {
+    name: 'for-of iterates a native Map',
+    code: 'let s = 0; for (const [k, v] of new Map([[1, 2], [3, 4]])) s += k + v; out = s;',
+  },
+  {
+    name: 'for-of head binding is in TDZ for the iterable',
+    code: 'try { for (const x of [x]) { } } catch (e) { out = e.constructor.name; }',
+  },
+  {
+    name: 'undefined read after a branch that first used it',
+    code: 'let i = 0; while (i < 1) { let x = undefined; i++; } out = undefined;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

@@ -155,6 +155,7 @@ flowchart TD
   - **async/await 완료(2026-12-02):** `async function` 선언과 `await` 식을 지원한다. `AWAIT`는 프레임을 정지시키고 `Promise.resolve(v).then(...)`이 재개하며, async 호출은 동기 접두부를 그대로 실행한 뒤 Promise를 반환한다. 미처리 throw는 반환된 Promise를 거부한다. async 화살표·함수 표현식은 함수 표현식 lowering과 함께 후속 조각으로 남긴다.
   - **함수 표현식·화살표 완료(2026-12-02):** 익명 함수 표현식과 화살표를 지원한다. 화살표는 생성 시점 `this`를 클로저에 보관해 호출 시 사용하며, async 화살표도 동작한다. named function expression은 평가마다 이름 셀을 만들어야 해서 명시적으로 거부한다.
   - **구조분해 완료(2026-12-02):** 변수 선언·함수 매개변수·`catch` 매개변수의 객체/배열 패턴과 기본값을 지원한다. 매개변수는 단순 식별자면 기존 슬롯 레이아웃을 유지하고, 패턴/기본값이 있으면 인자 슬롯을 staging으로 써서 프롤로그에서 순서대로 구조분해한다(늦은 매개변수는 TDZ). 배열 패턴은 이터레이터가 아니라 인덱스 접근이다. rest와 대입 구조분해는 명시적으로 거부한다.
+  - **`for-of` 완료(2026-12-02):** `iterable[Symbol.iterator]()`를 얻어 `next()` 루프를 IR 블록으로 내린다. 요소는 기존 패턴 lowering으로 바인딩하고, 캡처되는 반복 바인딩은 반복마다 새 셀을 만든다. `break`/예외로 빠질 때 `iterator.return()`은 부르지 않는다(명시적 한계). `for await`, 멤버·패턴 대입 대상은 거부한다.
   - **클로저 완료(2026-12-02):** 캡처된 바인딩은 1-슬롯 셀로 승격한다. `CELL_NEW`/`CELL_GET`/`CELL_SET`/`MAKE_CLOSURE`로 캡처 체인을 전달하고, 중간 함수도 셀을 나른다. `for (let)`의 반복 바인딩은 update 직전에 새 셀을 만들어 클로저가 본 값을 보존하며, `continue`가 그 지점으로 간다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).

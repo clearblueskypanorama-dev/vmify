@@ -7,9 +7,9 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * Supported: expressions, variables and TDZ, control flow, objects/arrays,
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
- * arrows, and destructuring in declarations, parameters and `catch`. Rest
- * elements, assignment destructuring, named function expressions, classes,
- * `for-of` and template literals are rejected with `UnsupportedSyntaxError`.
+ * arrows, destructuring in declarations, parameters and `catch`, and `for-of`.
+ * Rest elements, assignment destructuring, named function expressions, classes,
+ * `for await` and template literals are rejected with `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -124,6 +124,7 @@ class FunctionBuilder {
   private readonly finallyStack: AstNode[] = [];
   private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
+  private undefinedBlock: number | null = null;
   private isAsync = false;
   private isArrow = false;
   /** Parameters destructured by the prologue; they start in TDZ until written. */
@@ -240,13 +241,18 @@ class FunctionBuilder {
   }
 
   private undefinedSlot(): number {
+    const constIdx = this.module.addConstant({ kind: 'undefined' });
     if (this.undefinedRegister === null) {
       this.undefinedRegister = this.alloc();
-      this.emit({
-        op: 'CONST',
-        dst: this.undefinedRegister,
-        constIdx: this.module.addConstant({ kind: 'undefined' }),
-      });
+      this.emit({ op: 'CONST', dst: this.undefinedRegister, constIdx });
+      this.undefinedBlock = this.current.id;
+      return this.undefinedRegister;
+    }
+    // The register is shared, so a block that reads it on a fresh path needs its
+    // own definition; otherwise the read is not dominated by the first CONST.
+    if (this.undefinedBlock !== this.current.id) {
+      this.emit({ op: 'CONST', dst: this.undefinedRegister, constIdx });
+      this.undefinedBlock = this.current.id;
     }
     return this.undefinedRegister;
   }
@@ -351,6 +357,19 @@ class FunctionBuilder {
     this.emit({ op: 'MOV', dst: this.slotFor(binding), src: value });
   }
 
+  /**
+   * Writes a `for-of` head binding. A per-iteration binding gets a brand new
+   * cell so closures from earlier iterations keep the value they saw.
+   */
+  private writeTarget(binding: BindingInfo, value: number, fresh: boolean): void {
+    const cell = this.cellSlots.get(binding.id);
+    if (fresh && cell !== undefined && binding.perIteration) {
+      this.emit({ op: 'CELL_NEW', dst: cell, initSrc: value });
+      return;
+    }
+    this.writeBinding(binding, value);
+  }
+
   private scopeAt(node: AstNode, kind: 'block' | 'function' | 'catch'): number | undefined {
     const start = startOf(node);
     return this.scopes.scopes.find((entry) => entry.kind === kind && entry.start === start)?.id;
@@ -421,6 +440,9 @@ class FunctionBuilder {
         return;
       case 'ForStatement':
         this.lowerFor(node);
+        return;
+      case 'ForOfStatement':
+        this.lowerForOf(node);
         return;
       case 'BreakStatement':
       case 'ContinueStatement': {
@@ -744,6 +766,141 @@ class FunctionBuilder {
     this.currentScopeId = previousScope;
   }
 
+  /**
+   * `for (x of iterable)` through the iterator protocol.
+   *
+   * The iterator is obtained once; `next()` is looked up through `CALL_METHOD`
+   * on every step. Leaving the loop early does not call `iterator.return()`,
+   * which is a known divergence from native semantics.
+   */
+  private lowerForOf(node: AstNode): void {
+    if (node.await === true) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'for await');
+    }
+    const right = asNode(node.right);
+    const left = asNode(node.left);
+    if (right === undefined || left === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'for-of needs a head and an iterable');
+    }
+
+    const previousScope = this.currentScopeId;
+    const loopScope = this.scopeAt(node, 'block');
+    // The head bindings exist in TDZ while the iterable expression runs, so
+    // `for (const x of [x])` throws like native code.
+    if (loopScope !== undefined) this.initializeScope(loopScope);
+    const iterable = this.lowerExpression(right);
+
+    const builtinSymbol = this.alloc();
+    this.emit({
+      op: 'LOAD_GLOBAL',
+      dst: builtinSymbol,
+      nameConstIdx: this.module.addConstant({ kind: 'string', value: 'Symbol' }),
+    });
+    const iteratorKey = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: iteratorKey,
+      obj: builtinSymbol,
+      key: this.constantSlot({ kind: 'string', value: 'iterator' }),
+    });
+    const iterator = this.alloc();
+    this.emit({
+      op: 'CALL_METHOD',
+      dst: iterator,
+      obj: iterable,
+      key: iteratorKey,
+      argCount: 0,
+      argStartSlot: this.contiguous([]),
+    });
+
+    const testBlock = this.createBlock();
+    const bodyBlock = this.createBlock();
+    const exitBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = testBlock;
+    this.reachable = true;
+    const step = this.alloc();
+    this.emit({
+      op: 'CALL_METHOD',
+      dst: step,
+      obj: iterator,
+      key: this.constantSlot({ kind: 'string', value: 'next' }),
+      argCount: 0,
+      argStartSlot: this.contiguous([]),
+    });
+    const done = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: done,
+      obj: step,
+      key: this.constantSlot({ kind: 'string', value: 'done' }),
+    });
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: done,
+      thenBlock: exitBlock.id,
+      elseBlock: bodyBlock.id,
+    });
+
+    this.current = bodyBlock;
+    this.reachable = true;
+    const element = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: element,
+      obj: step,
+      key: this.constantSlot({ kind: 'string', value: 'value' }),
+    });
+    this.currentScopeId = loopScope ?? previousScope;
+    this.lowerForOfHead(left, element, loopScope);
+
+    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    const body = asNode(node.body);
+    if (body !== undefined) this.lowerStatement(body);
+    this.loops.pop();
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = exitBlock;
+    this.reachable = true;
+    this.currentScopeId = previousScope;
+  }
+
+  private lowerForOfHead(left: AstNode, value: number, loopScope: number | undefined): void {
+    if (left.type !== 'VariableDeclaration') {
+      if (left.type !== 'Identifier') {
+        throw new UnsupportedSyntaxError(left.type, startOf(left), 'for-of target must be an identifier');
+      }
+      const reference = this.references.get(startOf(left));
+      if (reference === undefined || reference.bindingId === null) {
+        throw new UnsupportedSyntaxError(left.type, startOf(left), 'for-of assignment needs a resolvable binding');
+      }
+      const binding = this.bindings.get(reference.bindingId);
+      if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
+      if (binding.kind === 'const') {
+        throw new UnsupportedSyntaxError(left.type, startOf(left), 'const reassignment needs a runtime TypeError');
+      }
+      this.writeBinding(binding, value);
+      return;
+    }
+
+    const kind = left.kind;
+    if (kind !== 'var' && kind !== 'let' && kind !== 'const') {
+      throw new UnsupportedSyntaxError(left.type, startOf(left), `declaration kind ${String(kind)}`);
+    }
+    const scopeId = kind === 'var' ? this.scopeId : (loopScope ?? this.currentScopeId);
+    for (const declarator of asNodes(left.declarations)) {
+      const id = asNode(declarator.id);
+      if (id === undefined) {
+        throw new UnsupportedSyntaxError(left.type, startOf(left), 'missing for-of binding');
+      }
+      if (asNode(declarator.init) !== undefined) {
+        throw new UnsupportedSyntaxError(left.type, startOf(left), 'for-of binding initializer');
+      }
+      this.lowerPattern(id, value, scopeId, true);
+    }
+  }
+
   private currentScopeId = 0;
 
   private lowerVariableDeclaration(node: AstNode): void {
@@ -785,18 +942,18 @@ class FunctionBuilder {
    * arrays, strings and array-likes match, arbitrary iterables do not. Rest
    * elements need a length loop and are rejected for now.
    */
-  private lowerPattern(pattern: AstNode, value: number, scopeId: number): void {
+  private lowerPattern(pattern: AstNode, value: number, scopeId: number, fresh = false): void {
     switch (pattern.type) {
       case 'Identifier': {
         const binding = this.bindingByName(scopeId, String(pattern.name));
         if (binding === undefined) {
           throw new UnsupportedSyntaxError(pattern.type, startOf(pattern), `no binding for ${String(pattern.name)}`);
         }
-        this.writeBinding(binding, value);
+        this.writeTarget(binding, value, fresh);
         return;
       }
       case 'AssignmentPattern': {
-        this.lowerPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), scopeId);
+        this.lowerPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), scopeId, fresh);
         return;
       }
       case 'ObjectPattern': {
@@ -817,7 +974,7 @@ class FunctionBuilder {
           if (target === undefined) {
             throw new UnsupportedSyntaxError(property.type, startOf(property), 'missing pattern target');
           }
-          this.lowerPattern(target, held, scopeId);
+          this.lowerPattern(target, held, scopeId, fresh);
         }
         return;
       }
@@ -837,7 +994,7 @@ class FunctionBuilder {
             obj: value,
             key: this.constantSlot({ kind: 'number', value: index }),
           });
-          this.lowerPattern(element, held, scopeId);
+          this.lowerPattern(element, held, scopeId, fresh);
         }
         return;
       }

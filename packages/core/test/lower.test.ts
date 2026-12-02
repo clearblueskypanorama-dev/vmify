@@ -196,7 +196,14 @@ describe('lowering: unsupported syntax', () => {
 
   it('rejects constructs outside the v0 subset', () => {
     expect(unsupported('switch (1) { default: out = 1; }')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('class C {}')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C extends Object {}')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C { x = 1; }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C { #m() {} }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C { get x() { return 1; } }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C { static {} }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('class C { m() { return super.x; } }')).toBeInstanceOf(
+      UnsupportedSyntaxError,
+    );
     expect(unsupported('for ([a, ...rest] of [[1]]) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('async function f() { for await (const x of []) {} }')).toBeInstanceOf(
       UnsupportedSyntaxError,

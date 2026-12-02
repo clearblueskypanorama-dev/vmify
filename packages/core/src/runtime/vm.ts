@@ -43,6 +43,8 @@ interface Frame {
   pc: number;
   retDst: number;
   thisVal: unknown;
+  /** Instance created by `new`; a constructor return value replaces it only when object-like. */
+  constructTarget: unknown;
 }
 
 interface AsyncCapability {
@@ -94,6 +96,29 @@ export class VmClosure {
     /** Creation-time `this`, used when this closure is an arrow function. */
     readonly thisVal: unknown = undefined,
   ) {}
+}
+
+/**
+ * A class value: the optional VM constructor closure plus the prototype that
+ * `new` instances inherit from. `prototype` and `name` are real properties so
+ * `GET_PROP`/`SET_PROP` reach them without extra opcodes.
+ */
+export class VmClass {
+  readonly prototype: Record<PropertyKey, unknown>;
+
+  constructor(
+    readonly ctor: VmClosure | null,
+    readonly name: string,
+  ) {
+    const prototype: Record<PropertyKey, unknown> = {};
+    Object.defineProperty(prototype, 'constructor', {
+      value: this,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    this.prototype = prototype;
+  }
 }
 
 /** Mutable 1-slot box for a captured binding. */
@@ -170,6 +195,7 @@ function makeFrame(
   retDst: number,
   thisVal: unknown = undefined,
   cells: readonly Cell[] = [],
+  constructTarget: unknown = undefined,
 ): Frame {
   const fn = context.program.functions[fnId];
   if (fn === undefined) {
@@ -193,7 +219,7 @@ function makeFrame(
   for (let i = 0; i < installed; i++) {
     slots[fn.capturedSlots[i]!] = cells[i];
   }
-  return { fn, slots, pc: 0, retDst, thisVal };
+  return { fn, slots, pc: 0, retDst, thisVal, constructTarget };
 }
 
 function drive(
@@ -214,11 +240,12 @@ function drive(
     retDst: number,
     thisVal: unknown = undefined,
     cells: readonly Cell[] = [],
+    constructTarget: unknown = undefined,
   ): Frame => {
     if (frames.length >= context.maxCallDepth) {
       throw new RangeError('Maximum call stack size exceeded');
     }
-    const frame = makeFrame(context, fnId, fnArgs, retDst, thisVal, cells);
+    const frame = makeFrame(context, fnId, fnArgs, retDst, thisVal, cells, constructTarget);
     frames.push(frame);
     return frame;
   };
@@ -488,19 +515,42 @@ function drive(
         pc += 5;
         break;
       }
+      case Op.MAKE_CLASS: {
+        const ctor = slots[code[pc + 2]!];
+        const name = consts[code[pc + 3]!] as string;
+        slots[code[pc + 1]!] = new VmClass(ctor as VmClosure | null, name);
+        pc += 4;
+        break;
+      }
       case Op.NEW: {
         const dst = code[pc + 1]!;
         const ctor = slots[code[pc + 2]!];
         const argCount = code[pc + 3]!;
         const argStart = code[pc + 4]!;
+        const callArgs: unknown[] = [];
+        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         if (ctor instanceof VmClosure) {
           throw new TypeError('constructing virtualized functions is not supported yet');
+        }
+        if (ctor instanceof VmClass) {
+          const instance = Object.create(ctor.prototype) as object;
+          if (ctor.ctor === null) {
+            slots[dst] = instance;
+            pc += 5;
+            break;
+          }
+          frame.pc = pc + 5;
+          frame = enter(ctor.ctor.fnId, callArgs, dst, instance, ctor.ctor.cells, instance);
+          code = frame.fn.code;
+          consts = frame.fn.consts;
+          slots = frame.slots;
+          thisVal = frame.thisVal;
+          pc = 0;
+          break;
         }
         if (typeof ctor !== 'function') {
           throw new TypeError(`${String(ctor)} is not a constructor`);
         }
-        const callArgs: unknown[] = [];
-        for (let i = 0; i < argCount; i++) callArgs.push(slots[argStart + i]);
         slots[dst] = Reflect.construct(ctor as new (...args: unknown[]) => unknown, callArgs);
         pc += 5;
         break;
@@ -564,7 +614,12 @@ function drive(
         break;
       }
       case Op.RET: {
-        const value = slots[code[pc + 1]!];
+        let value = slots[code[pc + 1]!];
+        if (frame.constructTarget !== undefined) {
+          // `new` keeps the fresh instance unless the constructor returns an object.
+          const objectLike = value !== null && (typeof value === 'object' || typeof value === 'function');
+          if (!objectLike) value = frame.constructTarget;
+        }
         frames.pop();
         const caller = frames[frames.length - 1];
         if (caller === undefined) {
@@ -672,10 +727,12 @@ function drive(
       }
       case Op.TYPEOF: {
         const source = code[pc + 2]!;
-        if (slots[source] === TDZ) {
+        const value = slots[source];
+        if (value === TDZ) {
           throw new ReferenceError('Cannot access a binding before initialization');
         }
-        slots[code[pc + 1]!] = typeof slots[source];
+        slots[code[pc + 1]!] =
+          value instanceof VmClosure || value instanceof VmClass ? 'function' : typeof value;
         pc += 3;
         break;
       }

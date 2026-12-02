@@ -217,6 +217,9 @@ function emitOp(
     case 'NEW':
       assembler.construct(op.dst, op.ctor, op.argCount, op.argStartSlot);
       return;
+    case 'MAKE_CLASS':
+      assembler.makeClass(op.dst, op.ctor, requireName(module, op.nameConstIdx, fn, blockId));
+      return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);
   }

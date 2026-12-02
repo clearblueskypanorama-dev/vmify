@@ -158,6 +158,7 @@ flowchart TD
   - **`for-of` 완료(2026-12-02):** `iterable[Symbol.iterator]()`를 얻어 `next()` 루프를 IR 블록으로 내린다. 요소는 기존 패턴 lowering으로 바인딩하고, 캡처되는 반복 바인딩은 반복마다 새 셀을 만든다. `break`/예외로 빠질 때 `iterator.return()`은 부르지 않는다(명시적 한계). `for await`, 멤버·패턴 대입 대상은 거부한다.
   - **템플릿 리터럴 완료(2026-12-02):** cooked quasi 상수와 보간 식을 `ADD_ANY`로 왼쪽부터 연결한다. 빈 quasi도 생략하지 않아 마지막 식이 항상 문자열로 강제된다. 태그드 템플릿은 문자열 배열·raw를 만들어야 해서 거부한다.
   - **대입 구조분해 완료(2026-12-02):** `[a, b] = x`, `({ a } = o)`, 중첩·기본값·멤버 대상을 지원한다. RHS를 먼저 평가하고 대상 참조를 왼쪽부터 기록하며, 패턴 순회는 선언·매개변수와 공유한다. `for-of` 헤드의 멤버·패턴 대입 대상도 열렸다.
+  - **클래스 완료(2026-12-02):** 기본 `class` 선언·표현식, 생성자, 프로토타입·정적 메서드, 계산된 키, 내부 이름 바인딩을 지원한다. 전용 `VmClass` 값과 `MAKE_CLASS` opcode를 추가했고, `new`가 인스턴스를 만들어 VM 생성자를 실행한다. `typeof`는 `VmClass`/`VmClosure`를 `"function"`으로 본다. `extends`/`super`, 필드, `#private`, getter/setter, static 블록은 거부한다.
   - **클로저 완료(2026-12-02):** 캡처된 바인딩은 1-슬롯 셀로 승격한다. `CELL_NEW`/`CELL_GET`/`CELL_SET`/`MAKE_CLOSURE`로 캡처 체인을 전달하고, 중간 함수도 셀을 나른다. `for (let)`의 반복 바인딩은 update 직전에 새 셀을 만들어 클로저가 본 값을 보존하며, `continue`가 그 지점으로 간다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).

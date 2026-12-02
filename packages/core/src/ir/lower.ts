@@ -8,9 +8,10 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
  * arrows, destructuring in declarations, parameters, `catch` and assignment,
- * `for-of` and template literals. Rest elements, named function expressions,
- * tagged templates, classes and `for await` are rejected with
- * `UnsupportedSyntaxError`.
+ * `for-of`, template literals and basic classes. Rest elements, named function
+ * expressions, tagged templates, class inheritance (`extends`/`super`), class
+ * fields, private members, getter/setter, static blocks and `for await` are
+ * rejected with `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -390,6 +391,9 @@ class FunctionBuilder {
       case 'EmptyStatement':
         return;
       case 'FunctionDeclaration':
+        return;
+      case 'ClassDeclaration':
+        this.lowerClass(node, true);
         return;
       case 'BlockStatement': {
         const blockScope = this.scopeAt(node, 'block');
@@ -1120,6 +1124,8 @@ class FunctionBuilder {
         this.functionValue(fnId, dst);
         return dst;
       }
+      case 'ClassExpression':
+        return this.lowerClass(node, false);
       case 'ObjectExpression':
         return this.lowerObject(node);
       case 'ArrayExpression':
@@ -1606,6 +1612,148 @@ class FunctionBuilder {
     const dst = this.alloc();
     this.emit({ op: 'NEW', dst, ctor, argCount: values.length, argStartSlot: argStart });
     return dst;
+  }
+
+  private lowerClass(node: AstNode, isDeclaration: boolean): number {
+    if (asNode(node.superClass) !== undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'class inheritance');
+    }
+    const body = asNode(node.body);
+    if (body === undefined || body.type !== 'ClassBody') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing class body');
+    }
+    const members = asNodes(body.body);
+    const id = asNode(node.id);
+    const className = id === undefined ? '' : String(id.name);
+    const outerScope = this.currentScopeId;
+
+    // Validate the whole member list before emitting anything, so an
+    // unsupported member never leaves a half-built class in the IR.
+    let constructorMember: AstNode | undefined;
+    for (const member of members) {
+      if (member.type === 'PropertyDefinition') {
+        throw new UnsupportedSyntaxError(member.type, startOf(member), 'class field');
+      }
+      if (member.type === 'StaticBlock') {
+        throw new UnsupportedSyntaxError(member.type, startOf(member), 'static block');
+      }
+      if (member.type !== 'MethodDefinition') {
+        throw new UnsupportedSyntaxError(member.type, startOf(member), 'unsupported class member');
+      }
+      const kind = String(member.kind);
+      if (kind === 'get' || kind === 'set') {
+        throw new UnsupportedSyntaxError(member.type, startOf(member), `${kind}ter method`);
+      }
+      const key = asNode(member.key);
+      if (key !== undefined && key.type === 'PrivateIdentifier') {
+        throw new UnsupportedSyntaxError(key.type, startOf(key), 'private class member');
+      }
+      if (kind === 'constructor') {
+        if (constructorMember !== undefined) {
+          throw new UnsupportedSyntaxError(member.type, startOf(member), 'duplicate constructor');
+        }
+        constructorMember = member;
+      }
+    }
+
+    const classScope = this.scopes.scopes.find(
+      (entry) => entry.kind === 'class' && entry.start === startOf(node),
+    )?.id;
+    if (classScope === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing class scope');
+    }
+
+    const previousScope = this.currentScopeId;
+    this.currentScopeId = classScope;
+    // The class scope declares only the inner name binding; it stays in TDZ
+    // until the class body has been evaluated.
+    this.initializeScope(classScope);
+
+    // The constructor closure is built first because MAKE_CLASS needs it. No
+    // observable code runs in between, since the class value is what computed
+    // keys and method closures may observe.
+    let ctorSlot: number;
+    if (constructorMember === undefined) {
+      ctorSlot = this.constantSlot({ kind: 'null' });
+    } else {
+      const ctorFnId = this.memberFunctionId(constructorMember);
+      ctorSlot = this.alloc();
+      this.functionValue(ctorFnId, ctorSlot);
+    }
+
+    const classSlot = this.alloc();
+    this.emit({
+      op: 'MAKE_CLASS',
+      dst: classSlot,
+      ctor: ctorSlot,
+      nameConstIdx: this.module.addConstant({ kind: 'string', value: className }),
+    });
+
+    const prototypeSlot = this.alloc();
+    this.emit({
+      op: 'GET_PROP',
+      dst: prototypeSlot,
+      obj: classSlot,
+      key: this.constantSlot({ kind: 'string', value: 'prototype' }),
+    });
+    // Method definitions evaluate in source order, including their computed keys.
+    for (const member of members) {
+      if (member === constructorMember) continue;
+      const keyNode = asNode(member.key);
+      let key: number;
+      if (member.computed === true) {
+        if (keyNode === undefined) {
+          throw new UnsupportedSyntaxError(member.type, startOf(member), 'missing computed key');
+        }
+        key = this.lowerExpression(keyNode);
+      } else {
+        key = this.propertyKey(keyNode);
+      }
+      const fnId = this.memberFunctionId(member);
+      const methodSlot = this.alloc();
+      this.functionValue(fnId, methodSlot);
+      this.emit({
+        op: 'SET_PROP',
+        obj: member.static === true ? classSlot : prototypeSlot,
+        key,
+        val: methodSlot,
+      });
+    }
+
+    // The class name binding stays in TDZ while elements are evaluated, so a
+    // computed key that reads it throws like native code.
+    const inner = this.scopes.bindings.find(
+      (binding) => binding.scopeId === classScope && binding.kind === 'class' && binding.name === className,
+    );
+    if (inner !== undefined) this.writeBinding(inner, classSlot);
+
+    this.currentScopeId = previousScope;
+
+    if (isDeclaration && id !== undefined) {
+      const binding = this.bindingByName(outerScope, className);
+      if (binding === undefined) {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), `no binding for ${className}`);
+      }
+      this.writeBinding(binding, classSlot);
+    }
+    return classSlot;
+  }
+
+  /** Resolves the function id of a constructor or method's `value`. */
+  private memberFunctionId(member: AstNode): number {
+    const value = asNode(member.value);
+    if (value === undefined || value.type !== 'FunctionExpression') {
+      throw new UnsupportedSyntaxError(
+        member.type,
+        startOf(member),
+        'class method must be a plain function',
+      );
+    }
+    const fnId = this.module.functionIdByStart.get(startOf(value));
+    if (fnId === undefined) {
+      throw new UnsupportedSyntaxError(value.type, startOf(value), 'missing method function id');
+    }
+    return fnId;
   }
 
   private lowerCall(node: AstNode): number {

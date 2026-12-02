@@ -101,6 +101,7 @@ export const OPS = {
   MAKE_CLOSURE: { id: 67, operands: ['W', 'I', 'I', 'N'], flow: 'next' },
   NEW: { id: 68, operands: ['W', 'R', 'I', 'N'], flow: 'next' },
   AWAIT: { id: 69, operands: ['W', 'R', 'T'], flow: 'jump' },
+  MAKE_CLASS: { id: 70, operands: ['W', 'R', 'C'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

@@ -211,11 +211,25 @@ TYPEOF_GLOBAL dst, name:  LOAD_GLOBAL과 같되 2번에서 던지지 않고 "und
 
 **→ AST 주의:** `TemplateElement.value`는 `{ raw, cooked }`이고 `type`이 없어서 `asNode`로 읽을 수 없다. 속성을 직접 읽어야 한다.
 
-## 10. 예정된 장
+## 10. `class`
+
+| 결정 | 내용 |
+| :--- | :--- |
+| 값 | 전용 `VmClass{ ctor: VmClosure \| null, prototype, name }`. `MAKE_CLASS dst, ctor, name` 1개를 추가했다(ISA 70→71). `prototype`과 `name`은 실제 프로퍼티라 `GET_PROP`/`SET_PROP`으로 그대로 접근한다 |
+| `new` | `Object.create(prototype)`으로 인스턴스를 만들고 VM 생성자를 `thisVal = instance`로 실행한다. `RET`에서 생성자가 객체를 반환하면 그 값을, 아니면 인스턴스를 쓴다. 생성자가 없으면 인스턴스를 바로 쓴다 |
+| 메서드 | 생성자·메서드는 기존 함수 lowering을 그대로 쓴다. 프로토타입 메서드는 `GET_PROP(class, 'prototype')`에, 정적 메서드는 클래스 값에 `SET_PROP`한다. 메서드는 인스턴스마다 공유된다 |
+| 이름 | 클래스 스코프의 내부 이름 바인딩은 **모든 메서드 정의를 평가한 뒤** 초기화한다. 그래서 `class C { [C.name]() {} }`는 native처럼 `ReferenceError`(TDZ)다 |
+| `typeof` | `TYPEOF`가 `VmClass`와 `VmClosure`를 `"function"`으로 보고한다. 이전에 VM 함수 `typeof`가 `"object"`로 새던 것도 함께 고쳤다 |
+| 거부 | `extends`/`super`, 필드, `#private`, getter/setter, static 블록 |
+| 알려진 차이 | 익명 클래스 표현식의 이름 추론(`const C = class {}` → native `C.name === "C"`)을 하지 않아 `""`다. `VmClass`는 `ctor`를 own 프로퍼티로 노출한다 |
+
+**→ 스코프 패스는 이미 클래스 스코프를 만들고 있었다.** `visitClass`가 클래스 스코프와 내부 이름 바인딩, 메서드 함수 스코프까지 계산했으므로 lowering은 값 생성과 설치만 하면 됐다. 다만 내부 이름 바인딩이 TDZ로 선언되지 않아 계산 키에서 조용히 `undefined`를 읽던 문제를 함께 고쳤다.
+
+## 11. 예정된 장
 
 구현 직전에 채운다: 프로퍼티 접근과 getter 평가 순서, 호출 인자 윈도(연속 슬롯), `for (let)` 컨텍스트 생성, 원시값 강제변환 순서(`+`의 ToPrimitive, `==` 추상 동등).
 
-## 11. 함정 코퍼스
+## 12. 함정 코퍼스
 
 1~6장의 함정은 `packages/core/test/opcodes.test.ts`에 인코딩되어 있다. 2026-12-02에 65개 적대적 케이스를 별도로 생성해 Node v26에서 기대값을 검증했고, 그중 현재 ISA로 표현 가능한 것을 테스트로 옮겼다.
 

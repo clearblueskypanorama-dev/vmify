@@ -190,6 +190,14 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'template with an awaited substitution',
     code: 'async function f() { return `a${await 2}b`; } __done = f();',
   },
+  {
+    name: 'async class method',
+    code: 'class C { async m() { return await 4; } } const c = new C(); __done = c.m();',
+  },
+  {
+    name: 'async class method keeps state on this',
+    code: 'class C { constructor() { this.v = 1; } async add(n) { this.v += await n; return this.v; } } const c = new C(); __done = c.add(2);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

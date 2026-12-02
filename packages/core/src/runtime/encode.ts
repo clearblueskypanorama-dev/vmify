@@ -181,6 +181,10 @@ export class Assembler {
     return this.emit(Op.MAKE_FUNCTION, dst, fnId);
   }
 
+  makeClass(dst: number, ctor: number, name: string): this {
+    return this.emit(Op.MAKE_CLASS, dst, ctor, this.constantIndex(name));
+  }
+
   cellNew(dst: number, initSrc: number): this {
     return this.emit(Op.CELL_NEW, dst, initSrc);
   }

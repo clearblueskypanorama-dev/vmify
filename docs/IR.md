@@ -125,6 +125,7 @@ export interface ExceptionEntry {
 | `CALL_DIRECT` | `dst, fnId, argCount, argStartSlot` | 프런트엔드가 **정적으로 확정한** VM 함수 직접 호출. 동적 `CALL`과 달리 callee 슬롯이 없다. 대상 함수가 재할당되지 않고 최상위 함수 선언임이 증명된 경우에만 생성한다. |
 | `CALL_METHOD` | `dst, obj, key, argCount, argStartSlot` | `fn = obj[key]` 조회 후 `fn.apply(obj, args)` (`this` 바인딩 보존). 가상 프레임이면 `frame.newTarget = undefined`. |
 | `NEW` | `dst, ctor, argCount, argStartSlot` | `Reflect.construct(ctor, args)` (비생성자 시 `TypeError`). 가상 프레임이면 `frame.newTarget = ctor`. |
+| `MAKE_CLASS` | `dst, ctor, nameConst` | `ctor`(없으면 `null`)와 새 `prototype` 객체를 묶은 `VmClass` 값을 만든다. `prototype.constructor`는 자기 자신을 가리킨다. `NEW`가 `VmClass`를 받으면 `Object.create(prototype)` 인스턴스로 생성자를 실행한다. |
 | `NEW_TARGET` | `dst` | `slots[dst] = frame.newTarget` (`NEW` 진입 시 생성자, 일반 `CALL`이면 `undefined`). |
 
 ### 3.5 블록 종료자 (`IrTerminator`)

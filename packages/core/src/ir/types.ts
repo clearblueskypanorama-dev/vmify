@@ -76,7 +76,8 @@ export type IrOp =
       argStartSlot: number;
     }
   | { op: 'NEW'; dst: number; ctor: number; argCount: number; argStartSlot: number }
-  | { op: 'NEW_TARGET'; dst: number };
+  | { op: 'NEW_TARGET'; dst: number }
+  | { op: 'MAKE_CLASS'; dst: number; ctor: number; nameConstIdx: number };
 
 export type IrTerminator =
   | { op: 'JMP'; targetBlock: number }

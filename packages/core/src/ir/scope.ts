@@ -486,7 +486,7 @@ class ScopeBuilder {
     // `A` binding is reassigned.
     const id = asNode(node.id);
     if (id !== undefined) {
-      this.declare(classScope, String(id.name), 'class');
+      this.declare(classScope, String(id.name), 'class', { tdz: true });
     }
     const superClass = asNode(node.superClass);
     if (superClass !== undefined) this.visit(superClass, classScope);

@@ -550,6 +550,100 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'for-of object pattern into a binding',
     code: 'let a = 0; for ({ x: a } of [{ x: 2 }]) { } out = a;',
   },
+
+  // classes
+  {
+    name: 'class constructor and prototype method',
+    code: 'class C { constructor(v) { this.v = v; } double() { return this.v * 2; } } out = new C(4).double();',
+  },
+  {
+    name: 'class method chaining through this',
+    code: 'class C { constructor() { this.n = 1; } inc() { this.n += 1; return this; } } let c = new C(); c.inc().inc(); out = c.n;',
+  },
+  {
+    name: 'class without a constructor',
+    code: 'class Empty {} out = typeof new Empty();',
+  },
+  {
+    name: 'class static method',
+    code: 'class C { constructor(v) { this.v = v; } static make(v) { return new C(v); } } out = C.make(5).v;',
+  },
+  {
+    name: 'class static method sees the class as this',
+    code: 'class C { static self() { return this === C; } } out = C.self();',
+  },
+  {
+    name: 'class expression',
+    code: 'const C = class { m() { return 7; } }; out = new C().m();',
+  },
+  {
+    name: 'named class expression inner name',
+    code: 'const C = class Inner { m() { return Inner.name; } }; out = new C().m();',
+  },
+  {
+    name: 'class declaration name and typeof',
+    code: 'class C {} out = C.name + ":" + typeof C;',
+  },
+  {
+    name: 'class prototype constructor points back at the class',
+    code: 'class C {} out = C.prototype.constructor === C;',
+  },
+  {
+    name: 'class computed method name',
+    code: 'let key = "m"; class C { [key]() { return 1; } } out = new C().m();',
+  },
+  {
+    name: 'class computed key sees the class name in TDZ',
+    code: 'class C { [C.name]() { return 2; } } out = new C().C();',
+  },
+  {
+    name: 'class instances keep independent state',
+    code: 'class C { constructor() { this.v = 0; } } let a = new C(); let b = new C(); a.v = 5; out = a.v + b.v;',
+  },
+  {
+    name: 'class methods are shared between instances',
+    code: 'class C { m() {} } let a = new C(); let b = new C(); out = a.m === b.m;',
+  },
+  {
+    name: 'class constructor returning an object replaces the instance',
+    code: 'class C { constructor() { return { x: 1 }; } } out = new C().x;',
+  },
+  {
+    name: 'class constructor returning a primitive is ignored',
+    code: 'class C { constructor() { this.x = 2; return 9; } } out = new C().x;',
+  },
+  {
+    name: 'class method captures an outer variable',
+    code: 'let base = 10; class C { m() { return base; } } out = new C().m();',
+  },
+  {
+    name: 'class declared inside a function',
+    code: 'function f() { class C { m() { return 3; } } return new C().m(); } out = f();',
+  },
+  {
+    name: 'class constructor with missing arguments',
+    code: 'class C { constructor(a, b) { this.s = a + b; } } out = new C(1).s;',
+  },
+  {
+    name: 'new without parentheses on a class',
+    code: 'class C { constructor() { this.v = 8; } } out = new C().v;',
+  },
+  {
+    name: 'class method reads the class name',
+    code: 'class C { m() { return C; } } out = new C().m() === C;',
+  },
+  {
+    name: 'static method calls another static method through this',
+    code: 'class C { static a() { return 1; } static b() { return this.a() + 1; } } out = C.b();',
+  },
+  {
+    name: 'typeof a virtualized function',
+    code: 'function f() {} out = typeof f;',
+  },
+  {
+    name: 'typeof a virtualized method',
+    code: 'class C { m() {} } out = typeof new C().m;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

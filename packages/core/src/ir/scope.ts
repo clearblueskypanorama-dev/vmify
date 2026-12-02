@@ -1,3 +1,5 @@
+import { asNode, asNodes, type AstNode } from './ast.js';
+
 /**
  * Scope, binding and capture analysis over the `oxc-parser` AST.
  *
@@ -97,24 +99,6 @@ export interface ScopeGraph {
 
 export interface AnalyzeOptions {
   sourceType?: 'module' | 'script';
-}
-
-type AstNode = { type: string } & Record<string, unknown>;
-
-function asNode(value: unknown): AstNode | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const candidate = value as { type?: unknown };
-  return typeof candidate.type === 'string' ? (value as AstNode) : undefined;
-}
-
-function asNodes(value: unknown): AstNode[] {
-  if (!Array.isArray(value)) return [];
-  const nodes: AstNode[] = [];
-  for (const entry of value) {
-    const node = asNode(entry);
-    if (node !== undefined) nodes.push(node);
-  }
-  return nodes;
 }
 
 function hasUseStrict(body: AstNode | undefined): boolean {

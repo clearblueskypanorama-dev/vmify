@@ -103,9 +103,15 @@ function emitOp(
   op: IrOp,
 ): void {
   switch (op.op) {
-    case 'CONST':
-      assembler.loadConst(op.dst, constantToValue(module.constants[op.constIdx]));
+    case 'CONST': {
+      const constant = module.constants[op.constIdx];
+      if (constant?.kind === 'regexp') {
+        assembler.newRegExp(op.dst, constant.pattern, constant.flags);
+        return;
+      }
+      assembler.loadConst(op.dst, constantToValue(constant));
       return;
+    }
     case 'MOV':
       assembler.move(op.dst, op.src);
       return;

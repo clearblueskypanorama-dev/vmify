@@ -23,7 +23,7 @@ export interface VmFunction {
   capturedSlots: readonly number[];
   /** Block starts, sorted by word offset. */
   blocks?: readonly VmBlockStart[];
-  /** Catch handlers, innermost last for equal starts. */
+  /** Catch handlers; innermost first when ranges are identical. */
   handlers?: readonly VmHandler[];
   /** True when calls run on a resumable async execution. */
   isAsync?: boolean;
@@ -924,10 +924,11 @@ function drive(
         pc += 4;
         break;
       }
-      case Op.MAKE_CLASS: {
-        const ctor = slots[code[pc + 2]!];
-        const name = consts[code[pc + 3]!] as string;
-        slots[code[pc + 1]!] = new VmClass(ctor as VmClosure | null, name);
+      case Op.NEW_REGEXP: {
+        slots[code[pc + 1]!] = new RegExp(
+          consts[code[pc + 2]!] as string,
+          consts[code[pc + 3]!] as string,
+        );
         pc += 4;
         break;
       }
@@ -1357,7 +1358,10 @@ function drive(
         const target = slots[code[pc + 2]!];
         const key = slots[code[pc + 3]!] as PropertyKey;
         const strict = code[pc + 4]! !== 0;
-        const deleted = Reflect.deleteProperty(target as object, key);
+        if (target === null || target === undefined) {
+          throw new TypeError('Cannot convert undefined or null to object');
+        }
+        const deleted = Reflect.deleteProperty(Object(target) as object, key);
         if (!deleted && strict) {
           throw new TypeError(`Cannot delete property '${String(key)}'`);
         }
@@ -1498,9 +1502,14 @@ function handlerAt(fn: VmFunction, blockId: number): VmHandler | undefined {
   const handlers = fn.handlers;
   if (handlers === undefined) return undefined;
   let best: VmHandler | undefined;
+  let bestSpan = Infinity;
   for (const handler of handlers) {
     if (blockId < handler.tryStart || blockId > handler.tryEnd) continue;
-    if (best === undefined || handler.tryStart >= best.tryStart) best = handler;
+    const span = handler.tryEnd - handler.tryStart;
+    if (best === undefined || span < bestSpan) {
+      best = handler;
+      bestSpan = span;
+    }
   }
   return best;
 }

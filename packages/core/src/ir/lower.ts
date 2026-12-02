@@ -1813,12 +1813,13 @@ class FunctionBuilder {
     if (typeof node.bigint === 'string') {
       return this.constantSlot({ kind: 'bigint', value: node.bigint });
     }
-    const regex = asNode(node.regex);
-    if (regex !== undefined) {
+    const regex = node.regex;
+    if (regex !== null && typeof regex === 'object' && 'pattern' in regex) {
+      const record = regex as { pattern?: unknown; flags?: unknown };
       return this.constantSlot({
         kind: 'regexp',
-        pattern: String(regex.pattern),
-        flags: String(regex.flags),
+        pattern: String(record.pattern ?? ''),
+        flags: String(record.flags ?? ''),
       });
     }
     const value = node.value;

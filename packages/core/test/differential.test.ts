@@ -1265,6 +1265,24 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'object spread keeps source order with later properties',
     code: 'const o = { a: 1, ...{ b: 2 }, c: 3, ...{ d: 4 } }; out = o.a + o.b + o.c + o.d;',
   },
+
+  // regexp literals and primitive delete regressions
+  {
+    name: 'regexp literal test and flags',
+    code: 'out = /foo[0-9]+/i.test("barFOO42");',
+  },
+  {
+    name: 'regexp literal creates a fresh instance per evaluation',
+    code: 'function f(s) { const r = /a/g; return r.exec(s).index; } out = f("aa") + ":" + f("aa");',
+  },
+  {
+    name: 'delete property on number primitive returns true',
+    code: 'out = delete (1).a;',
+  },
+  {
+    name: 'delete missing property on string primitive returns true',
+    code: 'out = delete "abc".foo;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

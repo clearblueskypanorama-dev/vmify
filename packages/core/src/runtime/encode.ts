@@ -71,6 +71,10 @@ export class Assembler {
     return this.emit(Op.CONST, dst, this.constantIndex(value));
   }
 
+  newRegExp(dst: number, pattern: string, flags: string): this {
+    return this.emit(Op.NEW_REGEXP, dst, this.constantIndex(pattern), this.constantIndex(flags));
+  }
+
   move(dst: number, src: number): this {
     return this.emit(Op.MOV, dst, src);
   }

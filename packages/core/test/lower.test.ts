@@ -126,6 +126,67 @@ describe('lowering: expressions and variables', () => {
   });
 });
 
+describe('lowering: control flow and calls', () => {
+  it('branches with if/else', () => {
+    expect(value('let a = 1; if (a) out = "t"; else out = "f";')).toBe('t');
+    expect(value('let a = 0; if (a) out = "t"; else out = "f";')).toBe('f');
+    expect(value('if (0) out = 1; out2 = 2;')).toBeUndefined();
+  });
+
+  it('runs while loops with break and continue', () => {
+    expect(value('let i = 0; while (true) { i++; if (i === 3) break; } out = i;')).toBe(3);
+    expect(
+      value('let i = 0; let s = 0; while (i < 5) { i++; if (i === 2) continue; s += i; } out = s;'),
+    ).toBe(13);
+  });
+
+  it('sends do-while continue to the test', () => {
+    expect(
+      value('let i = 0; let s = 0; do { i++; if (i === 2) continue; s += i; } while (i < 4); out = s;'),
+    ).toBe(8);
+  });
+
+  it('sends for continue to the update expression', () => {
+    expect(
+      value('let s = 0; for (let i = 0; i < 5; i++) { if (i === 2) continue; s += i; } out = s;'),
+    ).toBe(8);
+  });
+
+  it('keeps for-loop let bindings scoped to the loop', () => {
+    expect(value('for (let i = 0; i < 3; i++) {} out = typeof i;')).toBe('undefined');
+  });
+
+  it('calls statically known functions', () => {
+    expect(value('function add(a, b) { return a + b; } out = add(2, 3);')).toBe(5);
+  });
+
+  it('does not let extra arguments reach callee locals', () => {
+    expect(value('function f(a) { let b = 9; return a + b; } out = f(1, 2, 3);')).toBe(10);
+  });
+
+  it('supports direct recursion', () => {
+    expect(
+      value('function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); } out = fact(5);'),
+    ).toBe(120);
+  });
+
+  it('reports stack exhaustion as a RangeError', () => {
+    expect(evaluate('function f(n) { return f(n + 1); } out = f(0);').error).toBeInstanceOf(
+      RangeError,
+    );
+  });
+
+  it('refuses to call a function binding that is reassigned', () => {
+    const parsed = parseSync('case.mjs', 'function f() { return 1; } f = 2; out = f();', {
+      sourceType: 'module',
+      preserveParens: false,
+    });
+    expect(() => lowerProgram(parsed.program, { sourceType: 'module' })).toThrow(
+      UnsupportedSyntaxError,
+    );
+  });
+});
+
 describe('lowering: unsupported syntax', () => {
   function unsupported(code: string): unknown {
     const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
@@ -140,12 +201,14 @@ describe('lowering: unsupported syntax', () => {
   }
 
   it('rejects constructs outside the v0 subset', () => {
-    expect(unsupported('if (1) out = 1;')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('while (0) {}')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('function f() {}')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('switch (1) { default: out = 1; }')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('try { out = 1; } catch (e) {}')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('for (const x of []) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const { a } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = console.log(1);')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const f = () => 1;')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = {};')).toBeInstanceOf(UnsupportedSyntaxError);
   });
 
   it('rejects script source type', () => {

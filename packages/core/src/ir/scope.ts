@@ -266,7 +266,7 @@ class ScopeBuilder {
         this.visitClass(node, scopeId);
         return;
       case 'ForStatement': {
-        const head = this.visitForHead(node.init, scopeId);
+        const head = this.visitForHead(node.init, scopeId, typeof node.start === 'number' ? node.start : -1);
         this.visitChildren(node, head, ['init']);
         return;
       }
@@ -274,7 +274,7 @@ class ScopeBuilder {
       case 'ForOfStatement': {
         const right = asNode(node.right);
         if (right !== undefined) this.visit(right, scopeId);
-        const head = this.visitForHead(node.left, scopeId);
+        const head = this.visitForHead(node.left, scopeId, typeof node.start === 'number' ? node.start : -1);
         const body = asNode(node.body);
         if (body !== undefined) this.visit(body, head);
         return;
@@ -449,7 +449,7 @@ class ScopeBuilder {
     }
   }
 
-  private visitForHead(head: unknown, scopeId: number): number {
+  private visitForHead(head: unknown, scopeId: number, loopStart: number): number {
     const node = asNode(head);
     if (node === undefined) return scopeId;
     if (node.type === 'VariableDeclaration') {
@@ -460,7 +460,7 @@ class ScopeBuilder {
           scopeId,
           this.currentScope(scopeId).functionId,
           this.currentScope(scopeId).strict,
-          typeof node.start === 'number' ? node.start : -1,
+          loopStart,
         );
         for (const declarator of asNodes(node.declarations)) {
           const id = asNode(declarator.id);

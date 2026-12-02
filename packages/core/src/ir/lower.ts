@@ -2,13 +2,15 @@ import { analyzeScopes, type BindingInfo, type ReferenceInfo, type ScopeGraph } 
 import type { BasicBlock, ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from './types.js';
 
 /**
- * AST down to `FunctionIR` for the v0 subset: expressions, variables, `return`,
- * blocks and short-circuit operators. Control-flow statements, calls, objects,
- * closures and `try` land in later slices and are rejected explicitly.
+ * AST down to `FunctionIR` for the v0 subset.
+ *
+ * Supported: expressions, variables, `return`, blocks, `if`/`while`/`do-while`/
+ * `for`, unlabeled `break`/`continue`, and direct calls to never-reassigned
+ * top-level function declarations. Objects, closures, `try`, async and dynamic
+ * calls land in later slices and are rejected with `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
- * so mapping them to frame slots is correct. Script top-level `var` needs the
- * global-object semantics that `globalLexical` does not model yet.
+ * so mapping them to frame slots is correct.
  */
 
 type AstNode = { type: string } & Record<string, unknown>;
@@ -84,45 +86,66 @@ const UNARY_OP: Record<string, IrOp['op']> = {
   typeof: 'TYPEOF',
 };
 
-class Lowerer {
+interface LoopTargets {
+  breakBlock: number;
+  continueBlock: number;
+}
+
+class ModuleBuilder {
   readonly constants: ConstantValue[] = [];
-  readonly blocks: BasicBlock[] = [];
+  readonly functions: FunctionIR[] = [];
+  readonly functionIdByBinding = new Map<number, number>();
+  readonly reassignedBindings = new Set<number>();
+
+  addConstant(value: ConstantValue): number {
+    const existing = this.constants.findIndex((entry) => sameConstant(entry, value));
+    if (existing >= 0) return existing;
+    this.constants.push(value);
+    return this.constants.length - 1;
+  }
+}
+
+class FunctionBuilder {
+  private blocks: BasicBlock[] = [];
   private current!: BasicBlock;
   private nextRegister = 0;
+  private reachable = true;
   private readonly slots = new Map<number, number>();
-  private readonly references = new Map<number, ReferenceInfo>();
-  private readonly bindings = new Map<number, BindingInfo>();
+  private readonly loops: LoopTargets[] = [];
   private undefinedRegister: number | null = null;
-  private readonly functionScopeId = 0;
 
-  constructor(private readonly scopes: ScopeGraph) {
-    for (const reference of scopes.references) this.references.set(reference.start, reference);
-    for (const binding of scopes.bindings) this.bindings.set(binding.id, binding);
+  constructor(
+    private readonly module: ModuleBuilder,
+    private readonly scopes: ScopeGraph,
+    private readonly references: Map<number, ReferenceInfo>,
+    private readonly bindings: Map<number, BindingInfo>,
+    private readonly scopeId: number,
+  ) {
+    this.currentScopeId = scopeId;
   }
 
-  build(program: AstNode): ModuleIR {
+  build(name: string, strict: boolean, totalParams: number, paramCount: number, body: readonly AstNode[]): FunctionIR {
     this.current = this.createBlock();
-    this.initializeScope(this.functionScopeId);
-    this.lowerStatements(asNodes(program.body), this.functionScopeId);
-    const tail = this.undefinedSlot();
-    this.terminate({ op: 'RET', valSlot: tail });
-
-    const entry: FunctionIR = {
-      id: 0,
-      name: '<module>',
-      strict: true,
+    this.initializeScope(this.scopeId);
+    this.lowerStatements(body);
+    if (this.reachable) {
+      this.terminate({ op: 'RET', valSlot: this.undefinedSlot() });
+    }
+    return {
+      id: this.module.functions.length,
+      name,
+      strict,
       isAsync: false,
       isArrow: false,
       usesArguments: false,
       isMappedArguments: false,
-      paramCount: 0,
-      totalParams: 0,
+      paramCount,
+      totalParams,
       localCount: this.nextRegister,
       capturedCells: [],
       blocks: this.blocks,
       exceptions: [],
     };
-    return { sourceType: 'module', strict: true, constants: this.constants, functions: [entry] };
   }
 
   // ---- infrastructure -----------------------------------------------------
@@ -130,7 +153,7 @@ class Lowerer {
   private createBlock(): BasicBlock {
     const block: BasicBlock = {
       id: this.blocks.length,
-      loopDepth: 0,
+      loopDepth: this.loops.length,
       isHotLoop: false,
       ops: [],
       terminator: { op: 'RET', valSlot: 0 },
@@ -157,7 +180,7 @@ class Lowerer {
       this.emit({
         op: 'CONST',
         dst: this.undefinedRegister,
-        constIdx: this.addConstant({ kind: 'undefined' }),
+        constIdx: this.module.addConstant({ kind: 'undefined' }),
       });
     }
     return this.undefinedRegister;
@@ -181,8 +204,8 @@ class Lowerer {
   private initializeScope(scopeId: number): void {
     for (const binding of this.scopes.bindings) {
       if (binding.scopeId !== scopeId) continue;
-      // Function and import bindings have no frame representation in v0; the
-      // statement lowering rejects the syntax that introduces them.
+      // Function and import bindings have no frame representation; the syntax
+      // that introduces them is rejected where it is lowered.
       if (binding.kind === 'function' || binding.kind === 'import') continue;
       const slot = this.slotFor(binding);
       if (binding.kind === 'var') {
@@ -193,55 +216,77 @@ class Lowerer {
     }
   }
 
-  // ---- constants ----------------------------------------------------------
-
-  private addConstant(value: ConstantValue): number {
-    const existing = this.constants.findIndex((entry) => sameConstant(entry, value));
-    if (existing >= 0) return existing;
-    this.constants.push(value);
-    return this.constants.length - 1;
-  }
-
-  private constantSlot(value: ConstantValue): number {
-    const slot = this.alloc();
-    this.emit({ op: 'CONST', dst: slot, constIdx: this.addConstant(value) });
-    return slot;
-  }
-
-  private stringConstant(value: string): number {
-    return this.addConstant({ kind: 'string', value });
+  private scopeAt(node: AstNode, kind: 'block' | 'function'): number | undefined {
+    const start = startOf(node);
+    return this.scopes.scopes.find((entry) => entry.kind === kind && entry.start === start)?.id;
   }
 
   // ---- statements ---------------------------------------------------------
 
-  private lowerStatements(statements: readonly AstNode[], scopeId: number): void {
-    for (const statement of statements) this.lowerStatement(statement, scopeId);
+  private lowerStatements(statements: readonly AstNode[]): void {
+    for (const statement of statements) {
+      if (!this.reachable) return;
+      this.lowerStatement(statement);
+    }
   }
 
-  private lowerStatement(node: AstNode, scopeId: number): void {
+  private lowerStatement(node: AstNode): void {
     switch (node.type) {
       case 'EmptyStatement':
         return;
+      case 'FunctionDeclaration':
+        return;
       case 'BlockStatement': {
-        const blockScope = this.scopeOfBlock(node);
+        const blockScope = this.scopeAt(node, 'block');
+        if (blockScope === undefined) throw new Error(`no block scope at ${String(startOf(node))}`);
+        const previousScope = this.currentScopeId;
+        this.currentScopeId = blockScope;
         this.initializeScope(blockScope);
-        this.lowerStatements(asNodes(node.body), blockScope);
+        this.lowerStatements(asNodes(node.body));
+        this.currentScopeId = previousScope;
         return;
       }
       case 'ExpressionStatement': {
         const expression = asNode(node.expression);
-        if (expression !== undefined) this.lowerExpression(expression, scopeId);
+        if (expression !== undefined) this.lowerExpression(expression);
         return;
       }
-      case 'VariableDeclaration': {
-        this.lowerVariableDeclaration(node, scopeId);
+      case 'VariableDeclaration':
+        this.lowerVariableDeclaration(node);
         return;
-      }
       case 'ReturnStatement': {
         const argument = asNode(node.argument);
-        const value = argument === undefined ? this.undefinedSlot() : this.lowerExpression(argument, scopeId);
+        const value = argument === undefined ? this.undefinedSlot() : this.lowerExpression(argument);
         this.terminate({ op: 'RET', valSlot: value });
-        this.current = this.createBlock();
+        this.reachable = false;
+        return;
+      }
+      case 'IfStatement':
+        this.lowerIf(node);
+        return;
+      case 'WhileStatement':
+        this.lowerWhile(node);
+        return;
+      case 'DoWhileStatement':
+        this.lowerDoWhile(node);
+        return;
+      case 'ForStatement':
+        this.lowerFor(node);
+        return;
+      case 'BreakStatement':
+      case 'ContinueStatement': {
+        if (node.label !== undefined && node.label !== null) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), 'labeled break/continue');
+        }
+        const target = this.loops[this.loops.length - 1];
+        if (target === undefined) {
+          throw new UnsupportedSyntaxError(node.type, startOf(node), 'break/continue outside a loop');
+        }
+        this.terminate({
+          op: 'JMP',
+          targetBlock: node.type === 'BreakStatement' ? target.breakBlock : target.continueBlock,
+        });
+        this.reachable = false;
         return;
       }
       default:
@@ -249,19 +294,154 @@ class Lowerer {
     }
   }
 
-  private scopeOfBlock(node: AstNode): number {
-    const start = startOf(node);
-    const scope = this.scopes.scopes.find((entry) => entry.kind === 'block' && entry.start === start);
-    if (scope === undefined) throw new Error(`no block scope recorded at ${String(start)}`);
-    return scope.id;
+  private lowerIf(node: AstNode): void {
+    const test = this.lowerExpression(asNode(node.test)!);
+    const thenBlock = this.createBlock();
+    const elseBlock = this.createBlock();
+    const joinBlock = this.createBlock();
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: test,
+      thenBlock: thenBlock.id,
+      elseBlock: elseBlock.id,
+    });
+
+    this.current = thenBlock;
+    this.reachable = true;
+    const consequent = asNode(node.consequent);
+    if (consequent !== undefined) this.lowerStatement(consequent);
+    const thenFalls = this.reachable;
+    if (thenFalls) this.terminate({ op: 'JMP', targetBlock: joinBlock.id });
+
+    this.current = elseBlock;
+    this.reachable = true;
+    const alternate = asNode(node.alternate);
+    if (alternate !== undefined) this.lowerStatement(alternate);
+    const elseFalls = this.reachable;
+    if (elseFalls) this.terminate({ op: 'JMP', targetBlock: joinBlock.id });
+
+    this.current = joinBlock;
+    this.reachable = thenFalls || elseFalls;
   }
 
-  private lowerVariableDeclaration(node: AstNode, scopeId: number): void {
+  private lowerWhile(node: AstNode): void {
+    const testBlock = this.createBlock();
+    const bodyBlock = this.createBlock();
+    const exitBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = testBlock;
+    this.reachable = true;
+    const test = this.lowerExpression(asNode(node.test)!);
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: test,
+      thenBlock: bodyBlock.id,
+      elseBlock: exitBlock.id,
+    });
+
+    this.current = bodyBlock;
+    this.reachable = true;
+    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    const body = asNode(node.body);
+    if (body !== undefined) this.lowerStatement(body);
+    this.loops.pop();
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = exitBlock;
+    this.reachable = true;
+  }
+
+  private lowerDoWhile(node: AstNode): void {
+    const bodyBlock = this.createBlock();
+    const testBlock = this.createBlock();
+    const exitBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: bodyBlock.id });
+
+    this.current = bodyBlock;
+    this.reachable = true;
+    this.loops.push({ breakBlock: exitBlock.id, continueBlock: testBlock.id });
+    const body = asNode(node.body);
+    if (body !== undefined) this.lowerStatement(body);
+    this.loops.pop();
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = testBlock;
+    this.reachable = true;
+    const test = this.lowerExpression(asNode(node.test)!);
+    this.terminate({
+      op: 'JMP_IF_FALSE',
+      condSlot: test,
+      thenBlock: bodyBlock.id,
+      elseBlock: exitBlock.id,
+    });
+
+    this.current = exitBlock;
+    this.reachable = true;
+  }
+
+  private lowerFor(node: AstNode): void {
+    const previousScope = this.currentScopeId;
+    const loopScope = this.scopeAt(node, 'block');
+    if (loopScope !== undefined) {
+      this.currentScopeId = loopScope;
+      this.initializeScope(loopScope);
+    }
+
+    const init = asNode(node.init);
+    if (init !== undefined) {
+      if (init.type === 'VariableDeclaration') this.lowerVariableDeclaration(init);
+      else this.lowerExpression(init);
+    }
+
+    const testBlock = this.createBlock();
+    const bodyBlock = this.createBlock();
+    const updateBlock = this.createBlock();
+    const exitBlock = this.createBlock();
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = testBlock;
+    this.reachable = true;
+    const test = asNode(node.test);
+    if (test === undefined) {
+      this.terminate({ op: 'JMP', targetBlock: bodyBlock.id });
+    } else {
+      const value = this.lowerExpression(test);
+      this.terminate({
+        op: 'JMP_IF_FALSE',
+        condSlot: value,
+        thenBlock: bodyBlock.id,
+        elseBlock: exitBlock.id,
+      });
+    }
+
+    this.current = bodyBlock;
+    this.reachable = true;
+    this.loops.push({ breakBlock: exitBlock.id, continueBlock: updateBlock.id });
+    const body = asNode(node.body);
+    if (body !== undefined) this.lowerStatement(body);
+    this.loops.pop();
+    if (this.reachable) this.terminate({ op: 'JMP', targetBlock: updateBlock.id });
+
+    this.current = updateBlock;
+    this.reachable = true;
+    const update = asNode(node.update);
+    if (update !== undefined) this.lowerExpression(update);
+    this.terminate({ op: 'JMP', targetBlock: testBlock.id });
+
+    this.current = exitBlock;
+    this.reachable = true;
+    this.currentScopeId = previousScope;
+  }
+
+  private currentScopeId = 0;
+
+  private lowerVariableDeclaration(node: AstNode): void {
     const kind = node.kind;
     if (kind !== 'var' && kind !== 'let' && kind !== 'const') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `declaration kind ${String(kind)}`);
     }
-    const targetScope = kind === 'var' ? this.functionScopeId : scopeId;
+    const targetScope = kind === 'var' ? this.scopeId : this.currentScopeId;
     for (const declarator of asNodes(node.declarations)) {
       const id = asNode(declarator.id);
       if (id === undefined || id.type !== 'Identifier') {
@@ -274,7 +454,7 @@ class Lowerer {
       const slot = this.slotFor(binding);
       const init = asNode(declarator.init);
       if (init !== undefined) {
-        const value = this.lowerExpression(init, scopeId);
+        const value = this.lowerExpression(init);
         this.emit({ op: 'MOV', dst: slot, src: value });
       } else if (kind !== 'var') {
         this.emit({ op: 'MOV', dst: slot, src: this.undefinedSlot() });
@@ -284,24 +464,26 @@ class Lowerer {
 
   // ---- expressions --------------------------------------------------------
 
-  private lowerExpression(node: AstNode, scopeId: number): number {
+  private lowerExpression(node: AstNode): number {
     switch (node.type) {
       case 'Literal':
         return this.lowerLiteral(node);
       case 'Identifier':
         return this.lowerIdentifier(node);
       case 'UnaryExpression':
-        return this.lowerUnary(node, scopeId);
+        return this.lowerUnary(node);
       case 'BinaryExpression':
-        return this.lowerBinary(node, scopeId);
+        return this.lowerBinary(node);
       case 'LogicalExpression':
-        return this.lowerLogical(node, scopeId);
+        return this.lowerLogical(node);
       case 'ConditionalExpression':
-        return this.lowerConditional(node, scopeId);
+        return this.lowerConditional(node);
       case 'AssignmentExpression':
-        return this.lowerAssignment(node, scopeId);
+        return this.lowerAssignment(node);
       case 'UpdateExpression':
-        return this.lowerUpdate(node, scopeId);
+        return this.lowerUpdate(node);
+      case 'CallExpression':
+        return this.lowerCall(node);
       default:
         throw new UnsupportedSyntaxError(node.type, startOf(node), 'not lowered in v0');
     }
@@ -327,6 +509,12 @@ class Lowerer {
     throw new UnsupportedSyntaxError(node.type, startOf(node), 'unsupported literal');
   }
 
+  private constantSlot(value: ConstantValue): number {
+    const slot = this.alloc();
+    this.emit({ op: 'CONST', dst: slot, constIdx: this.module.addConstant(value) });
+    return slot;
+  }
+
   private lowerIdentifier(node: AstNode): number {
     const name = String(node.name);
     const reference = this.references.get(startOf(node));
@@ -336,26 +524,32 @@ class Lowerer {
     if (reference.bindingId === null) {
       if (name === 'undefined') return this.undefinedSlot();
       const dst = this.alloc();
-      this.emit({ op: 'LOAD_GLOBAL', dst, nameConstIdx: this.stringConstant(name) });
+      this.emit({
+        op: 'LOAD_GLOBAL',
+        dst,
+        nameConstIdx: this.module.addConstant({ kind: 'string', value: name }),
+      });
       return dst;
     }
     const binding = this.bindings.get(reference.bindingId);
     if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
+    if (binding.kind === 'function') {
+      throw new UnsupportedSyntaxError('Identifier', startOf(node), 'function values are not modeled');
+    }
     const source = this.slotFor(binding);
     if (binding.tdz) this.emit({ op: 'CHECK_TDZ', src: source });
-    // Copy into a fresh register: a later write to the binding must not
-    // retroactively change a value that was already read.
+    // Copy into a fresh register: a later write must not change a value already read.
     const dst = this.alloc();
     this.emit({ op: 'MOV', dst, src: source });
     return dst;
   }
 
-  private lowerUnary(node: AstNode, scopeId: number): number {
+  private lowerUnary(node: AstNode): number {
     const operator = String(node.operator);
     const argument = asNode(node.argument);
     if (argument === undefined) throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing operand');
     if (operator === 'void') {
-      this.lowerExpression(argument, scopeId);
+      this.lowerExpression(argument);
       return this.constantSlot({ kind: 'undefined' });
     }
     if (operator === 'typeof' && argument.type === 'Identifier') {
@@ -365,7 +559,7 @@ class Lowerer {
         this.emit({
           op: 'TYPEOF_GLOBAL',
           dst,
-          nameConstIdx: this.stringConstant(String(argument.name)),
+          nameConstIdx: this.module.addConstant({ kind: 'string', value: String(argument.name) }),
         });
         return dst;
       }
@@ -374,81 +568,94 @@ class Lowerer {
     if (opcode === undefined) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `unary operator ${operator}`);
     }
-    const operand = this.lowerExpression(argument, scopeId);
+    const operand = this.lowerExpression(argument);
     const dst = this.alloc();
     this.emit({ op: opcode, dst, src: operand } as IrOp);
     return dst;
   }
 
-  private lowerBinary(node: AstNode, scopeId: number): number {
+  private lowerBinary(node: AstNode): number {
     const operator = String(node.operator);
     const opcode = BINARY_OP[operator];
     if (opcode === undefined) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `binary operator ${operator}`);
     }
-    const left = this.lowerExpression(asNode(node.left)!, scopeId);
-    const right = this.lowerExpression(asNode(node.right)!, scopeId);
+    const left = this.lowerExpression(asNode(node.left)!);
+    const right = this.lowerExpression(asNode(node.right)!);
     const dst = this.alloc();
     this.emit({ op: opcode, dst, a: left, b: right } as IrOp);
     return dst;
   }
 
-  private lowerLogical(node: AstNode, scopeId: number): number {
+  private lowerLogical(node: AstNode): number {
     const operator = String(node.operator);
     if (operator !== '&&' && operator !== '||' && operator !== '??') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `logical operator ${operator}`);
     }
-    const left = this.lowerExpression(asNode(node.left)!, scopeId);
+    const left = this.lowerExpression(asNode(node.left)!);
     const result = this.alloc();
     const takeLeft = this.createBlock();
     const takeRight = this.createBlock();
     const join = this.createBlock();
 
-    // `JMP_IF_FALSE.thenBlock` is the true path; `elseBlock` is the false path.
     if (operator === '&&') {
       this.terminate({ op: 'JMP_IF_FALSE', condSlot: left, thenBlock: takeRight.id, elseBlock: takeLeft.id });
     } else if (operator === '||') {
       this.terminate({ op: 'JMP_IF_FALSE', condSlot: left, thenBlock: takeLeft.id, elseBlock: takeRight.id });
     } else {
       const nullish = this.alloc();
-      this.emit({ op: 'EQ', dst: nullish, a: left, b: this.constantSlot({ kind: 'null' }) });
+      this.emit({
+        op: 'EQ',
+        dst: nullish,
+        a: left,
+        b: this.constantSlot({ kind: 'null' }),
+      });
       this.terminate({ op: 'JMP_IF_FALSE', condSlot: nullish, thenBlock: takeRight.id, elseBlock: takeLeft.id });
     }
 
     this.current = takeLeft;
+    this.reachable = true;
     this.emit({ op: 'MOV', dst: result, src: left });
     this.terminate({ op: 'JMP', targetBlock: join.id });
 
     this.current = takeRight;
-    const right = this.lowerExpression(asNode(node.right)!, scopeId);
+    this.reachable = true;
+    const right = this.lowerExpression(asNode(node.right)!);
     this.emit({ op: 'MOV', dst: result, src: right });
     this.terminate({ op: 'JMP', targetBlock: join.id });
 
     this.current = join;
+    this.reachable = true;
     return result;
   }
 
-  private lowerConditional(node: AstNode, scopeId: number): number {
-    const test = this.lowerExpression(asNode(node.test)!, scopeId);
+  private lowerConditional(node: AstNode): number {
+    const test = this.lowerExpression(asNode(node.test)!);
     const result = this.alloc();
     const consequentBlock = this.createBlock();
     const alternateBlock = this.createBlock();
-    const joinBlock = this.createBlock();
+    const join = this.createBlock();
 
     this.terminate({ op: 'JMP_IF_FALSE', condSlot: test, thenBlock: consequentBlock.id, elseBlock: alternateBlock.id });
+
     this.current = consequentBlock;
-    const consequent = this.lowerExpression(asNode(node.consequent)!, scopeId);
+    this.reachable = true;
+    const consequent = this.lowerExpression(asNode(node.consequent)!);
     this.emit({ op: 'MOV', dst: result, src: consequent });
-    this.terminate({ op: 'JMP', targetBlock: joinBlock.id });
+    this.terminate({ op: 'JMP', targetBlock: join.id });
+
     this.current = alternateBlock;
-    const alternate = this.lowerExpression(asNode(node.alternate)!, scopeId);
+    this.reachable = true;
+    const alternate = this.lowerExpression(asNode(node.alternate)!);
     this.emit({ op: 'MOV', dst: result, src: alternate });
-    this.terminate({ op: 'JMP', targetBlock: joinBlock.id });
-    this.current = joinBlock;
+    this.terminate({ op: 'JMP', targetBlock: join.id });
+
+    this.current = join;
+    this.reachable = true;
     return result;
   }
 
-  private lowerUpdate(node: AstNode, scopeId: number): number {
+  private lowerUpdate(node: AstNode): number {
     const argument = asNode(node.argument);
     if (argument === undefined || argument.type !== 'Identifier') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'update target must be an identifier');
@@ -467,7 +674,7 @@ class Lowerer {
     return dst;
   }
 
-  private lowerAssignment(node: AstNode, scopeId: number): number {
+  private lowerAssignment(node: AstNode): number {
     const operator = String(node.operator);
     const left = asNode(node.left);
     if (left === undefined || left.type !== 'Identifier') {
@@ -477,28 +684,26 @@ class Lowerer {
     if (reference === undefined) {
       throw new UnsupportedSyntaxError('Identifier', startOf(left), 'no reference recorded');
     }
-    const binding =
-      reference.bindingId === null ? undefined : this.bindings.get(reference.bindingId);
+    const binding = reference.bindingId === null ? undefined : this.bindings.get(reference.bindingId);
     if (binding !== undefined && binding.kind === 'const') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'const reassignment needs a runtime TypeError');
     }
 
     if (operator === '=') {
-      const value = this.lowerExpression(asNode(node.right)!, scopeId);
-      this.storeReference(left, reference, binding, value);
+      const value = this.lowerExpression(asNode(node.right)!);
+      this.storeReference(left, binding, value);
       return value;
     }
 
-    const base = operator.slice(0, -1);
-    const opcode = BINARY_OP[base];
+    const opcode = BINARY_OP[operator.slice(0, -1)];
     if (opcode === undefined) {
       throw new UnsupportedSyntaxError(node.type, startOf(node), `assignment operator ${operator}`);
     }
     const current = this.lowerIdentifier(left);
-    const right = this.lowerExpression(asNode(node.right)!, scopeId);
+    const right = this.lowerExpression(asNode(node.right)!);
     const value = this.alloc();
     this.emit({ op: opcode, dst: value, a: current, b: right } as IrOp);
-    this.storeReference(left, reference, binding, value);
+    this.storeReference(left, binding, value);
     return value;
   }
 
@@ -518,21 +723,55 @@ class Lowerer {
     return this.slotFor(binding);
   }
 
-  private storeReference(
-    node: AstNode,
-    reference: ReferenceInfo,
-    binding: BindingInfo | undefined,
-    value: number,
-  ): void {
+  private storeReference(node: AstNode, binding: BindingInfo | undefined, value: number): void {
     if (binding === undefined) {
       this.emit({
         op: 'STORE_GLOBAL',
-        nameConstIdx: this.stringConstant(String(node.name)),
+        nameConstIdx: this.module.addConstant({ kind: 'string', value: String(node.name) }),
         src: value,
       });
       return;
     }
     this.emit({ op: 'MOV', dst: this.slotFor(binding), src: value });
+  }
+
+  private lowerCall(node: AstNode): number {
+    const callee = asNode(node.callee);
+    if (callee === undefined || callee.type !== 'Identifier') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'only direct calls to named functions');
+    }
+    const reference = this.references.get(startOf(callee));
+    if (reference === undefined || reference.bindingId === null) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is not a top-level function');
+    }
+    const binding = this.bindings.get(reference.bindingId);
+    if (binding === undefined || binding.kind !== 'function') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is not a function declaration');
+    }
+    if (this.module.reassignedBindings.has(binding.id)) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target is reassigned');
+    }
+    const fnId = this.module.functionIdByBinding.get(binding.id);
+    if (fnId === undefined) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'call target has no compiled body');
+    }
+    if (node.optional === true) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional call');
+    }
+    const args = asNodes(node.arguments);
+    for (const argument of args) {
+      if (argument.type === 'SpreadElement') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'spread arguments');
+      }
+    }
+    const values = args.map((argument) => this.lowerExpression(argument));
+    const argStart = this.alloc();
+    values.forEach((value, index) => {
+      this.emit({ op: 'MOV', dst: argStart + index, src: value });
+    });
+    const dst = this.alloc();
+    this.emit({ op: 'CALL_DIRECT', dst, fnId, argCount: values.length, argStartSlot: argStart });
+    return dst;
   }
 }
 
@@ -564,7 +803,75 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
   if (sourceType !== 'module') {
     throw new UnsupportedSyntaxError('Program', 0, 'only module mode is supported in v0');
   }
+
   const scopes = analyzeScopes(root, { sourceType });
-  const module = new Lowerer(scopes).build(root);
-  return { module, scopes };
+  const references = new Map<number, ReferenceInfo>();
+  for (const reference of scopes.references) references.set(reference.start, reference);
+  const bindings = new Map<number, BindingInfo>();
+  for (const binding of scopes.bindings) bindings.set(binding.id, binding);
+
+  const module = new ModuleBuilder();
+  const statements = asNodes(root.body);
+
+  // Function ids first: calls need the target id before bodies are lowered.
+  const declarations: { node: AstNode; fnId: number }[] = [];
+  for (const statement of statements) {
+    if (statement.type !== 'FunctionDeclaration') continue;
+    const id = asNode(statement.id);
+    if (id === undefined) {
+      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'anonymous function declaration');
+    }
+    const binding = scopes.bindings.find(
+      (entry) => entry.scopeId === 0 && entry.name === String(id.name) && entry.kind === 'function',
+    );
+    if (binding === undefined) {
+      throw new UnsupportedSyntaxError(statement.type, startOf(statement), 'missing function binding');
+    }
+    const fnId = declarations.length + 1;
+    declarations.push({ node: statement, fnId });
+    module.functionIdByBinding.set(binding.id, fnId);
+    const assigned = scopes.references.some(
+      (reference) => reference.bindingId === binding.id && reference.isWrite,
+    );
+    if (assigned) module.reassignedBindings.add(binding.id);
+  }
+
+  // Entry function keeps id 0.
+  module.functions.push(
+    new FunctionBuilder(module, scopes, references, bindings, 0).build('<module>', true, 0, 0, statements),
+  );
+
+  for (const declaration of declarations) {
+    const functionScope = scopes.scopes.find(
+      (entry) => entry.kind === 'function' && entry.start === startOf(declaration.node),
+    );
+    if (functionScope === undefined) {
+      throw new UnsupportedSyntaxError(declaration.node.type, startOf(declaration.node), 'missing function scope');
+    }
+    const info = scopes.functions.find((entry) => entry.scopeId === functionScope.id);
+    if (info === undefined) {
+      throw new UnsupportedSyntaxError(declaration.node.type, startOf(declaration.node), 'missing function info');
+    }
+    const body = asNode(declaration.node.body);
+    const bodyStatements = body === undefined ? [] : asNodes(body.body);
+    module.functions.push(
+      new FunctionBuilder(module, scopes, references, bindings, functionScope.id).build(
+        String(asNode(declaration.node.id)?.name ?? 'anonymous'),
+        info.strict,
+        info.totalParams,
+        info.paramCount,
+        bodyStatements,
+      ),
+    );
+  }
+
+  return {
+    module: {
+      sourceType: 'module',
+      strict: true,
+      constants: module.constants,
+      functions: module.functions,
+    },
+    scopes,
+  };
 }

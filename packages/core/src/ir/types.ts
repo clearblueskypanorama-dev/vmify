@@ -82,7 +82,10 @@ export type IrOp =
   | { op: 'CALL_SUPER'; dst: number; key: number; argCount: number; argStartSlot: number }
   | { op: 'SUPER_CALL'; dst: number; argCount: number; argStartSlot: number }
   | { op: 'SET_THIS'; src: number }
-  | { op: 'SET_HOME'; closure: number; home: number };
+  | { op: 'SET_HOME'; closure: number; home: number }
+  | { op: 'REST_ARGS'; dst: number; start: number }
+  | { op: 'ARRAY_REST'; dst: number; src: number; start: number }
+  | { op: 'OBJECT_REST'; dst: number; src: number; exclusions: number };
 
 export type IrTerminator =
   | { op: 'JMP'; targetBlock: number }

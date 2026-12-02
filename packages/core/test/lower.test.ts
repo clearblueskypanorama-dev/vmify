@@ -203,23 +203,17 @@ describe('lowering: unsupported syntax', () => {
     expect(unsupported('class C { #m() {} }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C { get x() { return 1; } }')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('class C { static {} }')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('for ([a, ...rest] of [[1]]) {}')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('async function f() { for await (const x of []) {} }')).toBeInstanceOf(
       UnsupportedSyntaxError,
     );
-    expect(unsupported('const { a, ...rest } = { a: 1 };')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('const [first, ...rest] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('const [, ...rest] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('function f(...args) { return args; }')).toBeInstanceOf(
-      UnsupportedSyntaxError,
-    );
-    expect(unsupported('[a, ...rest] = [1, 2];')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; [c] = [2];')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const f = function g() { return 1; };')).toBeInstanceOf(
       UnsupportedSyntaxError,
     );
     expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = [...other];')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = f(...args);')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = tag`x`;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = [1, , 3];')).toBeInstanceOf(UnsupportedSyntaxError);
   });

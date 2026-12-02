@@ -131,6 +131,9 @@ export interface ExceptionEntry {
 | `SUPER_CALL` | `dst, argCount, argStartSlot` | `super(...)`. `frame.ctorClass.parent`에서 가장 가까운 생성자를 찾아 현재 인스턴스를 `this`로 실행하고 결과 객체를 `dst`에 쓴다. 두 번째 호출은 `ReferenceError`. |
 | `SET_THIS` | `src` | `frame.thisVal`을 `slots[src]`로 교체한다. 생성자 프레임이면 암묵적 반환 대상도 함께 바꾼다. |
 | `SET_HOME` | `closure, home` | 메서드 클로저의 `super` 기준이 되는 home 객체를 설정한다. |
+| `REST_ARGS` | `dst, start` | 현재 프레임의 실제 인자 배열을 `start`부터 잘라 배열로 만든다. rest 매개변수 바인딩용. |
+| `ARRAY_REST` | `dst, src, start` | 배열 패턴 rest. `src`를 `start`부터 `length`까지 **숫자 인덱스**로 모은다(이터레이터 아님). |
+| `OBJECT_REST` | `dst, src, exclusions` | 객체 패턴 rest. `src`의 own enumerable 문자열·심볼 키를 복사하되 `exclusions` 배열의 키는 뺀다. `null`/`undefined`는 `TypeError`. |
 | `NEW_TARGET` | `dst` | `slots[dst] = frame.newTarget` (`NEW` 진입 시 생성자, 일반 `CALL`이면 `undefined`). |
 
 ### 3.5 블록 종료자 (`IrTerminator`)

@@ -43,6 +43,8 @@ interface Frame {
   pc: number;
   retDst: number;
   thisVal: unknown;
+  /** Incoming arguments, retained for rest parameters. */
+  args: readonly unknown[];
   /** Instance created by `new`; a constructor return value replaces it only when object-like. */
   constructTarget: unknown;
   /** Home object for `super` lookups (class prototype, class value, or an arrow's inherited home). */
@@ -258,7 +260,7 @@ function makeFrame(
   for (let i = 0; i < installed; i++) {
     slots[fn.capturedSlots[i]!] = cells[i];
   }
-  return { fn, slots, pc: 0, retDst, thisVal, constructTarget, home, ctorClass, superCalled: false };
+  return { fn, slots, pc: 0, retDst, thisVal, args: fnArgs, constructTarget, home, ctorClass, superCalled: false };
 }
 
 function drive(
@@ -666,6 +668,46 @@ function drive(
         const closure = slots[code[pc + 1]!];
         if (closure instanceof VmClosure) closure.home = slots[code[pc + 2]!];
         pc += 3;
+        break;
+      }
+      case Op.REST_ARGS: {
+        slots[code[pc + 1]!] = frame.args.slice(code[pc + 2]!);
+        pc += 3;
+        break;
+      }
+      case Op.ARRAY_REST: {
+        const source = slots[code[pc + 2]!];
+        if (source === null || source === undefined) {
+          throw new TypeError(`Cannot destructure ${String(source)} as it is ${String(source)}.`);
+        }
+        // Array patterns already index the source; rest follows the same rule.
+        const rawLength = (source as { length?: unknown }).length;
+        const length = typeof rawLength === 'number' ? Math.max(0, Math.floor(rawLength)) : 0;
+        const start = code[pc + 3]!;
+        const out: unknown[] = [];
+        for (let i = start; i < length; i++) out.push((source as Record<number, unknown>)[i]);
+        slots[code[pc + 1]!] = out;
+        pc += 4;
+        break;
+      }
+      case Op.OBJECT_REST: {
+        const source = slots[code[pc + 2]!];
+        if (source === null || source === undefined) {
+          throw new TypeError(`Cannot destructure ${String(source)} as it is ${String(source)}.`);
+        }
+        const excluded = new Set<PropertyKey>();
+        for (const key of slots[code[pc + 3]!] as readonly unknown[]) {
+          excluded.add(typeof key === 'symbol' ? key : String(key));
+        }
+        const out: Record<PropertyKey, unknown> = {};
+        const boxed = Object(source) as Record<PropertyKey, unknown>;
+        for (const key of Reflect.ownKeys(boxed)) {
+          if (excluded.has(key)) continue;
+          const descriptor = Object.getOwnPropertyDescriptor(boxed, key);
+          if (descriptor?.enumerable === true) out[key] = boxed[key];
+        }
+        slots[code[pc + 1]!] = out;
+        pc += 4;
         break;
       }
       case Op.MAKE_CLASS: {

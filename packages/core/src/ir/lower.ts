@@ -8,11 +8,12 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
  * arrows, destructuring in declarations, parameters, `catch` and assignment,
- * `for-of`, template literals, and classes with `extends`/`super` over VM
- * classes. Rest elements, named function expressions, tagged templates,
- * `extends null`, class fields, private members, getter/setter, static blocks
- * and `super` assignment are rejected with `UnsupportedSyntaxError`; extending
- * a non-VM constructor is a runtime `TypeError`.
+ * `for-of`, template literals, classes with `extends`/`super` over VM classes,
+ * and rest parameters or rest elements in patterns. Spread in calls, arrays and
+ * object literals, named function expressions, tagged templates, `extends null`,
+ * class fields, private members, getter/setter, static blocks and `super`
+ * assignment are rejected with `UnsupportedSyntaxError`; extending a non-VM
+ * constructor is a runtime `TypeError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -188,7 +189,18 @@ class FunctionBuilder {
       // Parameters initialize left to right, so a default may read earlier ones
       // and a later one is still in TDZ.
       for (let index = 0; index < params.length; index++) {
-        this.lowerPattern(params[index]!, index, this.scopeId);
+        const param = params[index]!;
+        if (param.type === 'RestElement') {
+          const argument = asNode(param.argument);
+          if (argument === undefined) {
+            throw new UnsupportedSyntaxError(param.type, startOf(param), 'missing rest target');
+          }
+          const rest = this.alloc();
+          this.emit({ op: 'REST_ARGS', dst: rest, start: index });
+          this.lowerPattern(argument, rest, this.scopeId);
+          continue;
+        }
+        this.lowerPattern(param, index, this.scopeId);
       }
     }
     if (bodyExpression !== undefined) {
@@ -935,7 +947,7 @@ class FunctionBuilder {
    *
    * Array patterns index the source instead of running the iterator protocol:
    * arrays, strings and array-likes match, arbitrary iterables do not. Rest
-   * elements need a length loop and are rejected for now.
+   * elements slice from the same numeric index.
    */
   private lowerPattern(pattern: AstNode, value: number, scopeId: number, fresh = false): void {
     this.walkPattern(pattern, value, (target, held) => {
@@ -970,9 +982,24 @@ class FunctionBuilder {
         this.walkPattern(this.patternTail(pattern), this.defaultedValue(pattern, value), write);
         return;
       case 'ObjectPattern': {
+        const keys: number[] = [];
         for (const property of asNodes(pattern.properties)) {
           if (property.type === 'RestElement') {
-            throw new UnsupportedSyntaxError(property.type, startOf(property), 'object rest element');
+            const target = asNode(property.argument);
+            if (target === undefined) {
+              throw new UnsupportedSyntaxError(property.type, startOf(property), 'missing rest target');
+            }
+            const exclusions = this.alloc();
+            this.emit({
+              op: 'ARR_NEW',
+              dst: exclusions,
+              count: keys.length,
+              startSlot: this.contiguous(keys),
+            });
+            const rest = this.alloc();
+            this.emit({ op: 'OBJECT_REST', dst: rest, src: value, exclusions });
+            this.walkPattern(target, rest, write);
+            return;
           }
           if (property.type !== 'Property') {
             throw new UnsupportedSyntaxError(property.type, startOf(property), 'unsupported object pattern entry');
@@ -981,6 +1008,7 @@ class FunctionBuilder {
             property.computed === true
               ? this.lowerExpression(asNode(property.key)!)
               : this.propertyKey(asNode(property.key));
+          keys.push(key);
           const held = this.alloc();
           this.emit({ op: 'GET_PROP', dst: held, obj: value, key });
           const target = asNode(property.value);
@@ -998,7 +1026,14 @@ class FunctionBuilder {
           const element = asNode(elements[index]);
           if (element === undefined) continue;
           if (element.type === 'RestElement') {
-            throw new UnsupportedSyntaxError(element.type, startOf(element), 'array rest element');
+            const target = asNode(element.argument);
+            if (target === undefined) {
+              throw new UnsupportedSyntaxError(element.type, startOf(element), 'missing rest target');
+            }
+            const rest = this.alloc();
+            this.emit({ op: 'ARRAY_REST', dst: rest, src: value, start: index });
+            this.walkPattern(target, rest, write);
+            return;
           }
           const held = this.alloc();
           this.emit({
@@ -1144,7 +1179,9 @@ class FunctionBuilder {
   }
 
   private contiguous(values: readonly number[]): number {
+    // Reserve the whole window: later `alloc()` calls must not reuse these slots.
     const start = this.alloc();
+    for (let index = 1; index < values.length; index++) this.alloc();
     values.forEach((value, index) => {
       this.emit({ op: 'MOV', dst: start + index, src: value });
     });

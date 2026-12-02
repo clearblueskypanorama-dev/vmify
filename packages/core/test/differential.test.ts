@@ -710,6 +710,92 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'extends a class that is still in TDZ',
     code: 'class C extends B {} class B {} out = 1;',
   },
+
+  // rest parameters and patterns
+  {
+    name: 'rest parameter collects extra arguments',
+    code: 'function f(...xs) { return xs.length + ":" + xs[0] + xs[2]; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'rest parameter after a normal parameter',
+    code: 'function f(a, ...xs) { return a + ":" + xs.length + ":" + xs[0]; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'rest parameter is empty without extra arguments',
+    code: 'function f(a, ...xs) { return a + ":" + xs.length; } out = f(1);',
+  },
+  {
+    name: 'rest parameter after a default',
+    code: 'function f(a = 9, ...xs) { return a + ":" + xs.length; } out = f(undefined, 2, 3);',
+  },
+  {
+    name: 'rest parameter destructures into a pattern',
+    code: 'function f(...[a, b]) { return a + b; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'arrow function rest parameter',
+    code: 'const f = (...xs) => xs.length; out = f(1, 2, 3);',
+  },
+  {
+    name: 'rest parameter in a constructor',
+    code: 'class C { constructor(...xs) { this.n = xs.length; } } out = new C(1, 2).n;',
+  },
+  {
+    name: 'array pattern rest',
+    code: 'const [a, ...rest] = [1, 2, 3]; out = a + ":" + rest.length + ":" + rest[0];',
+  },
+  {
+    name: 'array pattern rest after a hole',
+    code: 'const [, ...rest] = [1, 2, 3]; out = rest.length + ":" + rest[0];',
+  },
+  {
+    name: 'array pattern rest on a string',
+    code: 'const [a, ...rest] = "abc"; out = a + ":" + rest.length + ":" + rest[1];',
+  },
+  {
+    name: 'object pattern rest',
+    code: 'const { a, ...rest } = { a: 1, b: 2, c: 3 }; out = a + ":" + rest.b + rest.c + ":" + ("a" in rest);',
+  },
+  {
+    name: 'object rest excludes a computed key once',
+    code: 'const k = "b"; const { a, [k]: x, ...rest } = { a: 1, b: 2, c: 3 }; out = x + ":" + (rest.b === undefined) + ":" + rest.c;',
+  },
+  {
+    name: 'object rest copies symbol keys',
+    code: 'const s = Symbol("s"); const { ...rest } = { [s]: 1, a: 2 }; out = rest[s] + ":" + rest.a;',
+  },
+  {
+    name: 'object rest ignores inherited properties',
+    code: 'const proto = { a: 1 }; const src = Object.create(proto); src.b = 2; const { ...rest } = src; out = rest.b + ":" + ("a" in rest);',
+  },
+  {
+    name: 'object rest copies primitive own keys',
+    code: 'const { ...rest } = "ab"; out = rest[0] + rest[1];',
+  },
+  {
+    name: 'object rest of null throws',
+    code: 'const { ...rest } = null; out = 1;',
+  },
+  {
+    name: 'assignment array rest',
+    code: 'let a = 0; let rest = null; [a, ...rest] = [1, 2, 3]; out = a + ":" + rest.length;',
+  },
+  {
+    name: 'assignment object rest',
+    code: 'let a = 0; let rest = null; ({ a, ...rest } = { a: 1, b: 2 }); out = a + ":" + rest.b;',
+  },
+  {
+    name: 'for-of head array rest',
+    code: 'let s = 0; for (const [a, ...r] of [[1, 2, 3]]) s = a + r.length; out = s;',
+  },
+  {
+    name: 'catch parameter object rest',
+    code: 'try { throw { a: 1, b: 2 }; } catch ({ a, ...r }) { out = a + r.b; }',
+  },
+  {
+    name: 'nested object rest',
+    code: 'const { a, nested: { b, ...nr }, ...rest } = { a: 1, nested: { b: 2, c: 3 }, d: 4 }; out = a + b + nr.c + rest.d;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

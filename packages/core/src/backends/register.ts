@@ -240,6 +240,15 @@ function emitOp(
     case 'SET_HOME':
       assembler.setHome(op.closure, op.home);
       return;
+    case 'REST_ARGS':
+      assembler.restArgs(op.dst, op.start);
+      return;
+    case 'ARRAY_REST':
+      assembler.arrayRest(op.dst, op.src, op.start);
+      return;
+    case 'OBJECT_REST':
+      assembler.objectRest(op.dst, op.src, op.exclusions);
+      return;
     default:
       throw new UnsupportedIrError(op.op, fn.id, blockId);
   }

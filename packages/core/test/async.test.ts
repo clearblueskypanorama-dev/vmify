@@ -206,6 +206,14 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async super method resolves through the parent',
     code: 'class A { async m() { return 1; } } class B extends A { async n() { return (await super.m()) + 1; } } __done = new B().n();',
   },
+  {
+    name: 'async function rest parameter',
+    code: 'async function f(...xs) { await null; return xs.length; } __done = f(1, 2, 3);',
+  },
+  {
+    name: 'async method with rest parameter',
+    code: 'class C { async m(...xs) { return (await xs[0]) + xs.length; } } __done = new C().m(1, 2);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

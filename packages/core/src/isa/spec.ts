@@ -107,6 +107,9 @@ export const OPS = {
   SUPER_CALL: { id: 73, operands: ['W', 'I', 'N'], flow: 'next' },
   SET_THIS: { id: 74, operands: ['R'], flow: 'next' },
   SET_HOME: { id: 75, operands: ['R', 'R'], flow: 'next' },
+  REST_ARGS: { id: 76, operands: ['W', 'I'], flow: 'next' },
+  ARRAY_REST: { id: 77, operands: ['W', 'R', 'I'], flow: 'next' },
+  OBJECT_REST: { id: 78, operands: ['W', 'R', 'R'], flow: 'next' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

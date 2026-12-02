@@ -205,6 +205,18 @@ export class Assembler {
     return this.emit(Op.SET_HOME, closure, home);
   }
 
+  restArgs(dst: number, start: number): this {
+    return this.emit(Op.REST_ARGS, dst, start);
+  }
+
+  arrayRest(dst: number, src: number, start: number): this {
+    return this.emit(Op.ARRAY_REST, dst, src, start);
+  }
+
+  objectRest(dst: number, src: number, exclusions: number): this {
+    return this.emit(Op.OBJECT_REST, dst, src, exclusions);
+  }
+
   cellNew(dst: number, initSrc: number): this {
     return this.emit(Op.CELL_NEW, dst, initSrc);
   }

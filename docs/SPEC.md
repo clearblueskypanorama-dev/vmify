@@ -15,6 +15,7 @@
 | [BENCH_GATES.md](./BENCH_GATES.md) | `1.0×` 기준선, Phase 1 디스패처 스파이크 게이트(`G-1`), 동기 압축 및 함수당 팽창 예산(`G-2`), Phase별 게이트 |
 | [PHASE0_SPIKE.md](./PHASE0_SPIKE.md) | Phase 0 `G-0` 스파이크 결과(`oxc-parser` 스코프/TDZ 미제공), 기준선 측정, V8 스택 깊이 |
 | [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 측정(런타임 코어·인코딩 확정, 기준선 미달 기록) |
+| [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별로 구현 직전에 채우는 결정 기록(INC/DEC, TDZ, 전역, 셀 수명) |
 | `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`) |
 
 ---

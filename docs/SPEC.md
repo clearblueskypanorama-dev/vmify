@@ -144,6 +144,7 @@ flowchart TD
   - **선행 스파이크 완료(2026-12-02):** `packages/core/src/runtime/`의 ISA·인코더·가상 호출 스택을 먼저 확정하고, 수기 조립한 커널 3종으로 비용을 측정했다. 체크섬은 모두 일치했고, `slots: unknown[]` 기준 `k-int-hash` 10.51 ns/op·`k-array-scan` 12.00 ns/op(네이티브 대비 32.5×·11.6×)다. `G-1` 기준선은 [BENCH_GATES.md](./BENCH_GATES.md) §2.3에 확정됐다([PHASE1_SPIKE.md](./PHASE1_SPIKE.md)).
   - **슈퍼오퍼 융합은 Phase 1 범위다:** `mineSuperoperators`의 최소 버전을 Phase 1에 두고, 비교+분기, 비트 테스트+분기, xorshift, rotate, 증가+백엣지 idiom을 융합한다.
   - **ISA 단일 선언·검증 완료(2026-12-01):** `packages/core/src/isa/`에 opcode 표(operand kind 포함)와 구조 검증기를 두어, opcode 추가 시 핸들러 누락이 빌드 실패가 된다. 상세는 [IR.md](./IR.md) §5.1.
+  - **백엔드 v0 완료(2026-12-02):** `packages/core/src/backends/register.ts`가 `FunctionIR`을 워드 인코딩 ISA로 내린다. v0는 가상 레지스터↔물리 슬롯 항등 매핑, 함수별 상수 풀, 블록 라벨 분기이며, 표현할 수 없는 IR 노드는 `UnsupportedIrError`로 거부한다. 생성물은 매번 `validateProgram`을 통과해야 한다.
   - **선행 작업:** `packages/core/src/ir/scope.ts`에 경량 스코프/바인딩 패스를 구현한다. `var`/`let`/`const` 스코프, TDZ, `strict` 상속, `this`/`arguments`/`new.target` 판별, 클로저 캡처, `for (let)` 반복 바인딩을 다룬다. `for (let)` 캡처 회귀 검증은 `G-2`에 둔다.
   - **스코프 패스 완료(2026-12-02):** `analyzeScopes()`가 `ScopeGraph`(스코프·바인딩·참조·함수 컨텍스트)를 산출한다. `strict` 상속, `this`/`arguments`/`new.target` 귀속, mapped arguments 판정, `for (let)` 반복 바인딩 플래그를 포함한다. TDZ 삽입 위치는 lowering으로 미뤘다([IR.md](./IR.md) §4.5).
   - **스코프 오라클(2026-12-02):** `eslint-scope` 차등 비교 + 네이티브 `Function.length` + 동작 관찰로 검증한다. 이 오라클이 `switch` 스코프, 명명 함수 표현식, 구조분해 `paramCount`, 클래스 내부 이름 바인딩 누락을 실제로 잡았다.

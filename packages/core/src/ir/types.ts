@@ -61,6 +61,7 @@ export type IrOp =
   | { op: 'GET_ARGS'; dst: number }
   | { op: 'MAKE_CLOSURE'; dst: number; fnId: number; cellCount: number; cellStartSlot: number }
   | { op: 'CALL'; dst: number; callee: number; argCount: number; argStartSlot: number }
+  | { op: 'CALL_DIRECT'; dst: number; fnId: number; argCount: number; argStartSlot: number }
   | {
       op: 'CALL_METHOD';
       dst: number;

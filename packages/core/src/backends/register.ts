@@ -1,0 +1,207 @@
+import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
+import { Assembler } from '../runtime/encode.js';
+import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import { validateProgram } from '../isa/validate.js';
+
+/**
+ * Register backend v0: lowers `FunctionIR` to the word-encoded ISA.
+ *
+ * v0 keeps a 1:1 virtual-register to physical-slot mapping and a per-function
+ * constant pool. Slot permutation, handler tree-shaking and the compressed
+ * artifact format are later phases; this stage exists to make `FunctionIR`
+ * runnable so lowering can be checked against native execution.
+ */
+
+export class UnsupportedIrError extends Error {
+  constructor(
+    readonly kind: string,
+    readonly fnId: number,
+    readonly blockId: number | null,
+  ) {
+    super(`unsupported IR node "${kind}" in function ${String(fnId)}${blockId === null ? '' : ` block ${String(blockId)}`}`);
+    this.name = 'UnsupportedIrError';
+  }
+}
+
+export interface CompileOptions {
+  /** Run structural validation on each emitted function. Default: true. */
+  validate?: boolean;
+}
+
+export function compileModule(module: ModuleIR, options: CompileOptions = {}): VmProgram {
+  const functions = module.functions.map((fn) => compileFunction(module, fn));
+  if (options.validate !== false) {
+    const issues = validateProgram({ functions });
+    if (issues.length > 0) {
+      const first = issues[0]!;
+      throw new Error(
+        `backend produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+      );
+    }
+  }
+  return { functions };
+}
+
+function compileFunction(module: ModuleIR, fn: FunctionIR): VmFunction {
+  if (fn.localCount < fn.totalParams) {
+    throw new Error(
+      `function ${String(fn.id)} has localCount ${String(fn.localCount)} < totalParams ${String(fn.totalParams)}`,
+    );
+  }
+  const assembler = new Assembler(fn.localCount, fn.totalParams);
+  const labels = new Map<number, number>();
+  for (const block of fn.blocks) labels.set(block.id, assembler.label());
+
+  for (const block of fn.blocks) {
+    const label = labels.get(block.id);
+    if (label === undefined) throw new Error(`missing label for block ${String(block.id)}`);
+    assembler.place(label);
+    for (const op of block.ops) emitOp(assembler, module, fn, block.id, op);
+    emitTerminator(assembler, fn, block.id, block.terminator, labels);
+  }
+  return assembler.finish();
+}
+
+function labelFor(labels: Map<number, number>, blockId: number, fn: FunctionIR, from: number): number {
+  const label = labels.get(blockId);
+  if (label === undefined) {
+    throw new Error(
+      `function ${String(fn.id)} block ${String(from)} branches to unknown block ${String(blockId)}`,
+    );
+  }
+  return label;
+}
+
+function emitOp(
+  assembler: Assembler,
+  module: ModuleIR,
+  fn: FunctionIR,
+  blockId: number,
+  op: IrOp,
+): void {
+  switch (op.op) {
+    case 'CONST':
+      assembler.loadConst(op.dst, constantToValue(module.constants[op.constIdx]));
+      return;
+    case 'MOV':
+      assembler.move(op.dst, op.src);
+      return;
+    case 'LOAD_UNINIT':
+      assembler.loadUninit(op.dst);
+      return;
+    case 'CHECK_TDZ':
+      assembler.checkTdz(op.src);
+      return;
+    case 'LOAD_GLOBAL':
+      assembler.loadGlobal(op.dst, requireName(module, op.nameConstIdx, fn, blockId));
+      return;
+    case 'TYPEOF_GLOBAL':
+      assembler.typeofGlobal(op.dst, requireName(module, op.nameConstIdx, fn, blockId));
+      return;
+    case 'STORE_GLOBAL':
+      assembler.storeGlobal(requireName(module, op.nameConstIdx, fn, blockId), op.src, fn.strict);
+      return;
+    case 'ADD_I32':
+    case 'ADD_ANY':
+    case 'SUB_ANY':
+    case 'MUL_ANY':
+    case 'DIV_ANY':
+    case 'MOD_ANY':
+    case 'POW_ANY':
+    case 'BIT_AND':
+    case 'BIT_OR':
+    case 'BIT_XOR':
+    case 'SHL':
+    case 'SHR':
+    case 'USHR':
+    case 'EQ':
+    case 'NEQ':
+    case 'SEQ':
+    case 'SNEQ':
+    case 'LT':
+    case 'LTE':
+    case 'GT':
+    case 'GTE':
+      assembler.bin(op.op, op.dst, op.a, op.b);
+      return;
+    case 'NEG':
+    case 'POS':
+    case 'NOT':
+    case 'BIT_NOT':
+    case 'TYPEOF':
+      assembler.unary(op.op, op.dst, op.src);
+      return;
+    case 'VOID':
+      assembler.loadConst(op.dst, undefined);
+      return;
+    case 'CALL_DIRECT':
+      assembler.callDirect(op.dst, op.fnId, op.argCount, op.argStartSlot);
+      return;
+    default:
+      throw new UnsupportedIrError(op.op, fn.id, blockId);
+  }
+}
+
+function emitTerminator(
+  assembler: Assembler,
+  fn: FunctionIR,
+  blockId: number,
+  terminator: IrTerminator,
+  labels: Map<number, number>,
+): void {
+  switch (terminator.op) {
+    case 'JMP':
+      assembler.jump(labelFor(labels, terminator.targetBlock, fn, blockId));
+      return;
+    case 'JMP_IF_FALSE':
+      assembler.jumpIfFalse(
+        terminator.condSlot,
+        labelFor(labels, terminator.elseBlock, fn, blockId),
+      );
+      assembler.jump(labelFor(labels, terminator.thenBlock, fn, blockId));
+      return;
+    case 'RET':
+      assembler.ret(terminator.valSlot);
+      return;
+    case 'THROW':
+      assembler.throwValue(terminator.errSlot);
+      return;
+    default:
+      throw new UnsupportedIrError(terminator.op, fn.id, blockId);
+  }
+}
+
+function requireName(
+  module: ModuleIR,
+  constIdx: number,
+  fn: FunctionIR,
+  blockId: number,
+): string {
+  const value = constantToValue(module.constants[constIdx]);
+  if (typeof value !== 'string') {
+    throw new Error(
+      `function ${String(fn.id)} block ${String(blockId)}: constant ${String(constIdx)} is not a global name`,
+    );
+  }
+  return value;
+}
+
+function constantToValue(constant: ConstantValue | undefined): unknown {
+  if (constant === undefined) throw new Error('constant index out of range');
+  switch (constant.kind) {
+    case 'null':
+      return null;
+    case 'undefined':
+      return undefined;
+    case 'boolean':
+      return constant.value;
+    case 'number':
+      return constant.value;
+    case 'bigint':
+      return BigInt(constant.value);
+    case 'string':
+      return constant.value;
+    case 'regexp':
+      return new RegExp(constant.pattern, constant.flags);
+  }
+}

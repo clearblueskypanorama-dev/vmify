@@ -4,6 +4,7 @@ import { compileMeshModule } from '../src/backends/register.js';
 import type { FunctionIR } from '../src/ir/types.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { Op, instructionSize } from '../src/isa/spec.js';
+import { validateProgram } from '../src/isa/validate.js';
 import { planMeshFunction, rewriteMeshFunction, terminatorTargets } from '../src/mesh/index.js';
 import type { ModuleIR } from '../src/ir/types.js';
 
@@ -165,5 +166,44 @@ describe('mesh partition (M2.0)', () => {
     expect(meshFunctions.length).toBeGreaterThan(0);
     const codes = meshFunctions.flatMap((fn) => fn.nodes!.map((node) => node.code));
     expect(codes.some((code) => usesOpcode(code, Op.MESH_JUMP))).toBe(true);
+  });
+
+  it('flags invalid cross-node handler targets in validateProgram', () => {
+    const program = compileMeshModule(lowerModule(TRY_LOOP));
+    const meshFn = program.functions.find((fn) => fn.nodes !== undefined)!;
+    const nodeWithHandler = meshFn.nodes!.find((node) =>
+      node.handlers.some((h) => h.catchNode !== undefined),
+    )!;
+    const handler = nodeWithHandler.handlers.find((h) => h.catchNode !== undefined)!;
+
+    const badCatchNodeFn = {
+      ...meshFn,
+      nodes: meshFn.nodes!.map((node) =>
+        node === nodeWithHandler
+          ? {
+              ...node,
+              handlers: [{ ...handler, catchNode: meshFn.nodes!.length + 5 }],
+            }
+          : node,
+      ),
+    };
+    expect(
+      validateProgram({ functions: [badCatchNodeFn] }).some((i) => i.code === 'bad_mesh_target'),
+    ).toBe(true);
+
+    const badCatchOffsetFn = {
+      ...meshFn,
+      nodes: meshFn.nodes!.map((node) =>
+        node === nodeWithHandler
+          ? {
+              ...node,
+              handlers: [{ ...handler, catchOffset: 1 }],
+            }
+          : node,
+      ),
+    };
+    expect(
+      validateProgram({ functions: [badCatchOffsetFn] }).some((i) => i.code === 'bad_mesh_target'),
+    ).toBe(true);
   });
 });

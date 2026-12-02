@@ -191,6 +191,66 @@ const CORPUS: { name: string; code: string }[] = [
       out = s;
     `,
   },
+  {
+    name: 'callee throw unwinds to caller catch across nodes',
+    code: `
+      function boom(k) {
+        let acc = 0;
+        for (let i = 0; i < k; i++) {
+          if (i === 2) throw new Error("callee:" + k);
+          acc += i;
+        }
+        return acc;
+      }
+      let res = 0;
+      try {
+        for (let j = 1; j < 5; j++) {
+          res += boom(j);
+        }
+      } catch (e) {
+        res = res * 100 + e.message.length;
+      }
+      out = res;
+    `,
+  },
+  {
+    name: 'callee throw caught inside caller hot loop',
+    code: `
+      function maybeThrow(k) {
+        let s = 0;
+        for (let i = 0; i < k; i++) s += i;
+        if (k === 2) throw new Error("two");
+        return s;
+      }
+      let total = 0;
+      for (let j = 0; j < 4; j++) {
+        try {
+          total += maybeThrow(j);
+        } catch (e) {
+          total += 100;
+        }
+      }
+      out = total;
+    `,
+  },
+  {
+    name: 'rejected await inside hot loop caught in cold node',
+    code: `
+      let s = 0;
+      try {
+        for (let i = 0; i < 4; i++) {
+          if (i === 2) {
+            s += await Promise.reject(new Error("bad:" + i));
+          } else {
+            s += await Promise.resolve(i + 1);
+          }
+        }
+      } catch (e) {
+        s = s * 10 + e.message.length;
+      }
+      out = s;
+    `,
+  },
 ];
 
 describe('mesh runtime (M2.0)', () => {

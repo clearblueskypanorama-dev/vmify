@@ -87,6 +87,43 @@ const CASES: { name: string; code: string; expected: unknown }[] = [
     `,
     expected: 10,
   },
+  {
+    name: 'callee throw unwinds across mesh nodes',
+    code: `
+      function boom(k) {
+        let acc = 0;
+        for (let i = 0; i < k; i++) {
+          if (i === 2) throw new Error("callee:" + k);
+          acc += i;
+        }
+        return acc;
+      }
+      let res = 0;
+      try {
+        for (let j = 1; j < 5; j++) res += boom(j);
+      } catch (e) {
+        res = res * 100 + e.message.length;
+      }
+      ${OUT} = res;
+    `,
+    expected: 108,
+  },
+  {
+    name: 'rejected await inside hot loop caught in cold node',
+    code: `
+      let s = 0;
+      try {
+        for (let i = 0; i < 4; i++) {
+          if (i === 2) s += await Promise.reject(new Error("bad:" + i));
+          else s += await Promise.resolve(i + 1);
+        }
+      } catch (e) {
+        s = s * 10 + e.message.length;
+      }
+      ${OUT} = s;
+    `,
+    expected: 35,
+  },
 ];
 
 describe('mesh standalone emitter (M2.0)', () => {
@@ -98,6 +135,23 @@ describe('mesh standalone emitter (M2.0)', () => {
       await expect(runEmitted(program)).resolves.toBe(item.expected);
     });
   }
+
+  it('does not duplicate node 0 bytecode when emitting mesh functions', () => {
+    const program = compileMeshModule(
+      lowerModule(`
+        let s = 0;
+        for (let i = 0; i < 6; i++) s += i;
+        ${OUT} = s;
+      `),
+    );
+    const expectedCodeBuffers = program.functions.reduce(
+      (sum, fn) => sum + (fn.nodes !== undefined && fn.nodes.length > 0 ? fn.nodes.length : 1),
+      0,
+    );
+    const emitted = emitStandaloneRuntime(program, { runtimeFnName: '__mesh_run' });
+    const actualCodeBuffers = emitted.match(/new Uint16Array\(/g)?.length ?? 0;
+    expect(actualCodeBuffers).toBe(expectedCodeBuffers);
+  });
 
   it('keeps single-node output free of mesh fields', () => {
     const program = compileModule(lowerModule('out = 1 + 2;'));

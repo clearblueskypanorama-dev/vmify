@@ -86,6 +86,7 @@ export function validateProgram(
       const decoded = decode(view.code, fnId, issues);
       if (decoded === undefined) continue;
       checkOperands(program, fn, fnId, view, decoded, issues);
+      checkHandlers(fn, fnId, view, decoded, issues);
       checkFallThrough(fnId, decoded, issues);
       // A mesh node's entry state comes from another node, so local definite
       // assignment cannot prove it. Structural checks above still run.
@@ -260,6 +261,66 @@ function checkMeshTarget(
       code: 'bad_mesh_target',
       message: `mesh target ${String(nodeIndex)}:${String(targetPc)} is not an instruction boundary`,
     });
+  }
+}
+
+function checkHandlers(
+  fn: VmFunction,
+  fnId: number,
+  view: CodeView,
+  decoded: readonly DecodedInstruction[],
+  issues: ValidationIssue[],
+): void {
+  const handlers = view.handlers;
+  if (handlers === undefined || handlers.length === 0) return;
+  const boundaries = new Set(decoded.map((instruction) => instruction.pc));
+  for (const handler of handlers) {
+    if (handler.catchSlot !== null && handler.catchSlot >= fn.slotCount) {
+      issues.push({
+        fnId,
+        pc: 0,
+        code: 'slot_out_of_range',
+        message: `handler catchSlot ${String(handler.catchSlot)} >= slotCount ${String(fn.slotCount)}`,
+      });
+    }
+    if (handler.catchNode !== undefined) {
+      if (view.nodeIndex === null) {
+        issues.push({
+          fnId,
+          pc: 0,
+          code: 'bad_mesh_target',
+          message: 'handler catchNode outside a mesh node',
+        });
+        continue;
+      }
+      const target = fn.nodes?.[handler.catchNode];
+      if (target === undefined) {
+        issues.push({
+          fnId,
+          pc: 0,
+          code: 'bad_mesh_target',
+          message: `handler catchNode ${String(handler.catchNode)} >= nodes ${String(fn.nodes?.length ?? 0)}`,
+        });
+        continue;
+      }
+      if (!isInstructionBoundary(target.code, handler.catchOffset)) {
+        issues.push({
+          fnId,
+          pc: 0,
+          code: 'bad_mesh_target',
+          message: `handler target ${String(handler.catchNode)}:${String(handler.catchOffset)} is not an instruction boundary`,
+        });
+      }
+      continue;
+    }
+    if (!boundaries.has(handler.catchOffset)) {
+      issues.push({
+        fnId,
+        pc: 0,
+        code: 'bad_branch_target',
+        message: `handler catchOffset ${String(handler.catchOffset)} is not an instruction boundary`,
+      });
+    }
   }
 }
 

@@ -40,18 +40,21 @@ function serializeHandlers(handlers: NonNullable<VmFunction['handlers']>): strin
 }
 
 function serializeFunction(fn: VmFunction): string {
-  const fields: string[] = [
-    `c:new Uint16Array([${Array.from(fn.code).join(',')}])`,
-    `k:[${fn.consts.map(serializeConst).join(',')}]`,
-    `s:${String(fn.slotCount)}`,
-    `p:${String(fn.paramCount)}`,
-  ];
+  const hasNodes = fn.nodes !== undefined && fn.nodes.length > 0;
+  const fields: string[] = hasNodes
+    ? [`s:${String(fn.slotCount)}`, `p:${String(fn.paramCount)}`]
+    : [
+        `c:new Uint16Array([${Array.from(fn.code).join(',')}])`,
+        `k:[${fn.consts.map(serializeConst).join(',')}]`,
+        `s:${String(fn.slotCount)}`,
+        `p:${String(fn.paramCount)}`,
+      ];
   if (fn.capturedSlots.length > 0) {
     fields.push(`u:[${fn.capturedSlots.join(',')}]`);
   }
-  if (fn.nodes !== undefined && fn.nodes.length > 0) {
+  if (hasNodes) {
     fields.push(
-      `n:[${fn.nodes
+      `n:[${fn.nodes!
         .map((node) => {
           const nodeFields = [
             `c:new Uint16Array([${Array.from(node.code).join(',')}])`,
@@ -392,6 +395,7 @@ function buildTreeShakenCases(
   const add = (op: number, body: string): void => {
     if (used.has(op)) arms.push(`case ${String(op)}: { ${body} break; }`);
   };
+  const reload = hasMesh ? 'const _q = _nz(f); c = _q.c; k = _q.k;' : 'c = f.fn.c; k = f.fn.k;';
 
   add(Op.CONST, 's[c[pc+1]] = k[c[pc+2]]; pc += 3;');
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
@@ -428,7 +432,7 @@ function buildTreeShakenCases(
     `const d = c[pc+1], id = c[pc+2], ac = c[pc+3], as = c[pc+4], ca = [];
      for (let i = 0; i < ac; i++) ca.push(s[as + i]);
      ${hasAsync ? 'if (_P[id].a) { s[d] = _sa(ctx, id, ca, [], void 0, void 0); pc += 5; break; }' : ''}
-     f.pc = pc + 5; f = enter(id, ca, d, void 0); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0;`,
+     f.pc = pc + 5; f = enter(id, ca, d, void 0); ${reload} s = f.sl; tv = f.tv; pc = 0;`,
   );
 
   if (needsClosures) {
@@ -440,7 +444,7 @@ function buildTreeShakenCases(
        if (m !== void 0) {
          const t = _P[m.id], bt = t.w ? m.tv : void 0;
          ${hasAsync ? 'if (t.a) { s[d] = _sa(ctx, m.id, ca, m.cells, bt, m.hm); pc += 5; break; }' : ''}
-         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }
        if (typeof fn !== "function") throw new TypeError(String(fn) + " is not a function");
        s[d] = fn.apply(void 0, ca); pc += 5;`,
@@ -451,7 +455,7 @@ function buildTreeShakenCases(
        if (m !== void 0) {
          const t = _P[m.id], bt = t.w ? m.tv : ta;
          ${hasAsync ? 'if (t.a) { s[d] = _sa(ctx, m.id, ca, m.cells, bt, m.hm); pc += 5; break; }' : ''}
-         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }
        if (typeof fn !== "function") throw new TypeError(String(fn) + " is not a function");
        s[d] = fn.apply(ta, ca); pc += 5;`,
@@ -466,7 +470,7 @@ function buildTreeShakenCases(
        if (m !== void 0) {
          const t = _P[m.id], bt = t.w ? m.tv : rc;
          ${hasAsync ? 'if (t.a) { s[d] = _sa(ctx, m.id, ca, m.cells, bt, m.hm); pc += 6; break; }' : ''}
-         f.pc = pc + 6; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 6; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }
        if (typeof fn !== "function") throw new TypeError(String(ky) + " is not a function");
        s[d] = fn.apply(rc, ca); pc += 6;`,
@@ -489,7 +493,7 @@ function buildTreeShakenCases(
          let ow = ct; while (ow !== null && ow.ctor === null) ow = ow.parent;
          if (ow === null || ow.ctor === null) { s[d] = ins; pc += 5; break; }
          const om = _gm(ow.ctor);
-         f.pc = pc + 5; f = enter(om.id, ca, d, ins, om.cells, ins, om.hm, ow); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 5; f = enter(om.id, ca, d, ins, om.cells, ins, om.hm, ow); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }`
            : ''
        }
@@ -507,7 +511,7 @@ function buildTreeShakenCases(
          let ow = ct; while (ow !== null && ow.ctor === null) ow = ow.parent;
          if (ow === null || ow.ctor === null) { s[d] = ins; pc += 4; break; }
          const om = _gm(ow.ctor);
-         f.pc = pc + 4; f = enter(om.id, ca, d, ins, om.cells, ins, om.hm, ow); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 4; f = enter(om.id, ca, d, ins, om.cells, ins, om.hm, ow); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }`
            : ''
        }
@@ -535,7 +539,7 @@ function buildTreeShakenCases(
        if (m !== void 0) {
          const t = _P[m.id], bt = t.w ? m.tv : tv;
          ${hasAsync ? 'if (t.a) { s[d] = _sa(ctx, m.id, ca, m.cells, bt, m.hm); pc += 5; break; }' : ''}
-         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0; break;
+         f.pc = pc + 5; f = enter(m.id, ca, d, bt, m.cells, void 0, m.hm); ${reload} s = f.sl; tv = f.tv; pc = 0; break;
        }
        if (typeof fn !== "function") throw new TypeError(String(ky) + " is not a function");
        s[d] = fn.apply(tv, ca); pc += 5;`,
@@ -549,7 +553,7 @@ function buildTreeShakenCases(
        let t = ow.parent; while (t !== null && t.ctor === null) t = t.parent;
        if (t === null || t.ctor === null) { s[d] = tv; pc += 4; break; }
        const tm = _gm(t.ctor), ca = []; for (let i = 0; i < ac; i++) ca.push(s[as + i]);
-       f.pc = pc + 4; f = enter(tm.id, ca, d, tv, tm.cells, tv, tm.hm, t); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0;`,
+       f.pc = pc + 4; f = enter(tm.id, ca, d, tv, tm.cells, tv, tm.hm, t); ${reload} s = f.sl; tv = f.tv; pc = 0;`,
     );
     add(
       Op.SUPER_CALL_ARGS,
@@ -560,7 +564,7 @@ function buildTreeShakenCases(
        let t = ow.parent; while (t !== null && t.ctor === null) t = t.parent;
        if (t === null || t.ctor === null) { s[d] = tv; pc += 3; break; }
        const tm = _gm(t.ctor);
-       f.pc = pc + 3; f = enter(tm.id, ca, d, tv, tm.cells, tv, tm.hm, t); c = f.fn.c; k = f.fn.k; s = f.sl; tv = f.tv; pc = 0;`,
+       f.pc = pc + 3; f = enter(tm.id, ca, d, tv, tm.cells, tv, tm.hm, t); ${reload} s = f.sl; tv = f.tv; pc = 0;`,
     );
   }
 

@@ -214,6 +214,10 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'async method with rest parameter',
     code: 'class C { async m(...xs) { return (await xs[0]) + xs.length; } } __done = new C().m(1, 2);',
   },
+  {
+    name: 'named async function expression awaits itself',
+    code: 'const f = async function g(n) { return n <= 0 ? 1 : (await g(n - 1)) + 1; }; __done = f(2);',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

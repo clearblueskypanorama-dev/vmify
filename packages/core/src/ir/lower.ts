@@ -9,8 +9,8 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * native constructors, async functions, anonymous function expressions and
  * arrows, destructuring in declarations, parameters, `catch` and assignment,
  * `for-of`, template literals, classes with `extends`/`super` over VM classes,
- * and rest parameters or rest elements in patterns. Spread in calls, arrays and
- * object literals, named function expressions, tagged templates, `extends null`,
+ * rest parameters or rest elements in patterns, and named function expressions.
+ * Spread in calls, arrays and object literals, tagged templates, `extends null`,
  * class fields, private members, getter/setter, static blocks and `super`
  * assignment are rejected with `UnsupportedSyntaxError`; extending a non-VM
  * constructor is a runtime `TypeError`.
@@ -342,6 +342,34 @@ class FunctionBuilder {
       } else if (binding.tdz) {
         this.emit({ op: 'LOAD_UNINIT', dst: slot });
       }
+    }
+  }
+
+  /** Name binding of a named function expression, declared in its own scope. */
+  private namedFunctionBinding(node: AstNode): BindingInfo | undefined {
+    if (node.type !== 'FunctionExpression') return undefined;
+    const id = asNode(node.id);
+    if (id === undefined) return undefined;
+    const start = startOf(node);
+    const scope = this.scopes.scopes.find(
+      (entry) => entry.kind === 'function-name' && entry.start === start,
+    );
+    if (scope === undefined) return undefined;
+    return this.bindingByName(scope.id, String(id.name));
+  }
+
+  /** The name of a named function expression is immutable, like `const`. */
+  private isImmutableNameBinding(binding: BindingInfo): boolean {
+    return this.scopes.scopes[binding.scopeId]?.kind === 'function-name';
+  }
+
+  private rejectImmutableWrite(node: AstNode, binding: BindingInfo | undefined): void {
+    if (binding === undefined) return;
+    if (binding.kind === 'const') {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'const reassignment needs a runtime TypeError');
+    }
+    if (this.isImmutableNameBinding(binding)) {
+      throw new UnsupportedSyntaxError(node.type, startOf(node), 'assignment to a named function expression');
     }
   }
 
@@ -1071,9 +1099,7 @@ class FunctionBuilder {
       throw new UnsupportedSyntaxError(target.type, startOf(target), 'no reference recorded');
     }
     const binding = reference.bindingId === null ? undefined : this.bindings.get(reference.bindingId);
-    if (binding !== undefined && binding.kind === 'const') {
-      throw new UnsupportedSyntaxError(target.type, startOf(target), 'const reassignment needs a runtime TypeError');
-    }
+    this.rejectImmutableWrite(target, binding);
     this.storeReference(target, binding, value);
   }
 
@@ -1157,7 +1183,18 @@ class FunctionBuilder {
           throw new UnsupportedSyntaxError(node.type, startOf(node), 'missing function id');
         }
         const dst = this.alloc();
+        const nameBinding = this.namedFunctionBinding(node);
+        if (nameBinding === undefined) {
+          this.functionValue(fnId, dst);
+          return dst;
+        }
+        // Each evaluation owns its name cell, so distinct evaluations never share
+        // a self-reference. The cell exists before the closure so captures align.
+        const cell = this.alloc();
+        this.emit({ op: 'CELL_NEW', dst: cell, initSrc: this.undefinedSlot() });
+        this.cellSlots.set(nameBinding.id, cell);
         this.functionValue(fnId, dst);
+        this.emit({ op: 'CELL_SET', cellSlot: cell, src: dst });
         return dst;
       }
       case 'ClassExpression':
@@ -1468,9 +1505,7 @@ class FunctionBuilder {
     }
     const binding = this.bindings.get(reference.bindingId);
     if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
-    if (binding.kind === 'const') {
-      throw new UnsupportedSyntaxError('Identifier', startOf(argument), 'const reassignment needs a runtime TypeError');
-    }
+    this.rejectImmutableWrite(argument, binding);
     const increment = node.operator === '++';
     const work = this.alloc();
     const cell = this.cellSlots.get(binding.id);
@@ -1555,9 +1590,7 @@ class FunctionBuilder {
       throw new UnsupportedSyntaxError('Identifier', startOf(left), 'no reference recorded');
     }
     const binding = reference.bindingId === null ? undefined : this.bindings.get(reference.bindingId);
-    if (binding !== undefined && binding.kind === 'const') {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'const reassignment needs a runtime TypeError');
-    }
+    this.rejectImmutableWrite(node, binding);
 
     if (operator === '=') {
       const value = this.lowerExpression(asNode(node.right)!);
@@ -1991,9 +2024,6 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     functions.push({ node, fnId });
     module.functionIdByStart.set(startOf(node), fnId);
 
-    if (node.type === 'FunctionExpression' && asNode(node.id) !== undefined) {
-      throw new UnsupportedSyntaxError(node.type, startOf(node), 'named function expression');
-    }
     if (node.type !== 'FunctionDeclaration') return;
 
     const id = asNode(node.id);

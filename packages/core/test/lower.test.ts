@@ -208,7 +208,11 @@ describe('lowering: unsupported syntax', () => {
     );
     expect(unsupported('const c = 1; c = 2;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('const c = 1; [c] = [2];')).toBeInstanceOf(UnsupportedSyntaxError);
-    expect(unsupported('const f = function g() { return 1; };')).toBeInstanceOf(
+    expect(unsupported('const f = function g() { g = 1; };')).toBeInstanceOf(
+      UnsupportedSyntaxError,
+    );
+    expect(unsupported('const f = function g() { g++; };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('const f = function g() { [g] = [1]; };')).toBeInstanceOf(
       UnsupportedSyntaxError,
     );
     expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);

@@ -346,6 +346,42 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'function expression sees an uninitialized binding',
     code: 'let f = function () { return x; }; try { f(); } catch (e) { out = e.constructor.name; } let x = 1;',
   },
+  {
+    name: 'named function expression recurses by name',
+    code: 'const f = function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); }; out = f(5);',
+  },
+  {
+    name: 'named function expression name is scoped to its body',
+    code: 'const f = function g() { return typeof g; }; out = f() + ":" + typeof g;',
+  },
+  {
+    name: 'named function expression name shadows an outer binding',
+    code: 'let g = 1; const f = function g() { return typeof g; }; out = f() + ":" + g;',
+  },
+  {
+    name: 'named function expression name is shadowed by a let',
+    code: 'const f = function g() { let g = 5; return g; }; out = f();',
+  },
+  {
+    name: 'named function expression name is shadowed by var',
+    code: 'const f = function g() { var g; return typeof g; }; out = f();',
+  },
+  {
+    name: 'nested arrow sees the named function expression',
+    code: 'const f = function g(n) { const h = () => (n <= 0 ? 1 : g(n - 1)); return h(); }; out = f(3);',
+  },
+  {
+    name: 'default parameter sees the named function expression',
+    code: 'const f = function g(a = g) { return a === g; }; out = f();',
+  },
+  {
+    name: 'named function expression is callable immediately',
+    code: 'out = (function f(n) { return n * 2; })(3);',
+  },
+  {
+    name: 'each named function expression evaluation owns its name cell',
+    code: 'function make() { return function g() { return g; }; } const a = make(); const b = make(); out = (a() === a) + ":" + (a === b);',
+  },
 
   // destructuring
   { name: 'object destructuring', code: 'let { a, b } = { a: 1, b: 2 }; out = a + b;' },

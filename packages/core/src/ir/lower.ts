@@ -7,9 +7,10 @@ import type { BasicBlock, ConstantValue, ExceptionEntry, FunctionIR, IrOp, IrTer
  * Supported: expressions, variables and TDZ, control flow, objects/arrays,
  * direct and dynamic calls, closures with cells, `try/catch/finally`, `new` for
  * native constructors, async functions, anonymous function expressions and
- * arrows, destructuring in declarations, parameters and `catch`, and `for-of`.
- * Rest elements, assignment destructuring, named function expressions, classes,
- * `for await` and template literals are rejected with `UnsupportedSyntaxError`.
+ * arrows, destructuring in declarations, parameters and `catch`, `for-of` and
+ * template literals. Rest elements, assignment destructuring, named function
+ * expressions, tagged templates, classes and `for await` are rejected with
+ * `UnsupportedSyntaxError`.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
  * so mapping them to frame slots is correct.
@@ -1074,6 +1075,10 @@ class FunctionBuilder {
         return this.lowerNew(node);
       case 'AwaitExpression':
         return this.lowerAwait(node);
+      case 'TemplateLiteral':
+        return this.lowerTemplate(node);
+      case 'TaggedTemplateExpression':
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'tagged template');
       case 'FunctionExpression':
       case 'ArrowFunctionExpression': {
         const fnId = this.module.functionIdByStart.get(startOf(node));
@@ -1514,6 +1519,35 @@ class FunctionBuilder {
     this.current = resumeBlock;
     this.reachable = true;
     return dst;
+  }
+
+  /**
+   * Concatenates cooked quasis with the substitutions. Substitutions use
+   * `ADD_ANY`, so an object with a `Symbol.toPrimitive` sees the `default` hint
+   * instead of the spec's `string` hint; primitive values match exactly.
+   */
+  private lowerTemplate(node: AstNode): number {
+    const quasis = asNodes(node.quasis);
+    const expressions = asNodes(node.expressions);
+    const cooked = (index: number): string => {
+      const value = quasis[index]?.value as { cooked?: unknown } | undefined;
+      if (typeof value?.cooked !== 'string') {
+        throw new UnsupportedSyntaxError(node.type, startOf(node), 'invalid template quasi');
+      }
+      return value.cooked;
+    };
+
+    let result = this.constantSlot({ kind: 'string', value: cooked(0) });
+    for (let index = 0; index < expressions.length; index++) {
+      const substituted = this.lowerExpression(expressions[index]!);
+      const joined = this.alloc();
+      this.emit({ op: 'ADD_ANY', dst: joined, a: result, b: substituted });
+      const tail = this.constantSlot({ kind: 'string', value: cooked(index + 1) });
+      const next = this.alloc();
+      this.emit({ op: 'ADD_ANY', dst: next, a: joined, b: tail });
+      result = next;
+    }
+    return result;
   }
 
   private lowerNew(node: AstNode): number {

@@ -186,6 +186,10 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'pattern parameter in an async function',
     code: 'async function f({ a = 2 } = {}) { await null; return a; } __done = f();',
   },
+  {
+    name: 'template with an awaited substitution',
+    code: 'async function f() { return `a${await 2}b`; } __done = f();',
+  },
 ];
 
 describe('async differential: native vs lowered VM', () => {

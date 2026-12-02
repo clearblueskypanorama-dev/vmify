@@ -213,6 +213,7 @@ describe('lowering: unsupported syntax', () => {
       UnsupportedSyntaxError,
     );
     expect(unsupported('out = { ...other };')).toBeInstanceOf(UnsupportedSyntaxError);
+    expect(unsupported('out = tag`x`;')).toBeInstanceOf(UnsupportedSyntaxError);
     expect(unsupported('out = [1, , 3];')).toBeInstanceOf(UnsupportedSyntaxError);
   });
 

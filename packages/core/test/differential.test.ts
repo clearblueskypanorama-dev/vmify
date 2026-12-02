@@ -475,6 +475,27 @@ const CORPUS: { name: string; code: string }[] = [
     name: 'undefined read after a branch that first used it',
     code: 'let i = 0; while (i < 1) { let x = undefined; i++; } out = undefined;',
   },
+
+  // template literals
+  { name: 'template without substitutions', code: 'out = `abc`;' },
+  { name: 'template with one substitution', code: 'let x = 2; out = `a${x}b`;' },
+  { name: 'template with several substitutions', code: 'out = `${1}-${2}-${3}`;' },
+  { name: 'nested template', code: 'out = `a${`b${1}c`}d`;' },
+  { name: 'template keeps escaped newlines', code: 'out = `line1\\nline2`;' },
+  { name: 'template coerces primitives', code: 'out = `${null},${undefined},${true},${1.5}`;' },
+  { name: 'template stringifies an array', code: 'out = `${[1, 2]}`;' },
+  {
+    name: 'template evaluates substitutions in order',
+    code: 'let log = ""; function f(v) { log += v; return v; } out = `${f(1)}${f(2)}` + ":" + log;',
+  },
+  {
+    name: 'template inside a loop',
+    code: 'let s = ""; for (const v of [1, 2]) s += `<${v}>`; out = s;',
+  },
+  {
+    name: 'template with a conditional substitution',
+    code: 'let v = 3; out = `n=${v > 2 ? "big" : "small"}`;',
+  },
 ];
 
 describe('differential: native vs lowered VM', () => {

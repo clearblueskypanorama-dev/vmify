@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { obfuscate } from '../src/index.js';
+import { assertSupportedOptions, type ObfuscateOptions } from '../src/options.js';
+
+/** Options that are declared but not wired; enabling one must fail loudly. */
+const UNIMPLEMENTED = [
+  'fiberInterleaving',
+  'perCallDecode',
+  'runtimeSynthesis',
+  'allowPreludeHop',
+  'aggressiveTrap',
+  'degradeOnTamper',
+] as const satisfies readonly (keyof ObfuscateOptions)[];
+
+describe('unsupported obfuscate options', () => {
+  for (const name of UNIMPLEMENTED) {
+    it(`rejects ${name}: true`, () => {
+      expect(() => obfuscate('out = 1;', { [name]: true })).toThrow(/"\w+" is not implemented yet/);
+      expect(() => obfuscate('out = 1;', { [name]: true })).toThrow(name);
+    });
+
+    it(`accepts ${name}: false`, () => {
+      expect(() => obfuscate('out = 1;', { [name]: false })).not.toThrow();
+    });
+  }
+
+  it('names every requested option in one error', () => {
+    expect(() =>
+      assertSupportedOptions({ fiberInterleaving: true, aggressiveTrap: true }),
+    ).toThrow(/"fiberInterleaving", "aggressiveTrap" are not implemented yet/);
+  });
+
+  it('is a no-op for implemented options', () => {
+    expect(() =>
+      assertSupportedOptions({
+        preset: 'hardened',
+        mode: 'full',
+        seed: 7,
+        maxCallDepth: 100,
+        preserveMetadata: false,
+      }),
+    ).not.toThrow();
+  });
+});

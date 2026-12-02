@@ -6,6 +6,7 @@ import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes } from './ir/scope.js';
 import { Op, instructionSize } from './isa/spec.js';
 import {
+  assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
   type CompileMode,
   type ObfuscateOptions,
@@ -147,6 +148,7 @@ function findRuntimeInsertionOffset(program: AstNode): number {
  * - `mode: 'full'`: virtualizes the entire module body into a standalone VM bundle.
  */
 export function obfuscate(code: string, options: ObfuscateOptions = {}): ObfuscateResult {
+  assertSupportedOptions(options);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
   const mode: CompileMode = options.mode ?? 'selective';
   const sourceType = options.sourceType ?? 'module';

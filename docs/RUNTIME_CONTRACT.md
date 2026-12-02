@@ -133,7 +133,15 @@ interface CallFrame {
 | **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존 | 동일 |
 | **`Error.stack`** | **비동등 허용 (설계상 의도)** — 내부 VM 프레임 노출 | 동일 |
 | **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 | 동일 |
-| **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | `allowPreludeHop: false`(기본)는 동일. `true`(Opt-in)면 프렐류드가 마이크로태스크로 분할될 수 있음 — **의도적 비동등** |
+| **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | 동일. `allowPreludeHop`은 아직 미구현이라 `true` 전달 시 `throw`한다(§3.1) |
+
+---
+
+### 3.1 옵션 계약
+
+- **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다.
+- **`preset`**: Phase 2 엔진 배선 전까지 모든 프리셋이 동일한 단일 노드 런타임을 낸다. `hardened`만 `preserveMetadata` 기본값이 `false`다.
+- **`seed`**: 정규화되어 `metadata.seed`에 기록되지만 아직 변이 패스에 쓰이지 않는다(`M2.1`의 `deriveSubSeed`).
 
 ---
 

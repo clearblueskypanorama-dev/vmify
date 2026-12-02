@@ -1,0 +1,195 @@
+import { parseSync } from 'oxc-parser';
+import { describe, expect, it } from 'vitest';
+import { compileModule } from '../src/backends/register.js';
+import { lowerProgram } from '../src/ir/lower.js';
+import { runtime } from '../src/index.js';
+
+/**
+ * Differential harness: the same snippet runs natively and through the VM, and
+ * the observable outcome must match.
+ *
+ * Native execution uses `with (sandbox) { … }` inside a non-strict
+ * `new Function`, so `out = …` writes land on a plain object and no process
+ * globals are touched. This keeps both sides in the same realm, which matters
+ * because thrown errors are compared by constructor.
+ *
+ * Snippets must therefore only assign to keys the harness seeds, and must stay
+ * inside the v0 subset (module semantics otherwise).
+ */
+
+interface Outcome {
+  value: unknown;
+  threw: string | null;
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.constructor.name : `thrown:${typeof error}`;
+}
+
+function makeSandbox(): Record<string, unknown> {
+  // Inherit the standard globals so NaN, Infinity and friends resolve, while
+  // assignments still land on the sandbox instead of the real global object.
+  const sandbox = Object.create(globalThis) as Record<string, unknown>;
+  sandbox.out = undefined;
+  return sandbox;
+}
+
+function vmOutcome(code: string): Outcome {
+  const sandbox = makeSandbox();
+  try {
+    const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
+    if (parsed.errors.length > 0) throw new Error('fixture does not parse');
+    const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
+    runtime.runVm(compileModule(module), 0, [], { globals: sandbox });
+    return { value: sandbox.out, threw: null };
+  } catch (error) {
+    return { value: undefined, threw: errorName(error) };
+  }
+}
+
+function nativeOutcome(code: string): Outcome {
+  const sandbox = makeSandbox();
+  try {
+    const runner = new Function('__sandbox', `with (__sandbox) { ${code} }`);
+    runner(sandbox);
+    return { value: sandbox.out, threw: null };
+  } catch (error) {
+    return { value: undefined, threw: errorName(error) };
+  }
+}
+
+const CORPUS: { name: string; code: string }[] = [
+  // arithmetic and coercion
+  { name: 'integer addition', code: 'out = 2 + 3;' },
+  { name: 'operator precedence', code: 'out = 1 + 2 * 3;' },
+  { name: 'exponent is right associative', code: 'out = 2 ** 3 ** 2;' },
+  { name: 'float precision', code: 'out = 0.1 + 0.2;' },
+  { name: 'string concatenation', code: 'out = 1 + "2";' },
+  { name: 'string numeric subtraction', code: 'out = "5" - 2;' },
+  { name: 'null plus number', code: 'out = null + 1;' },
+  { name: 'undefined plus number', code: 'out = undefined + 1;' },
+  { name: 'boolean plus boolean', code: 'out = true + true;' },
+  { name: 'bigint addition', code: 'out = 1n + 2n;' },
+  { name: 'mixed bigint throws', code: 'out = 1n + 1;' },
+  { name: 'negative modulo', code: 'out = -5 % 3;' },
+  { name: 'division by zero', code: 'out = 1 / 0;' },
+  { name: 'negative zero product', code: 'out = -0 * 1;' },
+
+  // equality
+  { name: 'null loose equals undefined', code: 'out = null == undefined;' },
+  { name: 'empty string loose equals zero', code: 'out = 0 == "";' },
+  { name: 'nan is not equal to itself', code: 'out = NaN == NaN;' },
+  { name: 'bigint loose equals number', code: 'out = 1n == 1;' },
+  { name: 'bigint strict differs from number', code: 'out = 1n === 1;' },
+  { name: 'string number loose equality', code: 'out = "1" == 1;' },
+
+  // unary
+  { name: 'typeof null', code: 'out = typeof null;' },
+  { name: 'typeof undeclared', code: 'out = typeof missingName;' },
+  { name: 'typeof bigint', code: 'out = typeof 1n;' },
+  { name: 'logical not on empty string', code: 'out = !"";' },
+  { name: 'bitwise not', code: 'out = ~5;' },
+  { name: 'unary minus on string', code: 'out = -"3";' },
+  { name: 'unary plus on boolean', code: 'out = +true;' },
+  { name: 'void yields undefined', code: 'out = void 0;' },
+
+  // variables and TDZ
+  { name: 'block shadowing', code: 'let x = 1; { let x = 2; out = x; }' },
+  { name: 'outer binding preserved', code: 'let x = 1; { let x = 2; } out = x;' },
+  { name: 'var hoisting', code: 'function f() { { var v = 5; } return v; } out = f();' },
+  { name: 'bare let is undefined', code: 'let y; out = y;' },
+  { name: 'read before let throws', code: 'out = z; let z = 1;' },
+  { name: 'self reference throws', code: 'let s = s;' },
+  { name: 'typeof before let throws', code: 'out = typeof t; let t = 1;' },
+  { name: 'read after later write', code: 'let a = 1; out = a + (a = 5);' },
+
+  // assignment and updates
+  { name: 'assignment value', code: 'let a; out = (a = 3);' },
+  { name: 'compound assignment', code: 'let a = 1; a += 2; out = a;' },
+  { name: 'postfix string increment', code: 'let s = "5"; s++; out = s;' },
+  { name: 'postfix returns converted value', code: 'let s = "5"; out = s++;' },
+  { name: 'bigint decrement', code: 'let b = 2n; b--; out = b;' },
+  { name: 'prefix increment', code: 'let n = 1; out = ++n;' },
+
+  // logical and conditional
+  { name: 'or returns operand', code: 'out = 0 || "a";' },
+  { name: 'and returns operand', code: 'out = 1 && 2;' },
+  { name: 'nullish keeps zero', code: 'out = 0 ?? 5;' },
+  { name: 'nullish replaces null', code: 'out = null ?? 5;' },
+  { name: 'conditional true branch', code: 'out = 1 < 2 ? "y" : "n";' },
+  { name: 'conditional false branch', code: 'out = 2 < 1 ? "y" : "n";' },
+
+  // control flow
+  {
+    name: 'while accumulate',
+    code: 'let i = 0; let s = 0; while (i < 10) { s += i; i++; } out = s;',
+  },
+  { name: 'while break', code: 'let i = 0; while (true) { i++; if (i === 4) break; } out = i;' },
+  {
+    name: 'while continue',
+    code: 'let i = 0; let s = 0; while (i < 6) { i++; if (i % 2) continue; s += i; } out = s;',
+  },
+  {
+    name: 'for continue reaches update',
+    code: 'let s = 0; for (let i = 0; i < 6; i++) { if (i % 2) continue; s += i; } out = s;',
+  },
+  {
+    name: 'do-while continue reaches test',
+    code: 'let i = 0; let s = 0; do { i++; if (i === 3) continue; s += i; } while (i < 5); out = s;',
+  },
+  { name: 'nested loops', code: 'let s = 0; for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { s += i * j; } } out = s;' },
+  { name: 'if else chain', code: 'let n = 5; if (n < 3) out = "s"; else if (n < 7) out = "m"; else out = "l";' },
+
+  // calls
+  { name: 'direct call', code: 'function add(a, b) { return a + b; } out = add(2, 3);' },
+  { name: 'extra arguments ignored', code: 'function f(a) { let b = 9; return a + b; } out = f(1, 2, 3);' },
+  { name: 'missing arguments are undefined', code: 'function f(a, b) { return b; } out = f(1);' },
+  { name: 'recursion factorial', code: 'function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); } out = fact(6);' },
+  {
+    name: 'recursion fibonacci',
+    code: 'function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } out = fib(10);',
+  },
+  {
+    name: 'mutual recursion',
+    code: 'function even(n) { return n === 0 ? true : odd(n - 1); } function odd(n) { return n === 0 ? false : even(n - 1); } out = even(10);',
+  },
+  { name: 'call with expressions', code: 'function f(a, b) { return a + b; } let x = 2; out = f(x * 2, x + 1);' },
+  {
+    name: 'early return',
+    code: 'function f(n) { if (n < 0) return "neg"; return "pos"; } out = f(1);',
+  },
+];
+
+describe('differential: native vs lowered VM', () => {
+  for (const fixture of CORPUS) {
+    it(fixture.name, () => {
+      const expected = nativeOutcome(fixture.code);
+      const actual = vmOutcome(fixture.code);
+      expect(actual.threw).toBe(expected.threw);
+      expect(Object.is(actual.value, expected.value)).toBe(true);
+    });
+  }
+});
+
+function compileOf(code: string): runtime.VmProgram {
+  const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
+  const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
+  return compileModule(module);
+}
+
+describe('differential: compilation determinism', () => {
+  it('produces identical bytecode across two compilations', () => {
+    for (const fixture of CORPUS) {
+      const first = compileOf(fixture.code);
+      const second = compileOf(fixture.code);
+      expect(second.functions.length).toBe(first.functions.length);
+      first.functions.forEach((fn, index) => {
+        const other = second.functions[index]!;
+        expect(other.code).toEqual(fn.code);
+        expect(other.slotCount).toBe(fn.slotCount);
+        expect(other.paramCount).toBe(fn.paramCount);
+        expect(other.consts.length).toBe(fn.consts.length);
+      });
+    }
+  });
+});

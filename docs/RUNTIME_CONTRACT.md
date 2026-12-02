@@ -2,7 +2,7 @@
 
 > 본 문서는 `vmify`가 생성하는 모든 VM 메쉬 런타임이 **예외 없이 준수해야 하는 1급 불변식(Invariants)**을 정의한다.  
 > 모든 백엔드(`Register`, `Stack`, 추후 `Wasm`)와 프리셋(`fast`, `balanced`, `hardened`)은 본 계약을 위반하는 최적화를 허용하지 않는다.  
-> 근거: [CRITIQUE.md](./CRITIQUE.md) `C-1`, `C-2`, `H-4`, `N-3`, `N-4`, `N-5`, `N-9`, `N-10` / [ADR-0001](./adr/0001-node-cache-key-invariant.md) / [ADR-0004](./adr/0004-sync-fiber-default-preset.md)
+> 근거: [CRITIQUE.md](./CRITIQUE.md) `C-1`, `C-2`, `H-4`, `N-3`, `N-4`, `N-5`, `N-9`, `N-10` / [ADR-0001](./adr/0001-node-cache-key-invariant.md) / [ADR-0004](./adr/0004-sync-fiber-default-preset.md) / [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md)
 
 ---
 
@@ -16,7 +16,7 @@
    H(node n, epoch)   = KDF(moduleSeed ‖ n ‖ digest(concat(pred_1..pred_k)) ‖ epochCounter)
    ```
    `moduleStaticDigest`는 모듈 정적 메타데이터의 다이제스트다.
-3. `hardened`의 `perCallDecode: true` 옵션이 활성화되어 호출 단위 임시 키/LUT를 생성할 경우, 해당 상태는 **오직 현재 호출의 `CallFrame`에만 저장**하며 공유 노드 캐시에 절대 쓰지 않는다.
+3. `hardened`의 `perCallDecode: true` 옵션이 활성화되어 호출 단위 임시 키/LUT를 생성할 경우, 해당 상태는 **오직 현재 호출의 `CallFrame`에만 저장**하며 공유 노드 캐시에 절대 쓰지 않는다. 따라서 `perCallDecode`는 `NodePool` 노드 퇴거와 무관하다(`P2-2`).
 
 ### INV-T1: 동기 함수의 비동기 큐 삽입 금지
 1. 원본 함수가 동기(`isAsync === false`)인 경우, **런타임이 제어 흐름을 양도(yield)하거나 비동기 완료를 대기해서는 안 된다.** 런타임 내부에서 `queueMicrotask`, `Promise.resolve().then`, `MessageChannel`, `setTimeout`, 비동기 스트림 API(`DecompressionStream` 등)를 사용해 재개를 미루는 것을 금지한다.
@@ -95,6 +95,19 @@ interface CallFrame {
   - 에폭 만료 후 **`epoch.refCount === 0`이 된 시점에만** LUT 배열을 `fill(0)`으로 제로화하고 참조를 해제한다.
   - **정지 프레임 보호**: `await`로 정지한 프레임도 `refCount`에 포함되므로, settle되지 않는 Promise에 걸린 프레임은 회수를 보류시킨다.
   - **관측 규칙**: 정지 프레임은 네이티브 `async` 함수가 대기 중일 때와 동일하게 스코프를 유지하므로 메모리 잔류 자체는 시맨틱상 정상이다. 다만 Wipe가 무기한 보류될 수 있으므로 에폭별 잔류 카운터를 유지하고, 개발 모드에서 2세대 이상 잔류 시 경고를 남긴다. 정지 프레임의 재개를 깨뜨리는 강제 제로화는 금지한다.
+
+### 2.4 동적 노드 풀 수명 및 노드 Pin 규약 (`NodePool`, `P2-2`)
+§2.3의 `epoch.refCount`는 **에폭 캐시**의 수명을 보호하며, Phase 2의 `NodePool` LRU 퇴거는 **논리 노드**라는 별도 축의 수명을 다룬다. `await` 정지 프레임이나 활성 호출 스택이 참조 중인 노드가 `fill(0)` Wipe되어 복호화되지 않은 버퍼를 실행하거나 스래싱하는 것을 막기 위해 **노드 단위 Pin 정책**을 강제한다:
+
+1. **노드 `pins` 카운터**: `NodePool`의 각 논리 노드 엔트리는 `pins: number`를 유지한다.
+   - `CALL` / 함수 진입 시 진입 노드 `pins++`, `MESH_JUMP` 전환 시 `targetNode.pins++` 후 `prevNode.pins--`.
+   - 정상 반환 및 예외 언와인드로 프레임이 pop될 때 해당 프레임이 보유한 노드 `pins--`.
+   - `await`로 정지한 프레임은 정지 기간 동안 현재 `(nodeId, pc)`의 노드 `pins`를 **유지**한다.
+2. **퇴거 조건 및 Soft-Cap 초과 허용**:
+   - `NodePool`의 LRU 퇴거 및 `fill(0)` Wipe는 **`pins === 0`인 노드**만 대상으로 한다(에폭 전체 폐기는 §2.3의 `epoch.refCount === 0` 조건을 병행 준수).
+   - `liveNodes.size >= maxResidentNodes` 상태에서 모든 상주 노드가 `pins > 0`인 경우(예: 다수 동시 `await`가 서로 다른 노드에 정지)에는 강제 퇴거로 스래싱을 일으키는 대신 **`maxResidentNodes`를 일시적 soft-cap으로 초과 허용**하고, 이후 `pins === 0`이 된 노드부터 우선 회수한다.
+3. **방어적 재개 확인**: `CALL` 복귀 및 `await` 재개 경로는 항상 `ensureNode(frame.nodeId)` 불변식을 확인한다.
+4. **`perCallDecode`와의 독립성**: `hardened`의 `perCallDecode` 호출 단위 키는 `CallFrame.perCallKey`에만 저장되므로 `NodePool` 퇴거·재스폰과 무관하다.
 
 ---
 

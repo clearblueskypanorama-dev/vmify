@@ -16,7 +16,8 @@
 | [PHASE0_SPIKE.md](./PHASE0_SPIKE.md) | Phase 0 `G-0` 스파이크 결과(`oxc-parser` 스코프/TDZ 미제공), 기준선 측정, V8 스택 깊이 |
 | [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 실측(런타임 코어·인코딩 확정, `ns/op` 기준선 및 전체 파이프라인 재측정) |
 | [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별 구현 결정 기록(INC/DEC, TDZ, 전역, 예외, async, 클래스, 이터레이터, 네이티브 콜백 등) |
-| `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`) |
+| `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 풀·2단계 서버 합성) |
+| `reviews/` | 라운드별 설계 검토 색인([README.md](./reviews/README.md)) 및 Round 3 검토([2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md): `P2-1`~`P2-9` 및 마일스톤 재정렬) |
 
 ---
 
@@ -28,8 +29,8 @@
 | **컴파일 단위** | **하이브리드** — 선택적 가상화 기본(`"use vmify"` 디렉티브·함수 선택자) + 전체 파일 가상화 옵션 | DOM/UI는 네이티브 유지, 핵심 로직만 메쉬 진입 |
 | **구현 기술 스택** | **TypeScript** (Node.js v26 + `pnpm` v11) + 고속 파서(`oxc-parser` 등) | npm·프론트엔드 번들러 직결, 추후 Wasm 직접 생성 가능 |
 | **MVP JS 문법 범위** | **ES6 핵심 + `async/await`** (AST Desugaring 선행, `strict` 모드 명시) | [IR.md](./IR.md) (`class`/`generator`는 2차, 양방향 외부 클로저 캡처는 Phase 2) |
-| **CSP & 동적 인스턴스화** | **CSP-Safe 기본**: Lv.1 동적 팩토리 + Lv.3 **경로 비의존 불변 지문(`H`)** 체인 지연 생성 | [ADR-0001](./adr/0001-node-cache-key-invariant.md), `INV-C1` (Lv.2 `new Function` 및 `perCallDecode`는 Opt-in) |
-| **메쉬 백엔드 (MVP)** | **MVP(Phase 2): 이종 `RegisterBackend` 2종+** → **Phase 2.5: `StackBackend` (Cold Path) 편입** | [ADR-0002](./adr/0002-mvp-backend-topology.md), [IR.md](./IR.md) `VmBackend` 계약 |
+| **CSP & 동적 인스턴스화** | **CSP-Safe 기본**: Lv.1 동적 팩토리 + Lv.3 **불변 지문(`H`) DAG 체인** + `NodePool`(0→지연 스폰·`pins===0` LRU Wipe) + **2단계 서버 합성 API**(`prepareIR`/`synthesizeFromIR`) | [ADR-0001](./adr/0001-node-cache-key-invariant.md), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), `INV-C1` (클라이언트 Lv.2 `new Function` 및 `perCallDecode`는 Opt-in) |
+| **메쉬 백엔드 & 혼돈 수풀** | **Phase 2: 프리셋 유도 역할 아키타입(`fast`: `compute` / `balanced`: `compute`·`data`·`control` / `hardened`: 4종) × 가변 논리 노드 풀 + 혼돈의 수풀(Chaos Canopy)** → **Phase 2.5: `data`에 `StackBackend` 편입** | [ADR-0002](./adr/0002-mvp-backend-topology.md), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [IR.md](./IR.md) `VmBackend` 계약 |
 | **동기 파이버 기본값** | `fast`/`balanced`는 **단일 트램펄린** 기본, 동기 파이버 인터리빙은 **`hardened`/Opt-in 격리** | [ADR-0004](./adr/0004-sync-fiber-default-preset.md), `INV-T1~T4` |
 | **성능·크기 기준선** | **`1.0× = 비난독화 네이티브 JS`**, 현재 표는 **잠정 목표**이며 **Phase 1 스파이크(`G-1`) 실측 후 확정** | [ADR-0003](./adr/0003-spike-gate-and-budgets.md), [BENCH_GATES.md](./BENCH_GATES.md) |
 | **자기방어(안티디버깅)** | **탐지/대응 분리** — 비침습 기본(`passive`), 공격적 트랩은 `hardened` + `aggressiveTrap: true` 전용 | [THREAT_MODEL.md](./THREAT_MODEL.md) |
@@ -78,23 +79,25 @@ vmify/
 flowchart TD
     In["JS Source"] --> P["1. Frontend<br/>oxc-parser + Target Selector ('use vmify' / full)<br/>+ AST Desugaring (for-let, destructuring, ?., ...)"]
     P --> IR["2. IR Lowering<br/>Normalized CFG IR (strict flag, ADD_ANY/ADD_I32)<br/>+ Scope/TDZ/Closure Cells + Exception Ranges + Await"]
-    IR --> Part["3. Mesh Planner<br/>Loop-Aware Partitioning (Hot Loop -> Fast Register Node)<br/>+ Compile-Time Slot Permutation + Immutable Digest Chain<br/>+ (hardened) Fiber Slicing"]
-    Part --> Mut["4. Polymorphic & Metamorphic Passes<br/>Seeded PRNG + Superoperator Mining/Fusion<br/>+ Per-Node ISA Shuffling + Guarded MBA"]
-    Mut --> B1["5a. RegisterBackend (Node 0, 1, ...)<br/>(Tree-shaken Handlers + Compact Bytecode)"]
-    Mut --> B2["5b. StackBackend (Phase 2.5 Cold Path)<br/>(Tree-shaken Handlers + Compact Bytecode)"]
-    B1 --> Emit["6. Mesh Runtime Emitter<br/>Lazy Chained Factories (INV-C1) + Sync/Async Trampoline (INV-T1~T3)<br/>+ Varint/[LZSS]/XOR/Base64 Packer + Native Glue"]
+    IR --> Part["3. Mesh Planner (Stage 2: synthesizeFromIR)<br/>Edge-Closed Region + Preset-Derived Archetypes + Adaptive Logical Nodes (K)<br/>+ Per-Node Slot Permutation (π_k) + Chaos Canopy Sidecars + INV-C1 DAG Chain"]
+    Part --> Mut["4. Polymorphic & Metamorphic Passes<br/>Per-Pass Sub-Seed PRNG + Superoperator Mining/Fusion + Anti-AI Operand/Key Blinding<br/>+ Per-Node ISA Shuffling + Guarded MBA"]
+    Mut --> B1["5a. Specialized Archetype Engines<br/>(compute: Switch / data: Key-Blinded + Ph2.5 Stack / control: Handler Composer / async)"]
+    Mut --> B2["5b. Chaos Canopy Micro-Engines<br/>(Stateless RingQueue-VM / SwapMix-VM / Ph3 OISC — π_A→π_B Bridge & Route Calc)"]
+    B1 --> Emit["6. Mesh Runtime Emitter<br/>NodePool (0->Lazy Spawn, pins===0 LRU Wipe) + Sync/Async Trampoline (INV-T1~T3)<br/>+ Varint/[LZSS]/XOR/Base64 Packer + Live Getter/Setter Native Glue"]
     B2 --> Emit
 ```
 
 ### 3.1 핵심 구조 원칙 (용어 정리 포함)
-1. **프레임 배열 공유(Frame Sharing)와 컴파일 타임 슬롯 퍼뮤테이션(Compile-Time Slot Permutation) 분리**:
-   - **프레임 배열 공유**: 단일 `CallFrame` 내 `slots[]` 배열을 메쉬 노드 간 복사 없이 공유한다. (재귀·병렬 호출 시에는 호출마다 독립된 `CallFrame`을 할당한다 — [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.)
-   - **컴파일 타임 슬롯 퍼뮤테이션**: 각 노드 $k$의 컴파일 시점에 논리 슬롯 번호를 물리 슬롯 번호 $\pi_k(r)$로 정적 치환해 런타임 비용 `0`으로 노드 간 번호 체계를 분리한다.
-2. **Loop-Aware 파티셔닝**:
-   - `loopDepth >= 1` 핫 루프 블록은 단일 고속 `RegisterBackend` 노드에 응집하고, 루프 경계·함수 경계·Cold 분기에서 `MESH_JUMP`로 타 노드에 전환한다.
-3. **체인형 동적 인스턴스화 (`INV-C1` 준수)**:
-   - 노드 캐시 키는 실행 경로에 절대 의존하지 않는 불변 지문으로 유도한다. `node 0`은 `KDF(moduleSeed ‖ 0 ‖ moduleStaticDigest ‖ epoch)`를, 그 외 노드는 `KDF(moduleSeed ‖ nodeId ‖ digest(concat(선행 노드 정적 슬라이스)) ‖ epoch)`를 사용한다. **키 유도 의존 그래프는 DAG**이며, 컴파일러가 **위상 정렬로 선행 노드를 확정한 뒤 `nodeId` 오름차순으로 결합**한다(런타임 `MESH_JUMP` 제어 흐름의 순환 전환은 허용, `N-5`).
-   - `hardened` 에폭 Wipe는 `epoch.refCount === 0`일 때만 수행해 병렬 `Promise.all` 실행 안전성을 보장한다.
+1. **프레임 배열 공유(Frame Sharing), 슬롯 퍼뮤테이션(Slot Permutation) 및 혼돈 브릿지**:
+   - **프레임 배열 공유**: 단일 `CallFrame` 내 `slots[]` 배열을 메쉬 노드 간 공유한다. (재귀·병렬 호출 시에는 호출마다 독립된 `CallFrame`을 할당한다 — [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.)
+   - **컴파일 타임 슬롯 퍼뮤테이션**: `fast`는 함수별 단일 물리 슬롯 배치 $\pi_{fn}(r)$로 `MESH_JUMP` 복사 비용 `0`을 유지하고, `balanced`/`hardened`는 노드별 독립 슬롯 배치 $\pi_k(r)$를 부여해 경계의 **혼돈 VM(Chaos Canopy)**이 $\pi_A \to \pi_B$ 재배치와 다음 목적지 산출을 수행한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md)).
+2. **역할 특화 파티셔닝(Edge-Closed Region) & 혼돈의 수풀(Chaos Canopy)**:
+   - 파티셔닝 단위는 **edge-closed region**([IR.md](./IR.md) §4.7)이며, 프리셋과 IR 사용량에 따라 역할 아키타입(`fast`: `compute` 단일 / `balanced`: `compute`·`data`·`control` / `hardened`: 4종, `async`는 조건부)에 배정한다. `loopDepth >= 1` 핫 루프 블록은 `compute` 노드에 응집해 루프 내부 `MESH_JUMP` 및 혼돈 VM 진입을 금지한다.
+   - 전문화 VM들은 혼돈 VM의 존재를 전혀 모른 채 불투명 `MESH_JUMP(opaqueTicket)`만 라우터에 전달하며, 라우터가 경계에서 **교차 1회용 무상태**·비예외 순수 연산 기반의 기괴 ISA(`RingQueue-VM`, `SwapMix-VM`, Phase 3 `OISC`) 혼돈 VM을 투명하게 삽입한다.
+3. **물리 템플릿(소수) × 동적 논리 노드 풀(`NodePool`, 다수·가변) & `INV-C1` 체인**:
+   - 물리 엔진 코드는 소수 아키타입 + 초소형 혼돈 마이크로 엔진으로 억제하고, **동일 아키타입 내 노드 간 차이는 데이터(`π_k`, opcode LUT, 암호화 슬라이스)로 한정**한다. 논리 노드 수 `K`는 프리셋별 범위(`fast` 1~2, `balanced` 4~16, `hardened` 8~32+)에서 `nodeCount` 상한 옵션을 먼저 노출하고 자동 결정식은 M2 실측 후 확정한다.
+   - 기동 시 활성 노드는 `0`개이며, `INV-C1` 정적 DAG 키 `H(nodeId, epoch)`로 수요 기반 지연 스폰(스폰 시 1회 복호화·역치환)하고 **노드 단위 `pins === 0`인 유휴 노드만 `fill(0)` Wipe 후 LRU 퇴거**한다(에폭 퇴거는 `epoch.refCount === 0` 유지, [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.4).
+   - `prepareIR(code, opts)`(빌드 타임 1회, `schemaVersion: 1` JSON 직렬화)와 `synthesizeFromIR(prepared, { seed })`(패스별 독립 서브시드, 시드당 ~1~3ms) 2단계 API를 분리해 정적 번들과 **2단계 서버/엣지 합성**을 동일 코어로 지원한다.
 4. **동기 안전 바이트코드 패키징 (`H-2`, `INV-T1` 준수)**:
    - `varint 직렬화 → [rawBytecode > 1KB ? 초소형 동기 LZSS(~300~500B) : 무압축] → Rolling XOR → Base64/Base85`.
    - 비동기 전용 브라우저 `DecompressionStream`은 사용하지 않는다.
@@ -111,7 +114,7 @@ flowchart TD
 
 | 항목 | `fast` | `balanced` (기본값) | `hardened` |
 | :--- | :--- | :--- | :--- |
-| **메쉬 노드 수** | 2 (이종 Register×2; Ph2.5+ Reg+Stack) | 3 (이종 Register×3; Ph2.5+ Reg×2+Stack×1) | 3~5 (가변 토폴로지) |
+| **물리 아키타입 / 논리 노드 수 (`K`)** | `compute` 단일 엔진 / **1~2 논리 노드** (`nodeCount` 상한 옵션) | `compute`·`data`·`control`(트리셰이킹) / **4~16 논리 노드** (`NodePool` LRU) | 4종(`async` 조건부) + 혼돈 / **8~32+ 논리 노드** (`NodePool` LRU+에폭) |
 | **슈퍼오퍼레이터** | 활성 (성능 최적화 중심) | 활성 (성능+난독화 균형) | 적극 활성 |
 | **동기 압축 (LZSS > 1KB)** | 활성 | 활성 | 활성 |
 | **고정 런타임 크기 (min+gzip, 잠정)** | **≤ 5 KB** | **5 ~ 10 KB** | 10 ~ 20 KB |
@@ -128,7 +131,8 @@ flowchart TD
 | **Decoy 핸들러 / Decoy 파이버 상한** | 0% / 0% | ≤ 5% / **0%** (옵트인 시 ≤ 15%) | ≤ 15% / **≤ 35%** |
 | **동기 파이버 인터리빙 (`INV-T1/T2`)** | 비활성 | **비활성 (단일 트램펄린)** | 활성 (옵트인으로 `balanced` 허용) |
 | **비동기 메쉬 호핑 (`INV-T3`, `async` 전용)** | `await` 지점만 | 첫 `await` 이후 제한적 (3~8회) | 첫 `await` 이후 다중 큐 교차 |
-| **동적 인스턴스화 (`INV-C1`)** | Lv.1 Lazy Factory | Lv.1 + Lv.3 불변 지문 체인 | Lv.1 + Lv.3 + Ref-Counted Wipe (+ Opt-in `perCallDecode` / Lv.2) |
+| **혼돈의 수풀 (Chaos Canopy, [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md))** | 비활성 (단일 `π_fn` 공유) | 활성 (경계 1-hop: `π_A→π_B` + 라우트 산출) | 적극 활성 (1~3-hop 체인 + Ph3 경계 연산 납치) |
+| **동적 인스턴스화 (`INV-C1`)** | Lv.1 Lazy Factory (`NodePool`) | Lv.1 + Lv.3 DAG 체인 + `NodePool` (`pins===0` LRU Wipe) | Lv.1 + Lv.3 + 에폭 회전 Wipe (+ Opt-in `perCallDecode` / 클라 Lv.2 / 2단계 서버 합성) |
 | **안티디버깅·안티후킹 대응** | 없음 | 비침습 (네이티브 API 캡처·지문 검증) | `passive` 기본 (`aggressiveTrap`·`degradeOnTamper`는 명시적 Opt-in) |
 | **함수 메타 (`.name`/`.length`) 보존** | 보존 | 보존 | 기본 비보존 (`preserveMetadata` 옵션) |
 | **정상 도구 호환 (Sentry / DevTools / CSP)** | ✅ 완전 호환 | ✅ 완전 호환 | ✅ 호환 (`aggressiveTrap`·`degradeOnTamper`·Lv.2 제외 시) |
@@ -183,13 +187,17 @@ flowchart TD
   - Frontend(`"use vmify"` + Desugaring + `strict` 플래그) → CFG IR → `RegisterBackend` → 밀집 `switch` 런타임.
   - 내부 클로저 + 읽기 전용 외부 캡처(또는 `mode: 'full'`), 기본 `try/catch/finally` 통과.
   - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치 및 `decode/dispatch/slot/key` 비용 분해표 산출 → [BENCH_GATES.md](./BENCH_GATES.md) §2.3 상한 통과, 프리셋 목표치 확정.
-- **Phase 2 (`G-2`) — 수평 이종 Register 메쉬 + 체인형 동적 인스턴스화 + 양방향 클로저**
-  - 이종 ISA `RegisterBackend` 2~3노드, Loop-Aware 파티셔너, 컴파일 타임 슬롯 퍼뮤테이션, 노드별 핸들러 트리셰이킹.
-  - `INV-C1` 불변 지문 체인형 Lazy Factory, 동기 LZSS(>1KB) 패키징, 양방향 외부 클로저 박싱, `for(let)` 반복 바인딩·TDZ, 재귀·`Promise.all`·네이티브 콜백 재진입 검증.
+- **Phase 2 (`G-2`) — 역할 특화 아키타입 메쉬 + 혼돈의 수풀 + 동적 `NodePool` + 양방향 클로저 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [Round 3 검토](./reviews/2026-12-02-phase2-design.md))**
+  - **M2.0 (메쉬 배선 격리 — `P2-1`)**: 2노드 메쉬, 단일 `π`, edge-closed region 분할 + 블록 참조 5종 재작성(`JMP`/`JMP_IF_FALSE`→`MESH_JUMP(nodeId, pc)`, `ExceptionEntry`, `finally`, `AWAIT`, `CALL` 반환 `(nodeId, pc)` 복원), 교차 JMP·예외·`finally`·`await` 차등 코퍼스 통과.
+  - **M2.1 (패커·크기 게이트·직렬화 — `P2-5`/`P2-6`/`P2-7`)**: 동기 바이트코드 패커(`Varint → [>1KB LZSS] → Rolling XOR(H) → Base64`) 라운드트립/퍼즈, `obfuscate()` 고정 픽스처 3종 크기 게이트 및 프리셋별 상한 단정문 연결, 패스별 독립 서브시드(`deriveSubSeed`) 및 `PreparedModule`(`schemaVersion: 1`) JSON 왕복 바이트 동일성 검증.
+  - **M2.2 (아키타입 분할·`π_k`·경계 브릿지 — `P2-4`/`P2-8`)**: 프리셋 유도 역할 아키타입(`compute` 초소형 스위치 / `data` 키 블라인딩 스트림 / `control` 핸들러 컴포저 / `async` 조건부), 데이터 한정 논리 노드(`K` 실측 확정, `nodeCount` 상한), 노드별 슬롯 퍼뮤테이션(`π_k`) & ISA/피연산자 셔플, `INV-C1` DAG 정적 다이제스트 체인.
+  - **M2.3 (Chaos Canopy v1 — `P2-3`)**: 교차 1회용 무상태 혼돈 VM(`RingQueue-VM` + `SwapMix-VM`, 전문화 VM 비인지, `π_A→π_B` 브릿지 & 동적 라우트 산출) 및 **혼돈 VM 우회 시 오동작 증명(DCE 불가 검증)**.
+  - **M2.4 (`NodePool` — `P2-2`)**: 0→지연 스폰, 노드 단위 `pins: number` 수명 관리(`pins === 0` LRU Wipe, soft-cap 일시 초과, 재개 경로 `ensureNode` 불변식, `perCallDecode` `CallFrame` 격리).
+  - **M2.5 (양방향 `env` 브릿지 & 2단계 API & `G-2` 종결 — `P2-9`)**: `ScopeGraph` 확인 외부 바인딩 전용 `env` 라이브 getter/setter 브릿지(`const` `TypeError` 테스트, 미지원 경계 거부), `prepareIR`/`synthesizeFromIR` 2단계 API, `G-2` 3축 최종 검증(`k-int-hash` 속도 회복, 프리셋별 크기 예산 확정, 2시드 해밍 거리/핸들러 비중복률/키 블라인딩 리포트).
 - **Phase 2.5 (`G-2.5`) — `StackBackend` 플러그인 편입**
-  - Cold Path(객체·호출 위주 블록)용 `StackBackend` 구현으로 `VmBackend` 추상화 건전성 및 진정한 이종 패러다임 메쉬 실증.
-- **Phase 3 (`G-3`) — 다형성 & 변형성 엔진**
-  - Seeded PRNG 기반 ISA·피연산자 배치 랜덤화, Dynamic Superoperators, `ADD_I32`/정수 비트 한정 경량 MBA, 2시드 AST/엔트로피/문자열 노출 지표 통과.
+  - `data` 아키타입(객체·배열·프로퍼티 위주 블록)에 `StackBackend`를 플러그인으로 편입해 `VmBackend` 추상화 건전성 및 진정한 이종 패러다임 메쉬 실증.
+- **Phase 3 (`G-3`) — 다형성·변형성 엔진 & AI 저항성 심화**
+  - 다기능 병합 핸들러, Dynamic Superoperators, `ADD_I32`/정수 비트 한정 경량 MBA, Chaos Canopy 확장(**경계 순수 연산 납치 + OISC/SUBLEQ 변형 엔진**), 2시드 AST/엔트로피/문자열 노출 0건 + Tier 1(`webcrack`/`synchrony`) 회귀 코퍼스 통과.
 - **Phase 4 (`G-4`) — 비동기성·파이버 인터리빙 + 3프리셋 완성**
   - `async/await` IR/런타임 정지·재개, `INV-T1 ~ T-4` 전 계약 테스트, `hardened` 동기 파이버 스케줄러(Decoy 상한 준수), Ref-Counted Wipe, `perCallDecode`·Lv.2(`runtimeSynthesis`)·`aggressiveTrap` Opt-in 완성.
 - **Phase 5 (`G-5`) — 브라우저 CSP 실증 & 번들러 플러그인 확장**

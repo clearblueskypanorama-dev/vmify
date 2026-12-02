@@ -53,6 +53,13 @@
   - `hardened`: Decoy 핸들러 ≤ 15%, Decoy 파이버 ≤ 35%
 - **비용 계상**: 모든 Decoy는 성능·크기 예산에서 **순수 비용**으로 분리 측정하며, 추후 축 ③ 벤치마크에서 "정적 슬라이싱/LLM의 Decoy 식별률"로 실효성을 검증한다.
 
+### 4.1 혼돈의 수풀(Chaos Canopy)의 보안 위치와 한계 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md))
+
+순수 Decoy와 달리 **Chaos Canopy**의 동적 혼돈 VM(`RingQueue-VM`, `SwapMix-VM`, Phase 3 `OISC`)은 전문화 VM 간 경계에서 **교차 1회용 무상태**로 동작하며 **실제 슬롯 배치 변환(`π_A → π_B`), 다음 목적지 `(nextNodeId, nextPc)` 산출, 비예외 경계 순수 연산**을 수행한다:
+- **실질적 효과**: 전문화 VM은 혼돈 VM의 존재를 모르며, 혼돈 VM을 제거·우회하면 즉시 오작동하므로 정적 DCE/슬라이싱으로 소거되지 않는다. 비상식적 ISA와 동적 `NodePool` 스폰/퇴거가 결합해 **Tier 1 자동 복원기와 Tier 2 정적 LLM 분석가의 사전학습 패턴 매칭·CFG 복원 비용을 크게 높인다.**
+- **명시적 한계 (Kerckhoffs)**: 동적 트레이서(Tier 3)가 혼돈 VM 진입 직전과 탈출 직후의 `CallFrame.slots[]` 및 목적지 PC 스냅샷을 덤프하면 입출력 매핑 자체는 블랙박스로 관찰 가능하다. 따라서 혼돈 수풀 단독 방어를 주장하지 않으며, **`INV-C1` DAG 체인·역할 아키타입 이질성·Phase 3 MBA·2단계 서버/엣지 세션 재합성(`synthesizeFromIR`)**과의 다층 방어 계층으로 위치시킨다.
+- **성능·스텝 예산**: `loopDepth >= 1` 핫 루프 내부에는 절대 배치하지 않으며, 프리셋 상한(`fast` 0-hop / `balanced` 경계 1-hop / `hardened` 1~3-hop)을 강제한다.
+
 ---
 
 ## 5. 안티디버깅·안티후킹: 탐지/대응 분리 및 정상 도구 호환성 (`M-3`)

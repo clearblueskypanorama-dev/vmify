@@ -147,7 +147,7 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `JMP` | `targetBlock` | 동일 노드 내 무조건 분기. |
 | `JMP_IF_FALSE` | `condSlot, thenBlock, elseBlock` | `slots[condSlot]` falsy 여부로 조건 분기. |
-| `MESH_JUMP` | `targetNodeId, targetBlock, stateHint?` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). `stateHint`는 예약 필드로, 현재 릴리스에서는 항상 `0`이며 디코더는 값을 무시한다. |
+| `MESH_JUMP` | `targetNodeId, targetPc` (혼돈 활성 시 `opaqueTicket`) | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계에서는 `(targetNodeId, targetBlock)`을 유지하고, 백엔드 emit 단계에서 **`(nodeId, pc)`**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`). 예약 `stateHint`는 제거한다. |
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
 | `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. `for await`는 각 step과 sync 폴백 값을 이 terminator로 기다린다. 최상위 `await`가 있으면 엔트리 함수를 async로 빌드한다. |
@@ -171,9 +171,13 @@ export interface ExceptionEntry {
    - 기준 케이스:
      - 기본 캡처: `const a = []; for (let i = 0; i < 3; i++) a.push(() => i); a.map(f => f())` → `[0, 1, 2]`
      - 본문 변이 + `continue`: `const a = []; for (let i = 0; i < 4; i++) { a.push(() => i); if (i === 1) { i = 2; continue; } } a.map(f => f())` → `[0, 2, 3]`
-4. **네이티브 ↔ VM 클로저 경계 단계적 지원**:
+4. **네이티브 ↔ VM 클로저 경계 단계적 지원 (`P2-9`)**:
    - **Phase 1**: VM 내부 중첩 클로저(읽기/쓰기) + 외부 네이티브 변수의 **읽기 전용 캡처**(또는 `mode: 'full'` 전체 파일 가상화).
-   - **Phase 2**: 외부 네이티브 변수의 **양방향 읽기/쓰기 캡처**(외부 네이티브 스코프의 캡처 변수를 1-슬롯 박스로 자동 리라이트).
+   - **Phase 2 (`M2.5`)**: 선택적 가상화(`"use vmify"`)에서 외부 네이티브 `let`/`var`를 읽고 쓸 때 바깥 코드를 AST 리라이트하는 대신 스텁이 **`{ get x() { return x; }, set x(v) { x = v; } }`** 라이브 브릿지를 `env`로 전달한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5):
+     - **`ScopeGraph` 확정 바인딩 전용**: `env`는 스코프 분석(`ir/scope.ts`)이 **외부 렉시컬 바인딩으로 확정한 이름에만** 사용한다. 미해결 식별자는 `env`를 거치지 않고 기존 전역/샌드박스 경로(`LOAD_GLOBAL`/`TYPEOF_GLOBAL`/`STORE_GLOBAL`)로 보내 `ReferenceError` 및 `typeof undeclared === "undefined"` 시맨틱을 보존한다.
+     - **`delete` / `in` / `for-in` 경계**: `strict` 모드에서 식별자 `delete x`는 문법 에러이며 `in`/`for-in`은 객체 프로퍼티 연산이므로 `env` 접근자 객체 자체가 사용자 코드에 노출되지 않는다.
+     - **명시적 미지원 및 거부**: 선택적 가상화 대상 내부에서 **외부 함수의 `arguments` 캡처**, 외부 `var` 호이스팅 재선언 충돌, `with`·직접 `eval`은 명시적 미지원으로 규정하고 `selector.ts` 및 lowering에서 거부한다.
+     - **`const` 쓰기 보호**: 외부 `const` 바인딩은 getter 전용으로 전달해 쓰기 시 strict `TypeError`가 발생하는 것을 테스트로 고정한다.
 
 ### 4.5 스코프 분석 산출물 (`ir/scope.ts`)
 
@@ -200,6 +204,27 @@ export interface ExceptionEntry {
 - 연속 레이블은 벗겨서 반복문/`switch` 점프 타깃에 붙인다. 그 외 문장은 자체 exit 블록을 갖는 `label` 타깃으로 감싼다.
 - 타깃 `kind`가 `loop`/`switch`/`label`을 구분한다. 라벨 없는 `break`는 `loop`·`switch`만, `continue`는 `loop`만 대상으로 하고, 라벨 점프는 이름으로 찾는다.
 - 모든 점프 타깃은 진입 시점의 `finally` 깊이를 기록한다. `break`/`continue`는 그 깊이보다 안쪽 finalizer만 실행하므로, 루프 밖 `finally`가 조기에 실행되지 않는다.
+
+### 4.7 노드 경계 분할(Edge-Closed Region) 및 블록 참조 5종 재작성 규칙 (`P2-1`)
+
+Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전제하지만, Phase 2 메쉬 분할은 함수의 블록을 여러 논리 노드에 배정한다. 블록 참조가 노드 경계를 넘어 시맨틱을 깨뜨리지 않도록 다음 규칙을 강제한다:
+
+1. **파티셔닝 단위 = Edge-Closed Region**:
+   - 단일 블록이 아니라 **edge-closed region** 단위로 노드에 배정한다.
+   - region은 **단일 진입 블록**을 가지며, 모든 외부 이탈(exit)은 명시적 terminator(분기·반환·예외)로 끝나야 한다.
+   - `try`/`catch`/`finally` 구간과 `await` 재개 지점은 **원칙적으로 동일 region(동일 노드) 내부에 닫는다.**
+   - region을 닫을 수 없는 경우의 fallback을 명시한다: **(1) 핸들러 블록 복제** 또는 **(2) 해당 함수 전체를 단일 노드에 강제 배정**.
+2. **블록 참조 5종 재작성 표**:
+
+| 참조 | 단일 노드 형태 | 노드 경계를 넘을 때의 재작성 규칙 |
+| :--- | :--- | :--- |
+| **`JMP` / `JMP_IF_FALSE` 타깃** | 로컬 `blockId` → `pc` | 타 노드 블록이면 `MESH_JUMP(targetNodeId, targetPc)`로 승격 (`M2.3` 혼돈 활성 시 `MESH_JUMP(opaqueTicket)`). 조건 분기의 한쪽만 타 노드면 로컬 브릿지 블록에 `MESH_JUMP`를 배치한다. |
+| **`ExceptionEntry`** | `tryStart/End/Catch/Finally` block 범위 | 노드별 부분 테이블로 분할한다. edge-closed region 원칙으로 `try`/`catch`/`finally`를 동일 노드에 닫고, 불가 시 핸들러 복제 또는 단일 노드 fallback. 타 노드 핸들러 진입을 허용하는 경우 핸들러 엔트리를 `(nodeId, pc)` 전환 액션으로 기록한다. |
+| **`finally` 완료 스택** | `targetBlock` / `resumeEntry` | Phase 1은 lowering 시점 블록 복제로 `finally`를 전개하며 region 내부에 닫는다. 런타임 완료 스택을 사용하는 경우 레코드의 목적지를 `(nodeId, pc)` 쌍으로 확장한다. |
+| **`AWAIT`** | `resumeBlock` | 재개 목적지를 `(nodeId, pc)`로 확장하고, `await` 정지 중 해당 노드의 `pins`를 유지한다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.4). |
+| **`CALL` 반환** | `caller.slots[frame.retDst]` + `caller.pc` | `slots`는 프레임마다 독립이라 안전하다. 단, callee가 타 노드에서 실행·호핑한 뒤 복귀하므로 **`CallFrame`이 `caller.nodeId`와 `caller.pc`를 함께 보존·복원**하고 복귀 노드 pin을 확인한다. |
+
+3. **`G-2` 선행 게이트 (`M2.0`)**: 다중 `π_k`·아키타입·혼돈 수풀 도입 전에 **2노드 메쉬 + 단일 `π` + 교차 `JMP`/예외/`finally`/`await` 차등 코퍼스**로 위 5종 재작성 규칙을 먼저 검증한다.
 
 ---
 

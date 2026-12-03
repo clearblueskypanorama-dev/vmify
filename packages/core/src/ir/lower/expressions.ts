@@ -367,19 +367,29 @@ function lowerUpdate(ctx: LowerContext, node: AstNode): number {
     throw new UnsupportedSyntaxError(node.type, startOf(node), 'update target must be an identifier or member');
   }
   const reference = ctx.references.get(startOf(argument));
-  if (reference === undefined || reference.bindingId === null) {
-    throw new UnsupportedSyntaxError('Identifier', startOf(argument), 'update of an unresolved identifier');
+  if (reference === undefined) {
+    throw new UnsupportedSyntaxError('Identifier', startOf(argument), 'no reference recorded');
   }
-  const binding = ctx.bindings.get(reference.bindingId);
-  if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
-  ctx.rejectImmutableWrite(argument, binding);
+  const binding = reference.bindingId === null ? undefined : ctx.bindings.get(reference.bindingId);
+  if (reference.bindingId !== null && binding === undefined) {
+    throw new Error(`unknown binding ${String(reference.bindingId)}`);
+  }
+  if (binding !== undefined) ctx.rejectImmutableWrite(argument, binding);
   const increment = node.operator === '++';
   const work = ctx.alloc();
-  const cell = ctx.cellSlots.get(binding.id);
-  if (cell !== undefined) {
-    ctx.emit({ op: 'CELL_GET', dst: work, cellSlot: cell });
+  if (binding === undefined) {
+    ctx.emit({
+      op: 'LOAD_GLOBAL',
+      dst: work,
+      nameConstIdx: ctx.module.addConstant({ kind: 'string', value: String(argument.name) }),
+    });
   } else {
-    ctx.emit({ op: 'MOV', dst: work, src: ctx.slotFor(binding) });
+    const cell = ctx.cellSlots.get(binding.id);
+    if (cell !== undefined) {
+      ctx.emit({ op: 'CELL_GET', dst: work, cellSlot: cell });
+    } else {
+      ctx.emit({ op: 'MOV', dst: work, src: ctx.slotFor(binding) });
+    }
   }
   const dst = ctx.alloc();
   ctx.emit(
@@ -387,7 +397,15 @@ function lowerUpdate(ctx: LowerContext, node: AstNode): number {
       ? { op: increment ? 'INC' : 'DEC', target: work }
       : { op: increment ? 'POST_INC' : 'POST_DEC', dst, target: work },
   );
-  ctx.writeBinding(binding, work);
+  if (binding === undefined) {
+    ctx.emit({
+      op: 'STORE_GLOBAL',
+      nameConstIdx: ctx.module.addConstant({ kind: 'string', value: String(argument.name) }),
+      src: work,
+    });
+  } else {
+    ctx.writeBinding(binding, work);
+  }
   if (node.prefix === true) {
     ctx.emit({ op: 'MOV', dst, src: work });
   }

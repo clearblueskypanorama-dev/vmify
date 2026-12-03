@@ -1,9 +1,14 @@
 import { parseSync } from 'oxc-parser';
 import { compileMeshModule, compileModule } from './backends/register.js';
-import { selectVmifyTargets } from './frontend/selector.js';
+import {
+  pickFreshIdentifier,
+  selectVmifyTargets,
+  STUB_LOCAL_RESERVED,
+  TOP_LEVEL_RUNTIME_BINDINGS,
+} from './frontend/selector.js';
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
-import { analyzeScopes } from './ir/scope.js';
+import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
 import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
 import { Op, instructionSize } from './isa/spec.js';
 import { validateProgram } from './isa/validate.js';
@@ -55,32 +60,43 @@ export interface PreparedModuleIR {
   functions: FunctionIR[];
 }
 
+export interface PreparedOuterBinding {
+  name: string;
+  /** Writes go through a setter; immutable bindings stay getter-only. */
+  assignable: boolean;
+}
+
 export interface PreparedTarget {
   kind: 'declaration' | 'expression' | 'arrow';
   name: string;
   paramCount: number;
   start: number;
   end: number;
-  capturedOuterNames: string[];
+  capturedOuter: PreparedOuterBinding[];
   /** Lowered standalone module for this target. */
   module: PreparedModuleIR;
 }
 
 export interface PreparedModule {
-  schemaVersion: 1;
+  schemaVersion: 2;
   sourceType: 'module' | 'script';
   mode: CompileMode;
   /** Original source, retained for selective stub splicing. */
   source: string;
   /** Offset where the runtime is inserted (after leading imports). */
   runtimeInsertOffset: number;
+  /** Runtime binding name, chosen to avoid module and enclosing-scope bindings. */
+  runtimeFnName: string;
   /** Full-mode lowered module; empty in selective mode. */
   module: PreparedModuleIR;
   targets: PreparedTarget[];
   maxCallDepth: number;
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const RUNTIME_BINDING_NAME = TOP_LEVEL_RUNTIME_BINDINGS[0];
+const STUB_REST_NAME = STUB_LOCAL_RESERVED[0];
+const STUB_SETTER_VALUE = STUB_LOCAL_RESERVED[1];
 
 function emptyModule(sourceType: 'module' | 'script'): PreparedModuleIR {
   return { sourceType, strict: false, constants: [], functions: [] };
@@ -143,6 +159,39 @@ function findRuntimeInsertionOffset(program: AstNode): number {
 }
 
 /**
+ * Names the inserted runtime binding must not shadow: module-level bindings plus
+ * everything lexically enclosing each target (the stub replaces the target, so
+ * its body sits in the enclosing scope).
+ */
+function collectRuntimeBindingNames(
+  scopes: ScopeGraph,
+  targetStarts: readonly number[],
+): Set<string> {
+  const namesByScope = new Map<number, string[]>();
+  for (const binding of scopes.bindings) {
+    const list = namesByScope.get(binding.scopeId) ?? [];
+    list.push(binding.name);
+    namesByScope.set(binding.scopeId, list);
+  }
+  const names = new Set<string>();
+  const addChain = (scopeId: number | null): void => {
+    let current = scopeId;
+    while (current !== null) {
+      for (const name of namesByScope.get(current) ?? []) names.add(name);
+      current = scopes.scopes[current]?.parentId ?? null;
+    }
+  };
+  addChain(scopes.scopes.find((scope) => scope.kind === 'global')?.id ?? null);
+  for (const start of targetStarts) {
+    const fnScope = scopes.scopes.find(
+      (scope) => scope.kind === 'function' && scope.start === start,
+    );
+    if (fnScope !== undefined) addChain(fnScope.parentId);
+  }
+  return names;
+}
+
+/**
  * Parses and lowers source once, producing a JSON-serializable module that
  * `synthesizeFromIR` can recompile per seed without re-parsing.
  */
@@ -166,6 +215,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
     throw new SyntaxError(first?.message ?? 'Failed to parse input JavaScript');
   }
   const root = asNode(parsed.program)!;
+  const scopes = analyzeScopes(root, { sourceType });
 
   if (mode === 'full') {
     const { module } = lowerProgram(root, { sourceType });
@@ -175,14 +225,24 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
       mode,
       source: '',
       runtimeInsertOffset: 0,
+      runtimeFnName: pickFreshIdentifier(
+        RUNTIME_BINDING_NAME,
+        collectRuntimeBindingNames(scopes, []),
+      ),
       module: prepareModuleIR(module),
       targets: [],
       maxCallDepth,
     };
   }
 
-  const scopes = analyzeScopes(root, { sourceType });
   const targets = selectVmifyTargets(code, root, scopes);
+  const runtimeFnName = pickFreshIdentifier(
+    RUNTIME_BINDING_NAME,
+    collectRuntimeBindingNames(
+      scopes,
+      targets.map((target) => target.start),
+    ),
+  );
   const preparedTargets: PreparedTarget[] = targets.map((target) => {
     const subParsed = parseSync('target.mjs', target.standaloneSource, {
       sourceType: 'module',
@@ -199,7 +259,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
       paramCount: target.paramCount,
       start: target.start,
       end: target.end,
-      capturedOuterNames: [...target.capturedOuterNames],
+      capturedOuter: target.capturedOuter.map((binding) => ({ ...binding })),
       module: prepareModuleIR(module),
     };
   });
@@ -210,6 +270,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
     mode,
     source: code,
     runtimeInsertOffset: findRuntimeInsertionOffset(root),
+    runtimeFnName,
     module: emptyModule(sourceType),
     targets: preparedTargets,
     maxCallDepth,
@@ -220,7 +281,7 @@ interface StubTarget {
   readonly kind: 'declaration' | 'expression' | 'arrow';
   readonly name: string;
   readonly paramCount: number;
-  readonly capturedOuterNames: readonly string[];
+  readonly capturedOuter: readonly PreparedOuterBinding[];
 }
 
 function relocateCode(code: Uint16Array, delta: number): Uint16Array {
@@ -281,25 +342,51 @@ function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {
   return { program: { functions }, entries };
 }
 
+/**
+ * Builds the live `env` bridge. Accessors use arrows because a method getter
+ * would bind its own empty `arguments`, breaking an outer `arguments` capture.
+ * The object is rebuilt on every stub call so `export`ed and hoisted
+ * declarations keep observing the same native bindings.
+ */
+function buildEnv(target: StubTarget): string {
+  if (target.capturedOuter.length === 0) return 'void 0';
+  const capturedNames = target.capturedOuter.map((binding) => binding.name);
+  const valueName = pickFreshIdentifier(STUB_SETTER_VALUE, capturedNames);
+  const entries = target.capturedOuter.map(({ name, assignable }) => {
+    const setter = assignable ? `, set: (${valueName}) => { ${name} = ${valueName}; }` : '';
+    return `${JSON.stringify(name)}: { get: () => ${name}${setter}, enumerable: true, configurable: false }`;
+  });
+  return `Object.defineProperties(Object.create(null), { ${entries.join(', ')} })`;
+}
+
+/**
+ * Metadata parameters must not shadow captured names, otherwise the env
+ * getters would read the stub's own parameters instead of the outer bindings.
+ */
+function buildParams(target: StubTarget, preserveMetadata: boolean): string {
+  if (!preserveMetadata) return '';
+  const capturedNames = target.capturedOuter.map((binding) => binding.name);
+  const params: string[] = [];
+  for (let index = 0; index < target.paramCount; index++) {
+    params.push(pickFreshIdentifier(`_${String(index)}`, capturedNames));
+  }
+  return params.join(', ');
+}
+
 function buildStub(
   target: StubTarget,
   entry: { fnId: number; viaFactory: boolean },
   runtimeFnName: string,
   preserveMetadata: boolean,
 ): string {
-  const envArg =
-    target.capturedOuterNames.length === 0
-      ? 'void 0'
-      : `{ ${target.capturedOuterNames.map((n) => `get ${n}() { return ${n}; }`).join(', ')} }`;
+  const envArg = buildEnv(target);
   const callExpr = (argsExpr: string): string =>
     entry.viaFactory
       ? `${runtimeFnName}(${String(entry.fnId)}, [], this, ${envArg}).apply(this, ${argsExpr})`
-      : target.capturedOuterNames.length === 0
+      : target.capturedOuter.length === 0
         ? `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this)`
         : `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this, ${envArg})`;
-  const params = preserveMetadata
-    ? Array.from({ length: target.paramCount }, (_, i) => `_${String(i)}`).join(', ')
-    : '';
+  const params = buildParams(target, preserveMetadata);
 
   if (target.kind === 'declaration') {
     const fnName = target.name ? ` ${target.name}` : '';
@@ -309,7 +396,12 @@ function buildStub(
     const fnName = preserveMetadata && target.name ? ` ${target.name}` : '';
     return `function${fnName}(${params}) { return ${callExpr('arguments')}; }`;
   }
-  const arrow = `((...__a) => ${callExpr('__a')})`;
+  // The rest name must not shadow a captured binding either.
+  const restName = pickFreshIdentifier(
+    STUB_REST_NAME,
+    target.capturedOuter.map((binding) => binding.name),
+  );
+  const arrow = `((...${restName}) => ${callExpr(restName)})`;
   if (preserveMetadata && target.paramCount > 0) {
     return `Object.defineProperty(${arrow}, "length", { value: ${String(target.paramCount)}, configurable: true })`;
   }
@@ -323,6 +415,7 @@ function emitRuntime(
   seed: number,
   packaging: Packaging,
   preset: ObfuscatePreset,
+  envBridge: boolean,
 ): string {
   const sealed = preset === 'fast' ? program : sealProgramNodes(program);
   const packed = packaging === 'packed' ? packProgram(sealed, { seed }) : undefined;
@@ -331,6 +424,7 @@ function emitRuntime(
     maxCallDepth,
     ...(packed ? { packed } : {}),
     ...(preset === 'fast' ? {} : { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES }),
+    ...(envBridge ? { envBridge: true } : {}),
   });
 }
 
@@ -393,6 +487,12 @@ export function synthesizeFromIR(
       `PreparedModule schemaVersion ${String(prepared.schemaVersion)} is not supported`,
     );
   }
+  if (
+    typeof prepared.runtimeFnName !== 'string' ||
+    !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(prepared.runtimeFnName)
+  ) {
+    throw new RangeError('PreparedModule.runtimeFnName is missing or not a JS identifier');
+  }
   assertSupportedOptions(options as ObfuscateOptions);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
   assertNodeCount(preset, options.nodeCount);
@@ -400,7 +500,10 @@ export function synthesizeFromIR(
   const packaging: Packaging =
     options.packaging ?? (preset === 'fast' ? 'literal' : 'packed');
   const preserveMetadata = options.preserveMetadata ?? preset !== 'hardened';
-  const runtimeFnName = '__vmify_run';
+  const runtimeFnName = prepared.runtimeFnName;
+  const envBridge =
+    prepared.mode === 'selective' &&
+    prepared.targets.some((target) => target.capturedOuter.length > 0);
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
@@ -412,6 +515,7 @@ export function synthesizeFromIR(
       seed,
       packaging,
       preset,
+      false,
     );
     return {
       code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -456,6 +560,7 @@ export function synthesizeFromIR(
     seed,
     packaging,
     preset,
+    envBridge,
   );
 
   const edits = prepared.targets

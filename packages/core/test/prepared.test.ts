@@ -117,8 +117,11 @@ describe('PreparedModule (M2.1c)', () => {
   it('rejects unknown schema versions', () => {
     const prepared = prepareIR(FULL, { mode: 'full' });
     expect(() =>
-      synthesizeFromIR({ ...prepared, schemaVersion: 2 } as unknown as PreparedModule),
+      synthesizeFromIR({ ...prepared, schemaVersion: 1 } as unknown as PreparedModule),
     ).toThrow(/schemaVersion/);
+    expect(() =>
+      synthesizeFromIR({ ...prepared, runtimeFnName: '' } as unknown as PreparedModule),
+    ).toThrow(/runtimeFnName/);
   });
 
   it('stores prepare-owned options and ignores synthesis options', () => {

@@ -1,6 +1,17 @@
 import { asNode, asNodes, startOf, type AstNode } from '../ir/ast.js';
 import { UnsupportedSyntaxError } from '../ir/lower.js';
-import type { BindingInfo, ScopeGraph } from '../ir/scope.js';
+import type { BindingInfo, ScopeGraph, ScopeInfo } from '../ir/scope.js';
+
+export interface CapturedOuterBinding {
+  readonly name: string;
+  readonly assignable: boolean;
+}
+
+/** Stub-local identifiers; metadata params use the `_0.._n` pattern. */
+export const STUB_LOCAL_RESERVED = ['__a', '__v'] as const;
+
+/** Bindings the inserted runtime introduces at module top level. */
+export const TOP_LEVEL_RUNTIME_BINDINGS = ['__vmify_run'] as const;
 
 export interface SelectedTarget {
   readonly kind: 'declaration' | 'expression' | 'arrow';
@@ -14,8 +25,8 @@ export interface SelectedTarget {
   readonly bodyEnd: number;
   /** Standalone compilable module source with `"use vmify"` removed. */
   readonly standaloneSource: string;
-  /** Read-only outer lexical names captured from enclosing native scopes. */
-  readonly capturedOuterNames: readonly string[];
+  /** Outer lexical bindings bridged through `env`, sorted by name. */
+  readonly capturedOuter: readonly CapturedOuterBinding[];
 }
 
 function findVmifyDirective(node: AstNode): AstNode | undefined {
@@ -57,9 +68,48 @@ function stripDirective(source: string, nodeStart: number, nodeEnd: number, dire
   return source.slice(nodeStart, dirStart) + source.slice(dirEnd, nodeEnd);
 }
 
+/** Returns `base`, or a deterministic `base_<n>` suffix that is not in `taken`. */
+export function pickFreshIdentifier(base: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  if (!used.has(base)) return base;
+  for (let index = 1; ; index++) {
+    const candidate = `${base}_${String(index)}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+function findDirectEval(root: AstNode): AstNode | undefined {
+  let found: AstNode | undefined;
+  const walk = (node: AstNode): void => {
+    if (found !== undefined) return;
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node.callee);
+      if (callee?.type === 'Identifier' && callee.name === 'eval') {
+        found = node;
+        return;
+      }
+    }
+    for (const value of Object.values(node)) {
+      const child = asNode(value);
+      if (child !== undefined) {
+        walk(child);
+        if (found !== undefined) return;
+        continue;
+      }
+      for (const entry of asNodes(value)) {
+        walk(entry);
+        if (found !== undefined) return;
+      }
+    }
+  };
+  walk(root);
+  return found;
+}
+
 /**
  * Finds all top-most functions marked with the `"use vmify"` directive and
- * validates Phase 1's read-only outer native capture rule (`IR.md` §4.4).
+ * collects the outer lexical bindings the VM bridges through `env` (`IR.md`
+ * §4.4 and §4.14).
  */
 export function selectVmifyTargets(
   source: string,
@@ -68,6 +118,8 @@ export function selectVmifyTargets(
 ): SelectedTarget[] {
   const bindings = new Map<number, BindingInfo>();
   for (const binding of scopes.bindings) bindings.set(binding.id, binding);
+  const scopesById = new Map<number, ScopeInfo>();
+  for (const scope of scopes.scopes) scopesById.set(scope.id, scope);
 
   const selectedNodes: { node: AstNode; directive: AstNode }[] = [];
 
@@ -117,6 +169,25 @@ export function selectVmifyTargets(
       throw new UnsupportedSyntaxError(node.type, fnStart, 'generator functions are not supported in Phase 1');
     }
 
+    for (const diagnostic of scopes.diagnostics) {
+      if (diagnostic.code !== 'unsupported-with') continue;
+      if (diagnostic.start <= fnStart && diagnostic.end >= fnEnd) {
+        throw new UnsupportedSyntaxError(
+          'WithStatement',
+          diagnostic.start,
+          '"use vmify" targets cannot be nested inside a with statement',
+        );
+      }
+    }
+    const directEval = findDirectEval(node);
+    if (directEval !== undefined) {
+      throw new UnsupportedSyntaxError(
+        'CallExpression',
+        startOf(directEval),
+        'direct eval inside a "use vmify" target is not supported',
+      );
+    }
+
     const subtree = collectScopeSubtree(scopes, fnScope.id);
     const nameScope = scopes.scopes.find(
       (entry) => entry.kind === 'function-name' && entry.start === fnStart,
@@ -132,24 +203,43 @@ export function selectVmifyTargets(
           )
         : undefined;
 
-    const outerCaptured = new Set<string>();
+    const outerCaptured = new Map<string, boolean>();
+    const isArrowTarget = node.type === 'ArrowFunctionExpression';
+    let readsOuterArguments = false;
     for (const ref of scopes.references) {
       if (!subtree.has(ref.scopeId)) continue;
-      if (ref.bindingId === null) continue;
+      if (ref.bindingId === null) {
+        if (isArrowTarget && ref.name === 'arguments') readsOuterArguments = true;
+        continue;
+      }
       const binding = bindings.get(ref.bindingId);
       if (binding === undefined) continue;
       if (subtree.has(binding.scopeId)) continue;
 
-      if (ref.isWrite) {
-        throw new UnsupportedSyntaxError(
-          'AssignmentExpression',
-          ref.start,
-          `writing to outer native binding "${binding.name}" from a selective "use vmify" function requires Phase 2 bidirectional closure boxing (or mode: 'full')`,
-        );
+      // Self-recursion on a FunctionDeclaration reuses the VM function itself, but
+      // reassigning its name would only update the standalone copy.
+      if (ownDeclBinding !== undefined && binding.id === ownDeclBinding.id) {
+        if (ref.isWrite) {
+          throw new UnsupportedSyntaxError(
+            'AssignmentExpression',
+            ref.start,
+            `writing to the "use vmify" function's own declaration binding "${binding.name}" is not supported`,
+          );
+        }
+        continue;
       }
-      // Self-recursion on a FunctionDeclaration stays inside the VM function itself.
-      if (ownDeclBinding !== undefined && binding.id === ownDeclBinding.id) continue;
-      outerCaptured.add(binding.name);
+
+      if (isArrowTarget && binding.name === 'arguments') readsOuterArguments = true;
+      const bindingScope = scopesById.get(binding.scopeId);
+      const readOnly =
+        binding.kind === 'const' ||
+        binding.kind === 'import' ||
+        (binding.kind === 'arguments' && bindingScope?.strict === true) ||
+        bindingScope?.kind === 'function-name' ||
+        bindingScope?.kind === 'class';
+      const assignable = !readOnly;
+      const existing = outerCaptured.get(binding.name);
+      if (existing === undefined || !assignable) outerCaptured.set(binding.name, assignable);
     }
 
     const stripped = stripDirective(source, fnStart, fnEnd, directive);
@@ -160,17 +250,28 @@ export function selectVmifyTargets(
           ? 'arrow'
           : 'expression';
 
+    const capturedOuter = [...outerCaptured.entries()]
+      .map(([capturedName, assignable]) => ({ name: capturedName, assignable }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const capturedNames = capturedOuter.map((entry) => entry.name);
+    const factoryName = pickFreshIdentifier('__vmify_factory', capturedNames);
+    // `arguments` inside an arrow target must stay unresolved so it reaches `env`;
+    // a function factory would bind it to the factory's own (empty) arguments.
+    const capturesOuterArguments = isArrowTarget && readsOuterArguments;
+
     let standaloneSource: string;
     if (kind === 'declaration') {
       // `export default function () {}` has no id; give it a synthetic name for standalone parsing.
+      const entryName = name === '' ? pickFreshIdentifier('__vmify_entry', capturedNames) : name;
       const declSrc =
         name === ''
-          ? stripped.replace(/^(async\s+)?function\b/, '$1function __vmify_entry')
+          ? stripped.replace(/^(async\s+)?function\b/, `$1function ${entryName}`)
           : stripped;
-      const declName = name === '' ? '__vmify_entry' : name;
-      standaloneSource = `function __vmify_factory() { ${declSrc} return ${declName}; }`;
+      standaloneSource = `function ${factoryName}() { ${declSrc} return ${entryName}; }`;
+    } else if (capturesOuterArguments) {
+      standaloneSource = `const ${factoryName} = () => (${stripped});`;
     } else {
-      standaloneSource = `function __vmify_factory() { return (${stripped}); }`;
+      standaloneSource = `function ${factoryName}() { return (${stripped}); }`;
     }
 
     targets.push({
@@ -183,7 +284,7 @@ export function selectVmifyTargets(
       bodyStart,
       bodyEnd,
       standaloneSource,
-      capturedOuterNames: [...outerCaptured].sort(),
+      capturedOuter,
     });
   }
 

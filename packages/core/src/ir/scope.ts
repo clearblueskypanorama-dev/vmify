@@ -85,6 +85,8 @@ export interface ScopeDiagnostic {
   code: 'unsupported-super' | 'unsupported-with' | 'unsupported-import-meta' | 'no-new-target';
   message: string;
   start: number;
+  /** Source offset of the node's end, so callers can test source ranges. */
+  end: number;
 }
 
 export interface ScopeGraph {
@@ -371,6 +373,7 @@ class ScopeBuilder {
               code: 'no-new-target',
               message: 'new.target outside a function',
               start: typeof node.start === 'number' ? node.start : 0,
+              end: typeof node.end === 'number' ? node.end : 0,
             });
           }
           return;
@@ -379,6 +382,7 @@ class ScopeBuilder {
           code: 'unsupported-import-meta',
           message: 'import.meta is not modeled by the scope pass',
           start: typeof node.start === 'number' ? node.start : 0,
+          end: typeof node.end === 'number' ? node.end : 0,
         });
         return;
       }
@@ -390,6 +394,7 @@ class ScopeBuilder {
           code: 'unsupported-super',
           message: 'super is not modeled by the scope pass',
           start: typeof node.start === 'number' ? node.start : 0,
+          end: typeof node.end === 'number' ? node.end : 0,
         });
         return;
       case 'WithStatement': {
@@ -397,6 +402,7 @@ class ScopeBuilder {
           code: 'unsupported-with',
           message: 'with-statement makes static scope resolution unsound',
           start: typeof node.start === 'number' ? node.start : 0,
+          end: typeof node.end === 'number' ? node.end : 0,
         });
         this.visitChildren(node, scopeId);
         return;

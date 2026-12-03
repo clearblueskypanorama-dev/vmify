@@ -4,7 +4,7 @@ import type { RuntimeFeatures } from '../features.js';
  * Runtime helpers the dispatcher calls. Each group is emitted only when the
  * program can reach it, in a fixed order so generated output stays stable.
  */
-export function emitPrelude(features: RuntimeFeatures): string[] {
+export function emitPrelude(features: RuntimeFeatures, envBridge = false): string[] {
   const lines: string[] = [];
   const {
     hasAsync,
@@ -136,7 +136,11 @@ export function emitPrelude(features: RuntimeFeatures): string[] {
     lines.push('    return globalThis[n];');
     lines.push('  };');
     lines.push('  const _sg = (ctx, n, v, st) => {');
-    lines.push('    if (ctx.env && _has.call(ctx.env, n)) { if (!Reflect.set(ctx.env, n, v) && st) throw new TypeError("Cannot assign to read only property"); return; }');
+    lines.push(
+      envBridge
+        ? '    if (ctx.env && _has.call(ctx.env, n)) { if (!Reflect.set(ctx.env, n, v)) throw new TypeError("Assignment to constant variable."); return; }'
+        : '    if (ctx.env && _has.call(ctx.env, n)) { if (!Reflect.set(ctx.env, n, v) && st) throw new TypeError("Cannot assign to read only property"); return; }',
+    );
     lines.push('    if (!(n in globalThis)) { if (st) throw new ReferenceError(n + " is not defined"); Reflect.defineProperty(globalThis, n, { value: v, writable: true, enumerable: true, configurable: true }); }');
     lines.push('    else if (!Reflect.set(globalThis, n, v) && st) throw new TypeError("Cannot assign to read only property");');
     lines.push('  };');

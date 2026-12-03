@@ -2,7 +2,6 @@ import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import {
   RegisterBackend,
-  UnsupportedSyntaxError,
   compileModule,
   lowerProgram,
   mutation,
@@ -112,7 +111,7 @@ describe('Phase 1 end-to-end: obfuscate() selective & full modes', () => {
     expect(safeDivide(10, 0)).toEqual([-1, 'zero']);
   });
 
-  it('rejects writing to outer native bindings in Phase 1 selective mode', () => {
+  it('writes back to outer native bindings through the env bridge', async () => {
     const source = `
       let counter = 0;
       export function bump() {
@@ -121,7 +120,10 @@ describe('Phase 1 end-to-end: obfuscate() selective & full modes', () => {
         return counter;
       }
     `;
-    expect(() => obfuscate(source)).toThrow(UnsupportedSyntaxError);
+    const mod = await importEsm(obfuscate(source).code);
+    const bump = mod.bump as () => number;
+    expect(bump()).toBe(1);
+    expect(bump()).toBe(2);
   });
 
   it('supports arrow functions preserving lexical this and async functions preserving sync prelude', async () => {

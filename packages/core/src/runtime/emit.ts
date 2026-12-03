@@ -30,6 +30,11 @@ export interface EmitRuntimeOptions {
   packed?: PackedProgram;
   /** Resident node cap for the emitted `NodePool` (`M2.4`). Default: 4. */
   maxResidentNodes?: number;
+  /**
+   * Emit the bidirectional `env` store path (`M2.5`). Off by default so the
+   * Phase 1/full-mode runtime bytes stay unchanged.
+   */
+  envBridge?: boolean;
 }
 
 /**
@@ -71,7 +76,7 @@ export function emitStandaloneRuntime(
     );
   }
   lines.push(...emitIntegritySupport(features));
-  lines.push(...emitPrelude(features));
+  lines.push(...emitPrelude(features, options.envBridge === true));
   lines.push(
     ...emitFrame(
       features,

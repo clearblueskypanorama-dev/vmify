@@ -232,19 +232,19 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.8 아키타입별 Opcode·Terminator 완전 분할표 (`P2-10`)
 
-`packages/core/src/isa/spec.ts`의 `OPS` **88개(`id 0..87`, `M2.0`에서 `MESH_JUMP` 하강)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 93개**)을 서로소(disjoint)로 분할한다.
+`packages/core/src/isa/spec.ts`의 `OPS` **89개(`id 0..88`, `M2.0`에서 `MESH_JUMP`, `M2.3`에서 `CHAOS_JUMP` 하강)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 94개**)을 서로소(disjoint)로 분할한다.
 
 - **축 분리 규칙**: `OPS`와 `IrTerminator`의 교집합 6종(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`, `MESH_JUMP`)은 중복 계상을 막기 위해 **`IrTerminator` 축에만** 표기한다.
-  - 비-종료 `OPS` = **82개** (`OPS` 88 − 교집합 6)
+  - 비-종료 `OPS` = **83개** (`OPS` 89 − 교집합 6)
   - `IrOp` 전용(아직 `OPS` 미하강) = **4개** (`VOID`, `INSTANCEOF`, `GET_KEYS`, `NEW_TARGET`)
   - `IrTerminator` = **7종** (교집합 6 + IR 전용 1 [`END_FINALLY`])
-  - 서로소 합계 = **82 + 4 + 7 = 93** (누락 0, 중복 0)
+  - 서로소 합계 = **83 + 4 + 7 = 94** (누락 0, 중복 0)
 
-| 주 아키타입 | 비-종료 `OPS` (82) | `IrOp` 전용 (4) | `IrTerminator` (7) | 소계 |
+| 주 아키타입 | 비-종료 `OPS` (83) | `IrOp` 전용 (4) | `IrTerminator` (7) | 소계 |
 | :--- | :--- | :--- | :--- | :---: |
 | **`compute`** | `CONST`, `MOV`, `INC`, `DEC`, `POST_INC`, `POST_DEC`, `ADD_I32`, `SUB_I32`, `MUL_I32`, `IMUL32`, `ADD_ANY`, `SUB_ANY`, `MUL_ANY`, `DIV_ANY`, `MOD_ANY`, `POW_ANY`, `BIT_AND`, `BIT_OR`, `BIT_XOR`, `SHL`, `SHR`, `USHR`, `LT`, `LTE`, `GT`, `GTE`, `SEQ`, `EQ`, `NEQ`, `SNEQ`, `NEG`, `POS`, `NOT`, `BIT_NOT`, `TYPEOF`, `LEN`, `LOAD_IDX`, `JLT`, `JGT`, `JSEQ`, `JBITNZ`, `XOR_USHR`, `ROTL`, `ADD_JMP` (44) | `VOID` (1) | `JMP`, `JMP_IF_FALSE` (2) | **47** |
 | **`data`** | `OBJ_NEW`, `ARR_NEW`, `GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`, `ARRAY_REST`, `OBJECT_REST`, `NEW_REGEXP` (11) | `INSTANCEOF`, `GET_KEYS` (2) | *(없음)* (0) | **13** |
-| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS`, `REQUIRE_OBJECT` (27) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **32** |
+| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS`, `REQUIRE_OBJECT`, `CHAOS_JUMP` (28) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **33** |
 | **`async`** | *(없음)* (0) | *(없음)* (0) | `AWAIT` (1) | **1** |
 
 - **프리셋별 적용**:
@@ -268,7 +268,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 `M2.2`는 `packages/core/src/mesh/`와 런타임을 다음 형태로 고정했다.
 
-- **분할표**: `mesh/archetypes.ts`가 `OPS` 82(비종료) + `IrOp` 전용 4 + `IrTerminator` 7 = **93개 서로소 분할**(compute 47 / data 13 / control 32 / async 1)을 소유한다. `archetypes.test.ts`가 누락·중복을 빌드 실패로 만든다.
+- **분할표**: `mesh/archetypes.ts`가 `OPS` 83(비종료) + `IrOp` 전용 4 + `IrTerminator` 7 = **94개 서로소 분할**(compute 47 / data 13 / control 33 / async 1)을 소유한다. `archetypes.test.ts`가 누락·중복을 빌드 실패로 만든다.
 - **Region 우선 배정**: `mesh/regions.ts`가 CFG SCC(자연 루프), `try`/`catch`/`finally` 구간, `AWAIT` 재개점을 union-find로 **원자 region**으로 묶는다. 파티셔너는 region을 쪼개지 않으므로 핫 루프와 `finally`가 노드 경계를 넘지 않는다. region의 아키타입은 opcode 히스토그램(`CONST`/`MOV`/`LOAD_UNINIT`/`CHECK_TDZ` 무가중, `AWAIT` 가중 8, `data` 3, 그 외 2)의 최댓값이며 동률은 `compute`다.
 - **프리셋 유도**: `fast`는 단일 통합 엔진(현행 `switch`, 모든 사용 opcode 트리셰이킹) + `0-hop`. `balanced`는 `compute`·`data`·`control`, `hardened`는 4종(`async`는 `AWAIT` 존재 시에만)이다. 기본 `nodeCount`는 `balanced` 3, `hardened` 4이며 옵션 상한은 각각 16, 32다(`fast`는 2).
 - **엔진**: `VmNodeCode.engine`(노드) 또는 `VmFunction.engine`(단일 노드 함수)이 아키타입 엔진 id를 가진다. 런타임은 `switch (f.en)`으로 엔진을 고르고 엔진 내부 루프에서 opcode를 디스패치한다. 각 엔진은 그 엔진에 배정된 **모든 노드의 사용 opcode 합집합**을 포함한다(§4.7 superset 의무). 프레임/노드가 바뀌는 op만 엔진 루프를 빠져나가므로 핫 루프에는 엔진 선택 비용이 없다.
@@ -292,10 +292,10 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.
 
-### 4.12 `M2.3` Chaos Canopy v1 설계 계약 (`P2-3`, Round 4 `P2-12`~`P2-27` / `D6`~`D11` 확정)
+### 4.12 `M2.3` Chaos Canopy v1 구현 계약 (`P2-3`, Round 4 `P2-12`~`P2-27` / `D6`~`D11` 확정)
 
-> **상태**: 설계 확정 — **미구현(`M2.3` 착수 시 반영)**. 현재 `packages/core/src/isa/spec.ts`는 `id 0..87`(`OPS` 88개, §4.8 합계 93)이며, `M2.3` 구현 시 `Op.CHAOS_JUMP`(id 88)를 추가하면서 §4.8을 **`OPS` 89 / `IrTerminator` 8 / `control` 33 / `async` 1 / 서로소 합계 94**로 함께 갱신한다.
-> - **갱신 대상 테스트 (`P2-20`/`P2-21`)**: `archetypes.test.ts`, `opcodes.test.ts`, `emitter-parity.test.ts`, `preset-mesh.test.ts`, `size-gate.test.ts`, `mesh-*.test.ts`.
+> **상태**: 구현 완료(`M2.3`, 2026-12-03). `packages/core/src/isa/spec.ts`는 `id 0..88`(`OPS` 89개, §4.8 서로소 합계 94)이며, `Op.CHAOS_JUMP`(id 88)가 `control` 아키타입으로 배선됐다.
+> - **구현 검증 (`P2-20`/`P2-21`)**: `chaos-engine.test.ts`(전단사·역함수·경계), `chaos-compile.test.ts`(합성·fallback·DCE/이식·핫루프), `chaos-wire.test.ts`(v2/v3), `emitter-parity.test.ts`(고정 벡터·packed), `size-gate.test.ts`(`fast` golden·worst-case)가 담당한다.
 
 1. **활성 조건 (`D6`, `P2-12`) 및 비인지 경계 명령 (`Op.CHAOS_JUMP`)**:
    - **프리셋 유도 내부 플래그 (`D6`)**: `chaos`와 아키타입 파이프라인은 `ObfuscateOptions`의 public 옵션이 아니라 프리셋(`fast`: 0-hop / `balanced`: 1-hop / `hardened`: 1~3-hop)에서 유도되는 내부 합성 플래그다(`assertSupportedOptions` 미구현 옵션 계약과 무충돌). 테스트에서 특정 엔진(`0`/`1`/`2`)·홉 수를 강제할 수 있는 훅은 내부 `MeshCompileOptions`에만 둔다.
@@ -340,7 +340,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **Engine `1` — `MapQueue-VM` (`balanced` + `hardened`, 지원 범위 `N ≤ 361`, ~220 B min)**:
      - **내장 캡처 (`P2-18`)**: standalone 런타임 IIFE 시작 시점과 `runVm`의 `packages/core/src/runtime/chaos/` 모듈 로드 시점에 `Map`, `Map.prototype.forEach`, `Map.prototype.delete`, `Map.prototype.set`을 클로저에 1회 캡처해 `.call`로 호출한다(페이지 스크립트의 `Map.prototype` 몽키패칭 면역).
      - **단일 종료 상한 (`P2-18`, `P2-24`)**: `prog`는 `u16 bitCount`(앞 2바이트, little-endian) + packed 비트스트림으로 구성한다. 비트 `0`은 꼬리 재삽입(`delete` + `set`), 비트 `1`은 방출(`out[w++] = v; delete`)이다. `N`개 슬롯의 임의 퍼뮤테이션은 emit `N`회 + requeue 최대 `N(N-1)/2`회이므로 **`bitCount ≤ N(N+1)/2 ≤ 65535` (`N ≤ 361`)**을 계약 상한으로 고정하며, 런타임은 스텝당 `fuel`(초기값 `bitCount`)을 1씩 감소시켜 유한 종료를 보장한다.
-     - **비순환 라우트 산출 및 역산 (`P2-22`)**: 해시 `h`는 `0x811c9dc5`에서 시작해 **`(k, step)`만으로** FNV-1a를 접는다(`s0` 비의존). 루프 종료 후 `out32 = (h ^ s0) >>> 0`을 반환한다. `h`가 `s0`와 무관하므로 컴파일러는 `runtime/chaos/` 동일 함수로 `h`를 구한 뒤 **`s0 = (h ^ targetOut32) >>> 0`**, **`ticket = (s0 ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`**으로 정확히 역산한다(다중 홉 연쇄 포함 왕복 일치 보장).
+     - **비순환 라우트 산출 및 역산 (`P2-22`)**: 해시 `h`는 `0x811c9dc5`에서 시작해 **`(k, step)`만으로** FNV-1a를 접는다(`s0` 비의존). 여기서 `k`는 방출 순번(`w`), `step`은 현재 원소의 누적 requeue 횟수(`r`)이며 `mix = ((w << 16) | r) >>> 0`이다. 루프 종료 후 `out32 = (h ^ s0) >>> 0`을 반환한다. `h`가 `s0`와 무관하므로 컴파일러는 `runtime/chaos/` 동일 함수로 `h`를 구한 뒤 **`s0 = (h ^ targetOut32) >>> 0`**, **`ticket = (s0 ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`**으로 정확히 역산한다(다중 홉 연쇄 포함 왕복 일치 보장).
    - **Engine `2` — `GenPingPong-VM` (`hardened` 2~3-hop 전용, 지원 범위 `N ≤ 256`, ~260 B min, `P2-25`)**:
      - **`prog` 포맷**: 짝수 길이 `Uint8Array`(`2 * T` 바이트). 각 스텝 `t ∈ [0, T-1]`은 2바이트 스왑 쌍 `(i = prog[2t], j = prog[2t + 1])`을 인코딩한다(`0 ≤ i, j < N ≤ 256`). 임의 퍼뮤테이션 `π_A → π_B`는 최대 `N - 1`개 전치(`O(N)` 바이트)로 분해되며, 컴파일러는 시드 기반 항등 더미 스왑 쌍 `(i, j), (i, j)` 또는 자기 스왑 `(i, i)`를 주입해 `slots[]`는 보존하되 `h`를 변형시킨다.
      - **2-제너레이터 동기 탁구 전이표**:
@@ -364,12 +364,12 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **교차 `catch` Post-Condition (`P2-17`)**: 파티셔닝 직후 `handler.catchNode !== undefined && handler.catchNode !== nodeIndex`인 핸들러가 하나라도 발견되면, 해당 함수를 **함수 단위 비혼돈 경로(`MESH_JUMP` + 전체 `y`)**로 fallback한다("region이 원자적이다"를 가정이 아니라 강제 검사로 유지).
    - **16비트 `pc` Guard & 혼돈 바이트 예산 (`D10`, `P2-16`)**:
      - `nodes.length > 0xffff` 또는 임의 노드의 `code.length > 0xffff`이면 해당 함수를 단일 노드 fallback(혼돈 비활성)으로 되돌린다.
-     - 함수 단위 혼돈 바이트 예산(`prog` 총 바이트 상한)을 두고, 초과 시 결정적으로 **`3-hop → 1-hop → 함수 단위 비혼돈(`MESH_JUMP` + 전체 `y`)`** 순으로 축소한다(함수 단위 all-or-nothing).
+     - 함수 단위 혼돈 바이트 예산(`prog` 총 바이트 상한, 기본 `4096` B)을 두고, 초과 시 결정적으로 **`3-hop → 1-hop → 함수 단위 비혼돈(`MESH_JUMP` + 전체 `y`)`** 순으로 축소한다(함수 단위 all-or-nothing).
 
 5. **와이어 포맷 v3 호환, `INV-C1` 파이프라인 순서, 구조 검증 (`P2-17`, `P2-23`, `P2-26`)**:
    - **와이어 포맷 v3 리더/라이터 호환 (`P2-26`)**:
      - **Writer (`pack/serialize.ts`)**: 프로그램 내 하나 이상의 함수에 `fn.chaos !== undefined`이면 헤더 **`u8 version = 3`**을 쓰고 `VmFunction` `flags` **bit 4 (`FLAG_CHAOS = 16`)**로 선택적 `chaos[]` 섹션(`varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`)을 직렬화한다. 모든 함수에 `fn.chaos === undefined`이면 **`u8 version = 2`**를 유지해 기존 v2 출력과 100% 바이트 동일성을 보존한다.
-     - **Reader (`unpackProgram` & standalone `_u`)**: **`version === 2`와 `version === 3`을 모두 수용**한다(`version === 2`이면 bit 4 무시, `version === 3`이고 bit 4가 1이면 `chaos[]` 읽기; 그 외 버전은 `RangeError`). literal 출력은 `fn.chaos` 존재 시에만 `h` 필드를 방출한다.
+     - **Reader (`unpackProgram` & standalone `_u`)**: **`version === 2`와 `version === 3`을 모두 수용**한다(`version === 2`이면 bit 4 무시, `version === 3`이고 bit 4가 1이면 `chaos[]` 읽기; 그 외 버전은 `RangeError`). literal 출력은 `fn.chaos` 존재 시에만 `x` 필드를 방출한다(기존 `h`는 핸들러 테이블이므로 충돌을 피한다).
    - **`INV-C1` 다이제스트 확장 공식 및 파이프라인 순서 (`P2-17`, `P2-23`)**:
      - `computeDigestChain(nodes, chaos?)`에서 `chaos !== undefined && chaos.length > 0`이면 **노드 0 해시 직전의 초기 시드**를 `hash = digestChaos(chaos, DIGEST_SEED)`로 갱신한다(`digestChaos`는 `chaos.length`, 각 엣지의 `hops.length`, 각 홉의 `engine`, `ticket`, `prog.length`, `prog` 바이트를 `digestMix`로 순서대로 혼합). `chaos === undefined`이면 `DIGEST_SEED`에서 그대로 시작해 v2 체인과 **100% 바이트 동일**하며, 별도 `chaosDigest` 필드 없이 `nodes[0].digest`부터 모든 혼돈 엣지 변조를 감지(`RangeError`)한다.
      - **파이프라인 순서 고정 (`P2-23`)**: 컴파일 순서는 반드시 **`노드 어셈블리 → chaos 엣지 생성(및 비진입 y 생략) → computeDigestChain(nodes, fn.chaos)`** 순을 따른다(`backends/register.ts` 초기 계산). 또한 선택 모드의 함수 id 재배치(`prepared.ts` `relocateFunctionIds`)에서도 반드시 **`computeDigestChain(relocated, fn.chaos)`**로 `fn.chaos`를 함께 전달해 재계산한다.

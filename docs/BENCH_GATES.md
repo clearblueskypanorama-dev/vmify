@@ -116,16 +116,33 @@ IR Bytecode → Compact Varint 직렬화
 
 ### 3.3 크기 게이트 연결 규약 (`M2.1`, `P2-7`)
 - `measureCodeSize`(`gzipSync(level 9)`)를 공용 측정 경로로 연결해 실제 `obfuscate()` 산출물을 자동 검증한다.
-- **고정 픽스처 3종**(① 빈 모듈 / ② 소형 함수 1개 / ③ 중형 모듈)에 대해 **런타임 고정비와 프로그램 페이로드 크기를 분리 보고**하고, 프리셋별 상한 단정문을 테스트 스위트에 강제한다.
-- **구현(`M2.1b`)**: `packages/bench/test/size-gate.test.ts`가 위 3픽스처 × 3프리셋의 `raw/min/gzip`을 측정하고 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB`를 단정한다. `VMIFY_SIZE_REPORT=1`로 기준선 표를 출력한다.
-- **`M2.3` 크기 게이트 확장 계획 (`P2-16`, `P2-20`, `P2-26`, 미구현)**:
-  - **`fast` Golden SHA-256 고정**: 위 고정 픽스처 3종(`empty`/`small`/`medium`)의 `fast` 출력 SHA-256 해시를 테스트에 고정해 `CHAOS_JUMP`/혼돈 코드가 `fast` 경로로 유입되는 회귀를 바이트 단위로 차단한다.
-  - **Worst-Case(교차 엣지 다수) 픽스처 추가**: 다수의 분기·아키타입 교차 간선을 가진 함수(높은 `nodeCount` + 다중 `CHAOS_JUMP`)를 4번째 픽스처로 추가해 함수 단위 혼돈 바이트 예산(`3-hop → 1-hop → 비혼돈`, `D10`)과 `balanced ≤ 10KB` / `hardened ≤ 20KB` 상한을 실측 고정한다.
+- **고정 픽스처 4종**(① 빈 모듈 / ② 소형 함수 1개 / ③ 중형 모듈 / ④ `M2.3` worst-case)에 대해 **런타임 고정비와 프로그램 페이로드 크기를 분리 보고**하고, 프리셋별 상한 단정문을 테스트 스위트에 강제한다.
+- **구현(`M2.1b`)**: `packages/bench/test/size-gate.test.ts`가 위 픽스처 × 3프리셋의 `raw/min/gzip`을 측정하고 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB`를 단정한다. `VMIFY_SIZE_REPORT=1`로 기준선 표를 출력한다.
+- **`M2.3` 크기 게이트 구현 (`P2-16`, `P2-20`, `P2-26`, 2026-12-03)**:
+  - **`fast` Golden SHA-256 고정**: `empty`/`small`/`medium`의 `fast` 출력(seed 1)을 테스트에 고정했다. literal과 `packaging: 'packed'`를 모두 잠가 `CHAOS_JUMP`·`x` 필드·v3 디코더가 `fast` 경로로 유입되면 즉시 실패한다.
+
+    | 픽스처 | literal SHA-256 | packed SHA-256 |
+    | :--- | :--- | :--- |
+    | `empty` | `edfb955122699efb…aef09f` | `87f0fd40935590d9…45c173` |
+    | `small` | `6524087854f955b4…04a7f8` | `4e2119de74c1742c…2913a1` |
+    | `medium` | `7d96a23500688c4a…e2cadb` | `164572655e202f4f…cb5794` |
+
+  - **Worst-Case 픽스처**: 다중 분기·다중 함수 호출로 교차 엣지를 다수 만드는 `worst`를 4번째 픽스처로 추가했다. 함수 단위 혼돈 바이트 예산(`3-hop → 1-hop → 비혼돈`, `D10`)이 상한 안에서 동작하는지 함께 측정한다.
+  - **실측(min+gzip, seed 1)**:
+
+    | 픽스처 | `fast` | `balanced` | `hardened` |
+    | :--- | ---: | ---: | ---: |
+    | `empty` | 638 | 1603 | 1603 |
+    | `small` | 1654 | 3823 | 4165 |
+    | `medium` | 2351 | 5463 | 6623 |
+    | `worst` | 2112 | 4914 | 5745 |
+
+    모든 값이 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB` 안에 있다.
 
   | `M2.3` 추가 검증 항목 | 대상 프리셋 | 측정/단정 기준 | 상태 |
   | :--- | :---: | :--- | :---: |
-  | `fast` Golden SHA-256 (`empty` / `small` / `medium`) | `fast` | `M2.2` 기준 출력 SHA-256과 100% 일치 | `M2.3` 구현 시 해시 고정 |
-  | `chaos-worst-case` (다수 교차 엣지 함수) | `balanced` / `hardened` | `balanced ≤ 10KB`, `hardened ≤ 20KB` (min+gzip) + 예산 축소 경로 동작 | `M2.3` 구현 시 실측 |
+  | `fast` Golden SHA-256 (`empty` / `small` / `medium`) | `fast` | `M2.2` 기준 출력 SHA-256과 100% 일치 | 구현 완료 |
+  | `chaos-worst-case` (다수 교차 엣지 함수) | `balanced` / `hardened` | `balanced ≤ 10KB`, `hardened ≤ 20KB` (min+gzip) + 예산 축소 경로 동작 | 구현 완료 |
 - 프리셋별 기능 단위 크기 분해표(엔진·패커·`NodePool`·혼돈 수풀별 바이트)는 `M2.1`에서 실측 확정한다.
 
 ---
@@ -136,7 +153,7 @@ IR Bytecode → Compact Varint 직렬화
 | :--- | :--- | :--- | :--- | :--- |
 | **`G-0`** | Phase 0 종료 | `vitest` 파이프라인 동작 + **`G-0` 스파이크 완료(2026-12-01)**: `oxc-parser`는 스코프/심볼 메타데이터 미제공 → `CUSTOM_SCOPE_PASS_REQUIRED`([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`) | 벤치 러너 + gzip 측정기 동작 | — |
 | **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·스코프/TDZ/strict/`arguments` 기본 케이스·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크 + 비용 분해표 완료**, §2.3 절대·회귀 상한 통과 | 단일 시드 정상 컴파일 |
-| **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const` `TypeError`)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe + 무상태 혼돈 VM 우회 시 오동작 증명 + `PreparedModule` JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 가변 `K` 논리 노드(`nodeCount` 상한·실측 확정) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 3종 `obfuscate()` 크기 게이트 통과** + `compute` 핫 노드 속도 회복 + `synthesizeFromIR` 시드 재합성 지연 측정 | 패스별 독립 서브시드 기반 2시드 바이트코드 해밍 거리, 아키타입/노드 핸들러 비중복률, 평문 프로퍼티 키 블라인딩 리포트 |
+| **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const` `TypeError`)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe + 무상태 혼돈 VM 우회 시 오동작 증명 + `PreparedModule` JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 가변 `K` 논리 노드(`nodeCount` 상한·실측 확정) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 `obfuscate()` 크기 게이트 통과** + `compute` 핫 노드 속도 회복 + `synthesizeFromIR` 시드 재합성 지연 측정 | 패스별 독립 서브시드 기반 2시드 바이트코드 해밍 거리, 아키타입/노드 핸들러 비중복률, 평문 프로퍼티 키 블라인딩 리포트 |
 | **`G-2.5`** | Phase 2.5 종료 | `StackBackend` Cold Path 편입 후 전체 시맨틱 스위트 100% 통과 | Register+Stack 이종 메쉬 크기/속도 회귀 없음 | 패러다임 이질성(레지스터 vs 스택 핸들러 구조 차이) 확인 |
 | **`G-3`** | Phase 3 종료 | 5개 랜덤 시드 × 슈퍼오퍼·MBA(`ADD_I32` 한정) 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN` 포함) | 슈퍼오퍼로 핫 루프 속도 개선 실증 + 크기 예산 통과 | 2시드 간 AST 구조 유사도, 섀넌 엔트로피, 노출 평문 문자열 0건 + **Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |

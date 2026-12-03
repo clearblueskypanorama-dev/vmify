@@ -115,7 +115,7 @@ interface CallFrame {
 
 `vmify`는 같은 ISA를 **두 번** 구현한다: 인프로세스 `runVm`(타입드 `switch`)과 문자열로 방출되는 standalone 런타임(`emitStandaloneRuntime`). 둘은 독립 구현이므로 다음을 계약으로 고정한다(`M2.0` 보완).
 
-1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·`CHAOS_JUMP`(`M2.3` 설계)·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
+1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·`CHAOS_JUMP`(`M2.3`)·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
 2. **전역 접근의 대칭성**: standalone 런타임은 `run(id, args, this, env)`의 `env`를 `runVm`의 `globals` 옵션과 동일하게 취급한다. `LOAD_GLOBAL`은 `env` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다.
 3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
 4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, 비혼돈 경로(`MESH_JUMP`·교차 `catch`)에서는 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `M2.3` 혼돈 활성 함수에서는 `CHAOS_JUMP` 트램펄린이 `π_A → π_B` 슬롯 리맵과 프레임 커서 재바인딩을 일괄 수행한다(§6). `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
@@ -167,7 +167,7 @@ interface CallFrame {
 
 ---
 
-## 6. Chaos Canopy v1 실행 계약 (`M2.3` 설계 — 미구현)
+## 6. Chaos Canopy v1 실행 계약 (`M2.3` 구현 완료)
 
 > 상세 데이터 모델·엔진 전이표·전단사 증명·와이어 포맷 v3는 [IR.md](./IR.md) §4.12 및 [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §2가 정본이다. 본 절은 혼돈 경계 실행이 지켜야 할 런타임 계약을 고정한다.
 

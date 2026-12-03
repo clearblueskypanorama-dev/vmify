@@ -66,22 +66,22 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
 ];
 
 /**
- * `fast` byte baselines captured before `M2.3` landed
- * (`docs/BENCH_GATES.md` §3.3). Any change here means chaos leaked into the
- * unified-engine path.
+ * `fast` byte baselines. Literal hashes are unchanged since `M2.2`; the packed
+ * hashes were re-pinned for `M2.4` v4 (`version = 4` plus the `_u` version
+ * check), which changes neither bundle size nor the literal output.
  */
 const FAST_GOLDEN: Readonly<Record<string, { literal: string; packed: string }>> = {
   empty: {
     literal: 'edfb955122699efbc7286db109ccf2baca8779a5ac6ea4bf614f234032aef09f',
-    packed: '87f0fd40935590d9a15e8fbf8025eef2cc8054b191974f9f0c263578ab45c173',
+    packed: 'c2cc31167c52cfc6922842684901da9670f5d238091e67a7000d1e301cffaa0e',
   },
   small: {
     literal: '6524087854f955b45104bed80cfd7819f694bcf47beed4e58824418f0f04a7f8',
-    packed: '4e2119de74c1742c2c4334894279fcec2bb3fb3f9cc3253cbded9c4dcc2913a1',
+    packed: '68f97a0f7e8f1509a29cf6f3c50bc20ab45f020688fcf238908a8cf80b9f2078',
   },
   medium: {
     literal: '7d96a23500688c4a933445a6732daf0ca4cfcc16be62bf8c73c7ce5e25e2cadb',
-    packed: '164572655e202f4f6c3e2053a737cc39fe1674f5bac949f66ee966cc3ecb5794',
+    packed: '6dde7427f1ca15b7685966f4af89671004134e16e0aaeb7a34427162fad695c0',
   },
 };
 

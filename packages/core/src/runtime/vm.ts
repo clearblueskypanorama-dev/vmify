@@ -122,9 +122,15 @@ function invokeClosure(
   if (fn.isAsync === true) {
     return startAsync(context, meta.fnId, args, meta.cells, callThis, meta.home);
   }
-  const frame = makeFrame(context, meta.fnId, args, -1, callThis, meta.cells, undefined, meta.home);
-  const outcome = drive(context, { frames: [frame], capability: null });
-  if (outcome.kind === 'return') return outcome.value;
+  const frames = [makeFrame(context, meta.fnId, args, -1, callThis, meta.cells, undefined, meta.home)];
+  try {
+    const outcome = drive(context, { frames, capability: null });
+    if (outcome.kind === 'return') return outcome.value;
+  } catch (error) {
+    releaseExecution(context.pool, frames);
+    throw error;
+  }
+  releaseExecution(context.pool, frames);
   throw new TypeError('a virtualized function suspended unexpectedly');
 }
 
@@ -163,6 +169,7 @@ export function runVm(
     releaseExecution(pool, frames);
     throw error;
   }
+  releaseExecution(pool, frames);
   throw new TypeError('the VM entry function suspended unexpectedly');
 }
 
@@ -974,6 +981,9 @@ function drive(
               return { kind: 'return', value };
             }
             caller.slots[frame.retDst] = value;
+            if (context.pool !== undefined && caller.fn.nodes !== undefined) {
+              caller.code = context.pool.ensureNode(caller.fnId, caller.nodeIndex);
+            }
             frame = caller;
             load(caller);
             slots = caller.slots;
@@ -1242,6 +1252,9 @@ function drive(
             return { kind: 'settled' };
           }
           throw thrown;
+        }
+        if (context.pool !== undefined && caller.fn.nodes !== undefined) {
+          caller.code = context.pool.ensureNode(caller.fnId, caller.nodeIndex);
         }
         frame = caller;
         load(caller);

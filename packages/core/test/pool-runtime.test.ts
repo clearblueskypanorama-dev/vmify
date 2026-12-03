@@ -84,10 +84,15 @@ function meshFunction(program: VmProgram) {
   return { fnId, fn: program.functions[fnId]! };
 }
 
-function emittedRunner(program: VmProgram, packed = false): (id: number, args: unknown[], tv: unknown, env?: unknown) => unknown {
+function emittedRunner(
+  program: VmProgram,
+  options: boolean | { packed?: boolean; maxResidentNodes?: number } = false,
+): (id: number, args: unknown[], tv: unknown, env?: unknown) => unknown {
+  const opts = typeof options === 'boolean' ? { packed: options } : options;
   const code = emitStandaloneRuntime(program, {
     runtimeFnName: '__pool_run',
-    ...(packed ? { packed: packProgram(program, { seed: 0x5eed }) } : {}),
+    ...(opts.packed === true ? { packed: packProgram(program, { seed: 0x5eed }) } : {}),
+    ...(opts.maxResidentNodes === undefined ? {} : { maxResidentNodes: opts.maxResidentNodes }),
   });
   const factory = new Function(`${code}\nreturn __pool_run;`) as () => (
     id: number,
@@ -235,5 +240,132 @@ describe('NodePool runtime', () => {
       Map.prototype.get = original;
     }
     expect(sandbox.out).toBe(52);
+  });
+
+  it('releases all pins on unhandled async rejection and resumes single-node async helpers', async () => {
+    const rejectSource = `
+      async function fail(n) {
+        const row = { x: n };
+        let s = 0;
+        for (let i = 0; i < 4; i++) s = (s + row.x + i) | 0;
+        await Promise.reject(new Error("async-boom-" + s));
+      }
+      await fail(2);
+    `;
+    const sealedReject = sealProgramNodes(compile(rejectSource));
+    const stats = meshStats();
+    const pool = new NodePool(sealedReject, 1, stats);
+    await expect(runVm(sealedReject, 0, [], { globals: makeSandbox(), pool })).rejects.toThrow(
+      'async-boom-14',
+    );
+    expect(stats.totalPins).toBe(0);
+
+    // A single-node async helper inside a sealed-mesh program must not crash in standalone _ra.
+    const mixedAsync = `
+      async function leaf(x) { return (await Promise.resolve(x)) + 1; }
+      async function main() {
+        const row = { x: 3 };
+        let s = 0;
+        for (let i = 0; i < 4; i++) s = (s + row.x + i) | 0;
+        out = s + (await leaf(10));
+      }
+      await main();
+    `;
+    const sealedMixed = sealProgramNodes(compile(mixedAsync));
+    expect(sealedMixed.functions.some((fn) => fn.isAsync === true && fn.nodes === undefined)).toBe(
+      true,
+    );
+    const sandbox = makeSandbox();
+    await emittedRunner(sealedMixed, { maxResidentNodes: 1 })(0, [], undefined, sandbox);
+    expect(sandbox.out).toBe(29);
+  });
+
+  it('keeps pins balanced across native callback re-entrancy (return and uncaught throw)', () => {
+    const cbNormal = `
+      function step(x) {
+        const row = { k: 2 };
+        let s = x;
+        for (let i = 0; i < 3; i++) s = (s + row.k + i) | 0;
+        return s;
+      }
+      out = [1, 2, 3].map(step).join(",");
+    `;
+    const sealedNormal = sealProgramNodes(compile(cbNormal));
+    const stats = meshStats();
+    const pool = new NodePool(sealedNormal, 1, stats);
+    const sandbox = makeSandbox();
+    runVm(sealedNormal, 0, [], { globals: sandbox, pool });
+    expect(sandbox.out).toBe('10,11,12');
+    expect(stats.totalPins).toBe(0);
+
+    const cbThrow = `
+      function boom(x) {
+        const row = { k: 2 };
+        let s = x;
+        for (let i = 0; i < 3; i++) s = (s + row.k + i) | 0;
+        if (x === 2) throw new Error("cb-boom-" + s);
+        return s;
+      }
+      out = [1, 2, 3].map(boom);
+    `;
+    const sealedThrow = sealProgramNodes(compile(cbThrow));
+    const throwStats = meshStats();
+    const throwPool = new NodePool(sealedThrow, 1, throwStats);
+    expect(() =>
+      runVm(sealedThrow, 0, [], { globals: makeSandbox(), pool: throwPool }),
+    ).toThrow('cb-boom-11');
+    expect(throwStats.totalPins).toBe(0);
+    // Standalone _cc path (no try/catch handlers in program) also throws cleanly and stays reusable.
+    const runner = emittedRunner(sealedThrow, { maxResidentNodes: 1 });
+    expect(() => runner(0, [], undefined, makeSandbox())).toThrow('cb-boom-11');
+  });
+
+  it('evicts, wipes, and respawns sealed nodes end-to-end under maxResidentNodes=1', () => {
+    const multi = `
+      function branch(k) {
+        const row = { a: 2, b: 5 };
+        let s = 0;
+        for (let i = 0; i < 4; i++) s = (s + row.a + i) | 0;
+        if (k % 2 === 0) return s + row.b + k;
+        return s - row.b + k;
+      }
+      let total = 0;
+      for (let i = 0; i < 6; i++) total += branch(i);
+      out = total;
+    `;
+    const sealed = sealProgramNodes(compile(multi, 6));
+    const stats = meshStats();
+    const pool = new NodePool(sealed, 1, stats);
+    const direct = makeSandbox();
+    runVm(sealed, 0, [], { globals: direct, pool });
+    expect(stats.evictions).toBeGreaterThan(0);
+    expect(stats.wipes).toBe(stats.evictions);
+    expect(stats.totalPins).toBe(0);
+
+    const standalone = makeSandbox();
+    emittedRunner(sealed, { packed: true, maxResidentNodes: 1 })(0, [], undefined, standalone);
+    expect(standalone.out).toBe(direct.out);
+  });
+
+  it('does not wipe stored bytecode of an unsealed mesh node in a pooled standalone runtime', () => {
+    const unsealedA = compile(SYNC_SOURCE);
+    const unsealedB = compile(SYNC_SOURCE);
+    // Seal fn 1 at its real fnId=1 while leaving fn 0 unsealed, so hasNodePool === true.
+    const sealedTwo = sealProgramNodes({
+      functions: [unsealedA.functions[0]!, unsealedB.functions[0]!],
+    });
+    const mixed: VmProgram = {
+      functions: [unsealedA.functions[0]!, sealedTwo.functions[1]!],
+    };
+    const runner = emittedRunner(mixed, { maxResidentNodes: 1 });
+    const first = makeSandbox();
+    runner(0, [], undefined, first);
+    const second = makeSandbox();
+    runner(1, [], undefined, second);
+    const third = makeSandbox();
+    runner(0, [], undefined, third);
+    expect(first.out).toBe(52);
+    expect(second.out).toBe(52);
+    expect(third.out).toBe(52);
   });
 });

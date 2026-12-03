@@ -12,7 +12,7 @@ export function emitNodePoolSupport(maxResidentNodes: number): string[] {
     '  const _mx = (h, v) => Math.imul((h ^ (v >>> 0)) >>> 0, 16777619) >>> 0;',
     '  const _nu = (id, k) => {',
     '    const ns = _P[id].n, nd = ns[k];',
-    '    if (!nd.l) return nd.c;',
+    '    if (!nd.l) return nd.c.slice();',
     '    let pd = 2166136261;',
     '    if (k === 0) {',
     '      const x = _P[id].x;',
@@ -54,9 +54,9 @@ export function emitNodePoolSupport(maxResidentNodes: number): string[] {
     '    const key = id * 65536 + k, e = _mg.call(_np, key);',
     '    if (e !== void 0) { _md.call(_np, key); _ms.call(_np, key, e); return e[0]; }',
     '    const code = _nu(id, k);',
-    '    _ms.call(_np, key, [code, 0]);',
+    '    _ms.call(_np, key, [code, 1]);',
     '    return code;',
     '  };',
-    '  const _re = (fs) => { for (let i = 0; i < fs.length; i++) _nr(fs[i].fid, fs[i].nd); };',
+    '  const _re = (fs) => { while (fs.length > 0) { const f = fs.pop(); _nr(f.fid, f.nd); } };',
   ];
 }

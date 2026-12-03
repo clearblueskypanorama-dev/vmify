@@ -42,8 +42,8 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
       add(
         Op.MESH_JUMP,
         `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd], _pv = f.nd;
-         const _nc = nd !== _pv ? _na(f.fid, nd) : c;
          ${remap}
+         const _nc = nd !== _pv ? _na(f.fid, nd) : c;
          f.nd = nd; f.en = nn.e | 0; f.c = _nc; f.k = nn.k; c = _nc; k = nn.k;
          if (nd !== _pv) _nr(f.fid, _pv);
          pc = np;`,
@@ -276,7 +276,7 @@ function emitFrames(add: Add, features: RuntimeFeatures): void {
      fs.pop();${hasNodePool ? ' _nr(f.fid, f.nd);' : ''}
      const ca = fs[fs.length - 1];
      if (ca === void 0) { ${hasAsync ? 'if (ex.cap !== null) { ex.cap.rs(v); return { k: 1 }; }' : ''} return { k: 0, v }; }
-     ca.sl[f.rd] = v; f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,
+     ca.sl[f.rd] = v;${hasNodePool ? ' if (ca.fn.n !== void 0) ca.c = _ne(ca.fid, ca.nd);' : ''} f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,
   );
   if (hasAsync) {
     add(

@@ -35,8 +35,13 @@ export function emitPrelude(features: RuntimeFeatures): string[] {
     if (hasAsync) {
       lines.push('      if (fn.a) return _sa(m.ctx, m.id, a, m.cells, ct, m.hm);');
     }
-    lines.push('      const o = _dr(m.ctx, { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null });');
-    lines.push('      return o.v;');
+    if (features.hasNodePool) {
+      lines.push('      const ex = { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null };');
+      lines.push('      try { return _dr(m.ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
+    } else {
+      lines.push('      const o = _dr(m.ctx, { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null });');
+      lines.push('      return o.v;');
+    }
     lines.push('    };');
     lines.push('    _M.set(f, m);');
     lines.push('    return f;');

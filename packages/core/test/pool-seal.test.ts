@@ -4,6 +4,7 @@ import { collectUsedOpcodes, compileMeshModule } from '../src/backends/register.
 import { lowerProgram } from '../src/ir/lower.js';
 import { validateProgram } from '../src/isa/validate.js';
 import { verifyProgramIntegrity } from '../src/runtime/integrity.js';
+import { emitStandaloneRuntime } from '../src/runtime/emit.js';
 import {
   NodePool,
   previousNodeDigest,
@@ -94,6 +95,20 @@ describe('node sealing', () => {
       ),
     };
     expect(() => verifyProgramIntegrity(mutated)).toThrow(RangeError);
+    // Standalone emitted `_vf` rejects a 1-bit flip in the emitted sealed ciphertext.
+    const emitted = emitStandaloneRuntime(sealed, { runtimeFnName: '__tampered_run' });
+    const tampered = emitted.replace(
+      /c:new Uint16Array\(\[(\d+)/,
+      (match, firstWord: string) => match.slice(0, -firstWord.length) + String(Number(firstWord) ^ 1),
+    );
+    expect(tampered).not.toBe(emitted);
+    const run = new Function(`${tampered}\nreturn __tampered_run;`)() as (
+      id: number,
+      args: unknown[],
+      tv: unknown,
+      env: Record<string, unknown>,
+    ) => unknown;
+    expect(() => run(0, [], undefined, { out: undefined })).toThrow(RangeError);
   });
 
   it('validates and analyses sealed programs through the plaintext view', () => {

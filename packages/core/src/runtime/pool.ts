@@ -186,7 +186,8 @@ export class NodePool {
 
   /**
    * Re-binds a frame that should already be pinned. If the entry is missing
-   * (defensive recovery), it is respawned without adding a pin.
+   * (defensive recovery), it is respawned with a protective pin so eviction
+   * cannot wipe the active frame's code.
    */
   ensureNode(fnId: number, nodeIndex: number): Uint16Array {
     const key = fnId * NODE_KEY_SPACE + nodeIndex;
@@ -196,6 +197,8 @@ export class NodePool {
       return existing.code;
     }
     const entry = this.spawn(fnId, nodeIndex);
+    entry.pins = 1;
+    this.stats.totalPins++;
     this.entries.set(key, entry);
     this.stats.activeNodes = this.entries.size;
     return entry.code;
@@ -246,11 +249,17 @@ export class NodePool {
   }
 }
 
-/** Releases every pin still held by abandoned frames. */
+/** Releases and drains every pin still held by abandoned frames (idempotent). */
 export function releaseExecution(
   pool: NodePool | undefined,
-  frames: readonly PoolFrameRef[],
+  frames: PoolFrameRef[],
 ): void {
-  if (pool === undefined) return;
-  for (const frame of frames) pool.release(frame.fnId, frame.nodeIndex);
+  if (pool === undefined) {
+    frames.length = 0;
+    return;
+  }
+  while (frames.length > 0) {
+    const frame = frames.pop()!;
+    pool.release(frame.fnId, frame.nodeIndex);
+  }
 }

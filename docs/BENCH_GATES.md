@@ -157,9 +157,9 @@ IR Bytecode → Compact Varint 직렬화
     | 픽스처 | `fast` | `balanced` | `hardened` |
     | :--- | ---: | ---: | ---: |
     | `empty` | 638 | 1516 | 1516 |
-    | `small` | 1654 | 4376 | 4739 |
-    | `medium` | 2351 | 6935 | 8426 |
-    | `worst` | 2112 | 6319 | 7338 |
+    | `small` | 1654 | 4406 | 4770 |
+    | `medium` | 2351 | 6964 | 8457 |
+    | `worst` | 2112 | 6346 | 7367 |
 
     모든 값이 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB` 안에 있다.
   - **4축 게이트**: `pool-seal.test.ts`(실링·복호·암호문 다이제스트·1비트 변조), `pool-runtime.test.ts`(지연 스폰·`fill(0)` Wipe·자기 점프·soft-cap·async/예외 pin·runVm/standalone 패리티·`Map.prototype` 패치), `chaos-wire.test.ts`(v4 왕복·v2/v3 거부·sealed 왕복), `preset-mesh.test.ts`(literal/packed 실행), `size-gate.test.ts`(`fast` golden·상한).

@@ -99,7 +99,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
             : '';
         const engine = hasEngines ? 'f.en = nn.e | 0;' : '';
         const transfer = hasNodePool
-          ? `if (nd !== f.nd) { const _nc = _na(f.fid, nd), _pv = f.nd; ${remap} f.nd = nd; ${engine} f.c = _nc; f.k = nn.k; c = _nc; k = nn.k; _nr(f.fid, _pv); }`
+          ? `if (nd !== f.nd) { const _pv = f.nd; ${remap} const _nc = _na(f.fid, nd); f.nd = nd; ${engine} f.c = _nc; f.k = nn.k; c = _nc; k = nn.k; _nr(f.fid, _pv); }`
           : `${remap} f.nd = nd; ${engine} f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k;`;
         lines.push(
           `          if (h !== void 0) { if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; ${transfer} } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
@@ -122,6 +122,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
     }
     lines.push('            throw e;');
     lines.push('          }');
+    if (hasNodePool) lines.push('          if (ca.fn.n !== void 0) ca.c = _ne(ca.fid, ca.nd);');
     lines.push(
       '          f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc > 0 ? ca.pc - 1 : 0;',
     );
@@ -159,7 +160,7 @@ export function emitAsyncSupport(features: RuntimeFeatures): string[] {
     '  const _sr = (ctx, r) => { Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };',
     '  const _ra = (ctx, r, ok, v) => {',
     '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
-    '    r.f.c = _ne(r.f.fid, r.f.nd);',
+    '    if (r.f.fn.n !== void 0) r.f.c = _ne(r.f.fid, r.f.nd);',
     '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
     '    catch (e) { _re(r.fs); r.cap.rj(e); }',
     '  };',

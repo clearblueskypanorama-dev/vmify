@@ -6,10 +6,15 @@ import {
   runChaosHop,
   synthesizeChaosHop,
 } from '../src/runtime/chaos/index.js';
+import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { remapSlots } from '../src/runtime/slots.js';
 import type { ChaosEngineId, SlotFile } from '../src/runtime/types.js';
 
-const ENGINES: readonly ChaosEngineId[] = [0, 1, 2, 3];
+const ENGINES: readonly ChaosEngineId[] = [0, 1, 2, 3, 4];
+
+function planFor(engine: ChaosEngineId, seed = 0x51ed): unknown {
+  return engine === 4 ? buildChaosPlans(seed).get(4) : undefined;
+}
 
 function makeRandom(seed: number): () => number {
   let state = seed >>> 0 || 1;
@@ -64,9 +69,10 @@ describe('chaos hop round trip', () => {
         const to = shuffle(length, 29 + length);
         const target = (0x0123 << 16) | (0x45 + length);
         const salt = 0xbeef;
-        const hop = synthesizeChaosHop(engine, length, from, to, target, salt, 0x51ed);
+        const plan = planFor(engine);
+        const hop = synthesizeChaosHop(engine, length, from, to, target, salt, 0x51ed, plan);
         const slots = makeSlots(length) as SlotFile;
-        const result = runChaosHop(engine, slots, hop.ticket, salt, hop.prog);
+        const result = runChaosHop(engine, slots, hop.ticket, salt, hop.prog, plan);
         expect(result.out32).toBe(target >>> 0);
         expect(result.slots).toEqual(remapSlots(slots, from, to));
       });
@@ -75,31 +81,41 @@ describe('chaos hop round trip', () => {
 
   it('keeps the input SlotFile kind', () => {
     for (const engine of ENGINES) {
+      const plan = planFor(engine);
       const ints = new Int32Array([1, 2, 3, 4]);
       const floats = new Float64Array([1.5, -0, 3.25, NaN]);
-      expect(runChaosHop(engine, ints, 1, 2, new Uint8Array([1, 2])).slots).toBeInstanceOf(
-        Int32Array,
-      );
-      expect(runChaosHop(engine, floats, 1, 2, new Uint8Array([1, 2])).slots).toBeInstanceOf(
-        Float64Array,
-      );
+      expect(
+        runChaosHop(engine, ints, 1, 2, new Uint8Array([1, 2]), plan).slots,
+      ).toBeInstanceOf(Int32Array);
+      expect(
+        runChaosHop(engine, floats, 1, 2, new Uint8Array([1, 2]), plan).slots,
+      ).toBeInstanceOf(Float64Array);
     }
   });
 
   it('changes the route when the salt is transplanted', () => {
     for (const engine of ENGINES) {
-      const hop = synthesizeChaosHop(engine, 8, undefined, undefined, 0x12345678, 1, 7);
-      const first = runChaosHop(engine, makeSlots(8), hop.ticket, 1, hop.prog);
-      const second = runChaosHop(engine, makeSlots(8), hop.ticket, 2, hop.prog);
+      const plan = planFor(engine);
+      const hop = synthesizeChaosHop(engine, 8, undefined, undefined, 0x12345678, 1, 7, plan);
+      const first = runChaosHop(engine, makeSlots(8), hop.ticket, 1, hop.prog, plan);
+      const second = runChaosHop(engine, makeSlots(8), hop.ticket, 2, hop.prog, plan);
       expect(second.out32).not.toBe(first.out32);
     }
   });
 
   it('never throws on a tampered program', () => {
     for (const engine of ENGINES) {
+      const plan = planFor(engine);
       const slots = makeSlots(6);
       expect(() =>
-        runChaosHop(engine, slots, 0xffffffff, 0xffff, new Uint8Array([255, 255, 255, 255])),
+        runChaosHop(
+          engine,
+          slots,
+          0xffffffff,
+          0xffff,
+          new Uint8Array([255, 255, 255, 255]),
+          plan,
+        ),
       ).not.toThrow();
     }
   });
@@ -136,7 +152,7 @@ describe('chaos hop round trip', () => {
 
 describe('engine support limits', () => {
   it('matches the documented slot ceilings', () => {
-    expect(CHAOS_MAX_SLOTS).toEqual({ 0: 128, 1: 361, 2: 256, 3: 256, 4: 0 });
+    expect(CHAOS_MAX_SLOTS).toEqual({ 0: 128, 1: 361, 2: 256, 3: 256, 4: 256 });
     for (const engine of ENGINES) {
       const limit = CHAOS_MAX_SLOTS[engine];
       expect(chaosEngineSupported(engine, limit)).toBe(true);

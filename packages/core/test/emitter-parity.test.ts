@@ -4,6 +4,7 @@ import { collectUsedOpcodes, compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { OPS, Op, type Opcode } from '../src/isa/spec.js';
 import { packProgram } from '../src/pack/index.js';
+import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { synthesizeChaosHop } from '../src/runtime/chaos/index.js';
 import { Assembler, type BinaryOp, type UnaryOp } from '../src/runtime/encode.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
@@ -33,10 +34,15 @@ type EmittedRunner = (
   env?: unknown,
 ) => unknown;
 
-function emittedRunner(program: VmProgram, packed = false): EmittedRunner {
+function emittedRunner(
+  program: VmProgram,
+  packed = false,
+  chaosPlans?: ReadonlyMap<number, unknown>,
+): EmittedRunner {
   const code = emitStandaloneRuntime(program, {
     runtimeFnName: RUNTIME_NAME,
     ...(packed ? { packed: packProgram(program, { seed: 0x5eed }) } : {}),
+    ...(chaosPlans === undefined ? {} : { chaosPlans }),
   });
   const factory = new Function(`${code}\nreturn ${RUNTIME_NAME};`) as () => EmittedRunner;
   return factory();
@@ -104,6 +110,8 @@ interface Fixture {
   readonly name: string;
   readonly program: VmProgram;
   readonly args?: readonly unknown[];
+  /** Per-engine chaos plans for programs that use engine 4. */
+  readonly chaosPlans?: ReadonlyMap<number, unknown>;
   readonly expected: { value: unknown } | { threw: string };
 }
 
@@ -111,10 +119,15 @@ async function runFixture(fixture: Fixture): Promise<void> {
   markCovered(fixture.program);
   const args = fixture.args ?? [];
   const sandbox = makeSandbox();
-  const vm = await settle(() => runVm(fixture.program, 0, args, { globals: sandbox }));
-  const runner = emittedRunner(fixture.program);
+  const vm = await settle(() =>
+    runVm(fixture.program, 0, args, {
+      globals: sandbox,
+      ...(fixture.chaosPlans === undefined ? {} : { chaosPlans: fixture.chaosPlans }),
+    }),
+  );
+  const runner = emittedRunner(fixture.program, false, fixture.chaosPlans);
   const emitted = await settle(() => runner(0, [...args], undefined, sandbox));
-  const packedRunner = emittedRunner(fixture.program, true);
+  const packedRunner = emittedRunner(fixture.program, true, fixture.chaosPlans);
   const packed = await settle(() => packedRunner(0, [...args], undefined, makeSandbox()));
 
   expect(emitted, `${fixture.name}: emitted runtime diverged from runVm`).toEqual(vm);
@@ -679,9 +692,10 @@ const FIXTURES: readonly Fixture[] = [
     })(),
     expected: { value: 42 },
   },
-  ...([[0], [1], [2], [3], [0, 2], [0, 1, 2], [0, 3], [3, 2, 0]] as const).map((chain) => ({
+  ...([[0], [1], [2], [3], [4], [0, 2], [0, 1, 2], [0, 3], [3, 2, 0], [0, 4], [4, 2, 3]] as const).map((chain) => ({
     name: `CHAOS_JUMP chain [${chain.join(',')}]`,
     program: chaosProgram(chain),
+    ...(chain.includes(4) ? { chaosPlans: buildChaosPlans(0x51ed) } : {}),
     expected: { value: 910 },
   })),
 ];
@@ -701,6 +715,7 @@ function chaosProgram(chain: readonly ChaosEngineId[]): VmProgram {
   const midB = [1, 4, 2, 5, 0, 3, 6, 7];
   const to = [4, 1, 3, 0, 5, 2, 7, 6];
   const intermediates = [midA, midB];
+  const dagPlan = buildChaosPlans(0x51ed).get(4);
 
   const hops = [];
   let salt = salt16 >>> 0;
@@ -718,6 +733,7 @@ function chaosProgram(chain: readonly ChaosEngineId[]): VmProgram {
       targetOut32,
       salt,
       0x51ed + i * 17,
+      engine === 4 ? dagPlan : undefined,
     );
     hops.push({ engine, ticket: hop.ticket, prog: hop.prog });
     salt = targetOut32;

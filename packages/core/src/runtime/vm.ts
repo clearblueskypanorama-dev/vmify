@@ -134,6 +134,17 @@ function invokeClosure(
   throw new TypeError('a virtualized function suspended unexpectedly');
 }
 
+function programUsesChaosEngine(program: VmProgram, engine: number): boolean {
+  for (const fn of program.functions) {
+    for (const edge of fn.chaos ?? []) {
+      for (const hop of edge.hops) {
+        if (hop.engine === engine) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Runs `entryFnId` to completion on a heap-allocated frame stack.
  */
@@ -149,6 +160,12 @@ export function runVm(
   ) {
     throw new RangeError('runVm requires engineMaps for a program with physical opcodes');
   }
+  if (
+    options.chaosPlans?.get(4) === undefined &&
+    programUsesChaosEngine(program, 4)
+  ) {
+    throw new RangeError('runVm requires chaosPlans for chaos engine 4');
+  }
   verifyProgramIntegrity(program);
   const pool =
     options.pool ??
@@ -163,6 +180,7 @@ export function runVm(
     slotKind: options.slotKind ?? 'general',
     ...(pool === undefined ? {} : { pool }),
     ...(options.engineMaps === undefined ? {} : { engineMaps: options.engineMaps }),
+    ...(options.chaosPlans === undefined ? {} : { chaosPlans: options.chaosPlans }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -898,7 +916,14 @@ function drive(
             let moved = frame.slots;
             let route = code[pc + 2]! >>> 0;
             for (const hop of edge.hops) {
-              const result = runChaosHop(hop.engine, moved, hop.ticket, route, hop.prog);
+              const result = runChaosHop(
+                hop.engine,
+                moved,
+                hop.ticket,
+                route,
+                hop.prog,
+                context.chaosPlans?.get(hop.engine),
+              );
               moved = result.slots;
               route = result.out32;
             }

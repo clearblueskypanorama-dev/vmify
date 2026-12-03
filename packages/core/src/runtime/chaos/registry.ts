@@ -11,6 +11,8 @@ import {
   emitMapQueuePrelude,
   emitPingPongArm,
 } from '../emit/chaos-arms.js';
+import { emitInvertibleDagArm } from '../emit/invertible.js';
+import { createInvertiblePlan, runInvertibleDag } from './invertible.js';
 import {
   CHAOS_MAX_SLOTS,
   chaosEngineSupported,
@@ -185,3 +187,30 @@ for (const plugin of [
 ]) {
   registerChaosEngine(plugin);
 }
+
+registerChaosEngine({
+  id: 4,
+  name: 'invertible-dag',
+  capabilities: {
+    maxSlots: CHAOS_MAX_SLOTS[4],
+    allowFirstHop: true,
+    allowMultiHop: true,
+    polymorphicEmit: true,
+    supportsEntanglement: true,
+  },
+  fallbackTo: 0,
+  createBuildPlan: (buildSeed) => createInvertiblePlan(buildSeed),
+  supports: (slotCount) => chaosEngineSupported(4, slotCount),
+  synthesize: (input) =>
+    synthesizeChaosHopOrder(
+      4,
+      input.slotCount,
+      input.perm,
+      input.targetOut32,
+      input.salt,
+      input.seed,
+      input.plan,
+    ),
+  run: (slots, s0, prog, plan) => runInvertibleDag(slots, s0, prog, plan),
+  emitArm: emitInvertibleDagArm,
+});

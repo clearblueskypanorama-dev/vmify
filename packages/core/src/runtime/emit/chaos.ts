@@ -9,8 +9,19 @@ import { chaosEngineFor } from '../chaos/registry.js';
  * Only engines referenced by the program are emitted, so a `balanced` program
  * with engine 0 does not ship the `MapQueue` or generator code.
  */
-export function emitChaosSupport(engines: readonly ChaosEngineId[]): string[] {
+export interface ChaosEmitOptions {
+  /** Build seed used for plan-derived arms (`M3.2b`). */
+  readonly seed?: number;
+  /** Per-engine build plans (`chaosPlans` sidecar); never serialized. */
+  readonly plans?: ReadonlyMap<number, unknown>;
+}
+
+export function emitChaosSupport(
+  engines: readonly ChaosEngineId[],
+  options: ChaosEmitOptions = {},
+): string[] {
   const lines: string[] = [];
+  const seed = options.seed ?? 0;
   const plugins = engines.map((id) => {
     const plugin = chaosEngineFor(id);
     if (plugin === undefined) throw new RangeError(`Bad chaos engine ${String(id)}`);
@@ -18,7 +29,7 @@ export function emitChaosSupport(engines: readonly ChaosEngineId[]): string[] {
   });
 
   for (const plugin of plugins) {
-    if (plugin.emitPrelude !== undefined) lines.push(...plugin.emitPrelude({ seed: 0 }));
+    if (plugin.emitPrelude !== undefined) lines.push(...plugin.emitPrelude({ seed }));
   }
   lines.push('  const _ch = (en, s, tk, sa, pg) => {');
   lines.push('    const z = Math.imul(((sa ^ 42405) | 1) >>> 0, 2654435761) >>> 0;');
@@ -29,8 +40,9 @@ export function emitChaosSupport(engines: readonly ChaosEngineId[]): string[] {
 
   plugins.forEach((plugin, index) => {
     const head = index === 0 ? 'if' : 'else if';
+    const plan = options.plans?.get(plugin.id);
     lines.push(`    ${head} (en === ${String(plugin.id)}) {`);
-    lines.push(...plugin.emitArm({ seed: 0 }));
+    lines.push(...plugin.emitArm({ seed, ...(plan === undefined ? {} : { plan }) }));
     lines.push('    }');
   });
 

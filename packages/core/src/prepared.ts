@@ -27,6 +27,7 @@ import {
 } from './options.js';
 import { packProgram } from './pack/index.js';
 import { chaosEngineIdFor } from './runtime/chaos/registry.js';
+import { buildChaosPlans } from './runtime/chaos/plans.js';
 import { analyzeProgram, type ProgramAnalysis } from './runtime/analysis.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import { computeDigestChain } from './runtime/integrity.js';
@@ -433,6 +434,7 @@ function emitRuntime(
   envBridge: boolean,
   analysis?: ProgramAnalysis,
   maps?: readonly EngineMaps[],
+  chaosPlans?: ReadonlyMap<number, unknown>,
 ): string {
   const sealed = profile.seal ? sealProgramNodes(program) : program;
   const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
@@ -451,6 +453,7 @@ function emitRuntime(
     ...(envBridge ? { envBridge: true } : {}),
     ...(analysis === undefined ? {} : { analysis }),
     ...(maps === undefined ? {} : { maps }),
+    ...(chaosPlans === undefined ? {} : { chaosPlans }),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
     seed,
   });
@@ -485,6 +488,7 @@ function compileForPreset(
   seed: number,
   nodeCount: number | undefined,
   profile: MeshProfile,
+  chaosPlans?: ReadonlyMap<number, unknown>,
 ): VmProgram {
   if (preset === 'fast') {
     assertNodeCount(preset, nodeCount);
@@ -501,6 +505,7 @@ function compileForPreset(
     chaosMaxHops: profile.chaos.maxHops,
     chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
     chaosBudgetBytes: profile.chaos.budgetBytes,
+    ...(chaosPlans === undefined ? {} : { chaosPlans }),
     seed,
   });
 }
@@ -554,10 +559,21 @@ export function synthesizeFromIR(
   const envBridge =
     prepared.mode === 'selective' &&
     prepared.targets.some((target) => target.capturedOuter.length > 0);
+  const chaosPlans = buildChaosPlans(
+    seed,
+    profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+  );
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
-    const program = compileForPreset(module, preset, seed, options.nodeCount, profile);
+    const program = compileForPreset(
+      module,
+      preset,
+      seed,
+      options.nodeCount,
+      profile,
+      chaosPlans,
+    );
     const emission = remapForEmission(program, seed, profile);
     const runtimeCode = emitRuntime(
       emission.program,
@@ -569,6 +585,7 @@ export function synthesizeFromIR(
       false,
       emission.analysis,
       emission.maps,
+      chaosPlans,
     );
     return {
       code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -598,7 +615,14 @@ export function synthesizeFromIR(
   }
 
   const subPrograms = prepared.targets.map((target) =>
-    compileForPreset(restoreModuleIR(target.module), preset, seed, options.nodeCount, profile),
+    compileForPreset(
+      restoreModuleIR(target.module),
+      preset,
+      seed,
+      options.nodeCount,
+      profile,
+      chaosPlans,
+    ),
   );
   const { program, entries } = mergeSelectivePrograms(subPrograms);
   const issues = validateProgram(program);
@@ -619,6 +643,7 @@ export function synthesizeFromIR(
     envBridge,
     emission.analysis,
     emission.maps,
+    chaosPlans,
   );
 
   const edits = prepared.targets

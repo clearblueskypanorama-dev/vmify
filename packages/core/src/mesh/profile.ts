@@ -44,12 +44,13 @@ const BALANCED_ENGINES: readonly ChaosEngineName[] = [
   'map-queue',
   'combinator-spine',
 ];
-// `invertible-dag` joins the hardened pool in M3.2b.
+// `boundaryEntanglement` joins in M3.2c.
 const HARDENED_ENGINES: readonly ChaosEngineName[] = [
   'braid',
   'map-queue',
   'gen-ping-pong',
   'combinator-spine',
+  'invertible-dag',
 ];
 
 export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {

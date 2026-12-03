@@ -8,6 +8,7 @@ import { Op, instructionSize } from '../src/isa/spec.js';
 import { planChaosEdges } from '../src/mesh/chaos.js';
 import { planMeshFunction } from '../src/mesh/partition.js';
 import { runChaosHop, synthesizeChaosHop } from '../src/runtime/chaos/index.js';
+import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
 import { computeDigestChain } from '../src/runtime/integrity.js';
 import type {
@@ -70,7 +71,9 @@ function compile(
   const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) throw new Error('fixture does not parse');
   const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-  return compileMeshModule(module, {
+  const seed = options.seed ?? 1;
+  const chaosPlans = buildChaosPlans(seed);
+  const program = compileMeshModule(module, {
     fuse: true,
     archetypes: options.archetypes ?? true,
     nodeCount: 3,
@@ -79,15 +82,24 @@ function compile(
     integrity: true,
     chaos: true,
     chaosMaxHops: options.preset === 'hardened' ? 3 : 1,
-    seed: options.seed ?? 1,
+    seed,
+    chaosPlans,
     ...(options.chaosPlan === undefined ? {} : { chaosPlan: options.chaosPlan }),
   });
+  PROGRAM_PLANS.set(program, chaosPlans);
+  return program;
 }
+
+const PROGRAM_PLANS = new WeakMap<VmProgram, ReadonlyMap<number, unknown>>();
 
 function vmOutcome(program: VmProgram): Outcome {
   const sandbox = makeSandbox();
+  const chaosPlans = PROGRAM_PLANS.get(program);
   try {
-    runtime.runVm(program, 0, [], { globals: sandbox });
+    runtime.runVm(program, 0, [], {
+      globals: sandbox,
+      ...(chaosPlans === undefined ? {} : { chaosPlans }),
+    });
     return { out: sandbox.out, threw: null };
   } catch (error) {
     return { out: sandbox.out, threw: (error as Error).constructor.name };
@@ -109,8 +121,12 @@ async function nativeAsyncOutcome(code: string): Promise<Outcome> {
 
 async function vmAsyncOutcome(program: VmProgram): Promise<Outcome> {
   const sandbox = makeSandbox();
+  const chaosPlans = PROGRAM_PLANS.get(program);
   try {
-    await runtime.runVm(program, 0, [], { globals: sandbox });
+    await runtime.runVm(program, 0, [], {
+      globals: sandbox,
+      ...(chaosPlans === undefined ? {} : { chaosPlans }),
+    });
     return { out: sandbox.out, threw: null };
   } catch (error) {
     return { out: sandbox.out, threw: (error as Error).constructor.name };
@@ -140,7 +156,7 @@ function chaosEdges(program: VmProgram): readonly VmChaosEdge[] {
 }
 
 describe('chaos compilation', () => {
-  for (const engine of [0, 1, 2, 3] as const) {
+  for (const engine of [0, 1, 2, 3, 4] as const) {
     it(`replaces every cross-node jump with CHAOS_JUMP (engine ${String(engine)})`, () => {
       const program = compile(MIXED, { chaosPlan: [engine] });
       expect(chaosEdges(program).length).toBeGreaterThan(0);
@@ -153,6 +169,17 @@ describe('chaos compilation', () => {
     });
   }
 
+  it('requires chaosPlans for engine 4 at run and emit time', () => {
+    const program = compile(MIXED, { chaosPlan: [4] });
+    expect(
+      chaosEdges(program).some((edge) => edge.hops.some((hop) => hop.engine === 4)),
+    ).toBe(true);
+    expect(() => runtime.runVm(program, 0, [], { globals: makeSandbox() })).toThrow(
+      /chaosPlans/,
+    );
+    expect(() => emitStandaloneRuntime(program)).toThrow(/chaosPlans/);
+  });
+
   it('keeps the entry permutation and drops non-entry permutations', () => {
     const program = compile(MIXED, { chaosPlan: [0] });
     const fn = program.functions.find((candidate) => candidate.chaos !== undefined)!;
@@ -162,7 +189,7 @@ describe('chaos compilation', () => {
 
   it('matches native execution for every engine chain', () => {
     const expected = nativeOutcome(MIXED);
-    for (const plan of [[0], [1], [2], [3], [0, 2], [0, 1, 2], [0, 3]] as const) {
+    for (const plan of [[0], [1], [2], [3], [4], [0, 2], [0, 1, 2], [0, 3], [0, 4], [4, 2, 3]] as const) {
       const program = compile(MIXED, {
         preset: plan.length === 1 ? 'balanced' : 'hardened',
         chaosPlan: plan,
@@ -440,7 +467,12 @@ function runtimeChaosRoute(
 
 function runWithCounters(program: VmProgram): { chaos: number } {
   const counters = new Uint32Array(128);
-  runtime.runVm(program, 0, [], { globals: makeSandbox(), counters });
+  const chaosPlans = PROGRAM_PLANS.get(program);
+  runtime.runVm(program, 0, [], {
+    globals: makeSandbox(),
+    counters,
+    ...(chaosPlans === undefined ? {} : { chaosPlans }),
+  });
   return { chaos: counters[Op.CHAOS_JUMP] ?? 0 };
 }
 

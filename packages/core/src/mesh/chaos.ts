@@ -28,6 +28,8 @@ export interface ChaosPlannerOptions {
   readonly enabledEngines?: readonly ChaosEngineId[];
   /** Test hook: force one engine sequence instead of the seeded policy. */
   readonly forcedEngines?: readonly ChaosEngineId[];
+  /** Per-engine build plans (`M3.2b`); engines without one are skipped. */
+  readonly plans?: ReadonlyMap<number, unknown>;
   readonly budgetBytes?: number;
 }
 
@@ -114,6 +116,7 @@ function resolveEngine(
   engine: ChaosEngineId,
   slotCount: number,
   enabled: readonly ChaosEngineId[] | undefined,
+  plans: ReadonlyMap<number, unknown> | undefined,
 ): ChaosEngineId | undefined {
   let current: ChaosEngineId | undefined = engine;
   while (current !== undefined) {
@@ -121,7 +124,8 @@ function resolveEngine(
     if (
       plugin !== undefined &&
       (enabled === undefined || enabled.includes(current)) &&
-      plugin.supports(slotCount)
+      plugin.supports(slotCount) &&
+      (plugin.createBuildPlan === undefined || plans?.get(current) !== undefined)
     ) {
       return current;
     }
@@ -190,7 +194,12 @@ function buildPlan(
               `chaos-mid:${String(options.functionId)}:${String(edgeId)}:${String(hop)}`,
             ),
           );
-      const engine = resolveEngine(engines[hop]!, options.slotCount, options.enabledEngines);
+      const engine = resolveEngine(
+        engines[hop]!,
+        options.slotCount,
+        options.enabledEngines,
+        options.plans,
+      );
       if (engine === undefined) return null;
       const plugin = chaosEngineFor(engine);
       if (plugin === undefined) return null;
@@ -209,6 +218,9 @@ function buildPlan(
         perm: layoutOrder(options.slotCount, from, to),
         targetOut32: route,
         salt,
+        ...(options.plans?.get(engine) === undefined
+          ? {}
+          : { plan: options.plans.get(engine) }),
       });
       if (synthesized === null) return null;
       hops.push({ engine, ticket: synthesized.ticket, prog: synthesized.prog });

@@ -40,6 +40,8 @@ export interface MeshSynthesisOptions {
   chaosEngines?: readonly ChaosEngineId[];
   /** Test hook: force an exact engine sequence instead of the seeded policy. */
   chaosPlan?: readonly ChaosEngineId[];
+  /** Per-engine chaos build plans (`M3.2b`); engine 4 requires one. */
+  chaosPlans?: ReadonlyMap<number, unknown>;
   /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
   chaosBudgetBytes?: number;
   /** Normalized 32-bit seed for permutations and digests. */
@@ -296,6 +298,7 @@ function applyEdgePass(
       ? { enabledEngines: synthesis.chaosEngines }
       : {}),
     ...(synthesis.chaosPlan !== undefined ? { forcedEngines: synthesis.chaosPlan } : {}),
+    ...(synthesis.chaosPlans !== undefined ? { plans: synthesis.chaosPlans } : {}),
     ...(synthesis.chaosBudgetBytes !== undefined
       ? { budgetBytes: synthesis.chaosBudgetBytes }
       : {}),

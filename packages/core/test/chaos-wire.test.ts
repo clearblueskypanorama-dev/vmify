@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { compileMeshModule, compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
+import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { sealProgramNodes } from '../src/runtime/pool.js';
 import type { VmProgram } from '../src/runtime/types.js';
 
@@ -66,6 +67,29 @@ describe('packed wire v5', () => {
     expect(
       program.functions.some((fn) =>
         (fn.chaos ?? []).some((edge) => edge.hops.some((hop) => hop.engine === 3)),
+      ),
+    ).toBe(true);
+    const restored = deserializeProgram(serializeProgram(program));
+    expect(restored).toEqual(program);
+  });
+
+  it('round-trips invertible-dag hops at v5 without serializing plans', () => {
+    const program = compileMeshModule(moduleOf(SOURCE), {
+      fuse: true,
+      archetypes: true,
+      nodeCount: 3,
+      engines: true,
+      pi: true,
+      integrity: true,
+      chaos: true,
+      chaosMaxHops: 1,
+      chaosPlan: [4],
+      chaosPlans: buildChaosPlans(1),
+      seed: 1,
+    });
+    expect(
+      program.functions.some((fn) =>
+        (fn.chaos ?? []).some((edge) => edge.hops.some((hop) => hop.engine === 4)),
       ),
     ).toBe(true);
     const restored = deserializeProgram(serializeProgram(program));

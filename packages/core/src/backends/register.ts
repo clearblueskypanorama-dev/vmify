@@ -76,6 +76,7 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     ...(options.chaosMaxHops !== undefined ? { chaosMaxHops: options.chaosMaxHops } : {}),
     ...(options.chaosEngines !== undefined ? { chaosEngines: options.chaosEngines } : {}),
     ...(options.chaosPlan !== undefined ? { chaosPlan: options.chaosPlan } : {}),
+    ...(options.chaosPlans !== undefined ? { chaosPlans: options.chaosPlans } : {}),
     ...(options.chaosBudgetBytes !== undefined
       ? { chaosBudgetBytes: options.chaosBudgetBytes }
       : {}),

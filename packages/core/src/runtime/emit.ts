@@ -49,6 +49,8 @@ export interface EmitRuntimeOptions {
   seed?: number;
   /** Mask literal string constants (`M3.1`); packed output carries the tag. */
   stringBlinding?: StringBlindingMode;
+  /** Per-engine chaos build plans (`M3.2b`); required for engine 4. */
+  chaosPlans?: ReadonlyMap<number, unknown>;
 }
 
 /**
@@ -117,7 +119,17 @@ export function emitStandaloneRuntime(
   }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   const chaosEngines = collectChaosEngines(program);
-  if (chaosEngines.length > 0) lines.push(...emitChaosSupport(chaosEngines));
+  if (chaosEngines.includes(4) && options.chaosPlans?.get(4) === undefined) {
+    throw new RangeError('emitStandaloneRuntime requires chaosPlans for chaos engine 4');
+  }
+  if (chaosEngines.length > 0) {
+    lines.push(
+      ...emitChaosSupport(chaosEngines, {
+        seed: options.seed ?? 0,
+        ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
+      }),
+    );
+  }
   if (features.hasNodePool) {
     lines.push(
       ...emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),

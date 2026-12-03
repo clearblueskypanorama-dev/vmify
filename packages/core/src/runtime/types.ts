@@ -150,6 +150,11 @@ export interface VmRunOptions {
    * Required when the program carries physical opcode ids.
    */
   engineMaps?: readonly (readonly number[] | undefined)[];
+  /**
+   * Per-engine chaos build plans (`M3.2b`). Required when the program uses the
+   * `invertible-dag` engine; plans never travel on the wire.
+   */
+  chaosPlans?: ReadonlyMap<number, unknown>;
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -249,6 +254,8 @@ export interface RuntimeContext {
   pool?: NodePool;
   /** Per-engine physical→logical opcode tables (`M3.1`). */
   engineMaps?: readonly (readonly number[] | undefined)[];
+  /** Per-engine chaos build plans (`M3.2b`); absent for non-DAG programs. */
+  chaosPlans?: ReadonlyMap<number, unknown>;
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

@@ -12,6 +12,7 @@ import {
   hasChaosEngine,
   nextChaosEngine,
 } from '../src/runtime/chaos/registry.js';
+import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import type { ChaosEngineId, SlotFile } from '../src/runtime/types.js';
 
 function makeRandom(seed: number): () => number {
@@ -54,8 +55,14 @@ type EmittedChaos = (
   prog: Uint8Array,
 ) => { s: SlotFile; o: number };
 
-function compileChaos(engines: readonly ChaosEngineId[]): EmittedChaos {
-  const lines = emitChaosSupport(engines);
+function compileChaos(
+  engines: readonly ChaosEngineId[],
+  plans?: ReadonlyMap<number, unknown>,
+): EmittedChaos {
+  const lines = emitChaosSupport(
+    engines,
+    plans === undefined ? {} : { seed: 0, plans },
+  );
   return new Function(
     `"use strict"; return (() => {\n${lines.join('\n')}\nreturn _ch;\n})();`,
   )() as EmittedChaos;
@@ -68,6 +75,7 @@ describe('chaos engine registry (M3.0)', () => {
       [1, 'map-queue'],
       [2, 'gen-ping-pong'],
       [3, 'combinator-spine'],
+      [4, 'invertible-dag'],
     ]);
     expect(chaosEngineIdFor('map-queue')).toBe(1);
     expect(() => chaosEngineIdFor('missing')).toThrow(RangeError);
@@ -81,6 +89,7 @@ describe('chaos engine registry (M3.0)', () => {
     expect(nextChaosEngine(1)).toBeUndefined();
     expect(nextChaosEngine(2)).toBe(0);
     expect(nextChaosEngine(3)).toBe(0);
+    expect(nextChaosEngine(4)).toBe(0);
   });
 
   it('synthesizes through the plugin against the direct entry point', () => {
@@ -93,6 +102,9 @@ describe('chaos engine registry (M3.0)', () => {
           perm,
           targetOut32: 0x12345678 + slotCount,
           salt: 0x9e37,
+          ...(buildChaosPlans(0x51ed + plugin.id).get(plugin.id) === undefined
+            ? {}
+            : { plan: buildChaosPlans(0x51ed + plugin.id).get(plugin.id) }),
         } as const;
         expect(plugin.synthesize(input)).toEqual(
           synthesizeChaosHopOrder(
@@ -102,6 +114,7 @@ describe('chaos engine registry (M3.0)', () => {
             input.targetOut32,
             input.salt,
             input.seed,
+            input.plan,
           ),
         );
       }
@@ -118,7 +131,9 @@ describe('chaos engine registry (M3.0)', () => {
 
   it('matches the emitted _ch arm for every registered engine', () => {
     for (const plugin of chaosEngines()) {
-      const emitted = compileChaos([plugin.id]);
+      const plans = buildChaosPlans(7 + plugin.id);
+      const plan = plans.get(plugin.id);
+      const emitted = compileChaos([plugin.id], plans);
       const limit = plugin.capabilities.maxSlots;
       for (const slotCount of [1, 8, 32, limit]) {
         const perm = shuffle(slotCount, slotCount + plugin.id * 97);
@@ -129,12 +144,20 @@ describe('chaos engine registry (M3.0)', () => {
           perm,
           targetOut32: ((1 << 16) | 0) >>> 0,
           salt,
+          ...(plan === undefined ? {} : { plan }),
         });
         expect(hop).not.toBeNull();
         const ready = hop!;
         for (const kind of ['array', 'int', 'float'] as const) {
           const slots = slotsOf(kind, slotCount);
-          const expected = runChaosHop(plugin.id, slots, ready.ticket, salt, ready.prog);
+          const expected = runChaosHop(
+            plugin.id,
+            slots,
+            ready.ticket,
+            salt,
+            ready.prog,
+            plan,
+          );
           const actual = emitted(plugin.id, slots, ready.ticket, salt, ready.prog);
           expect(actual.s).toEqual(expected.slots);
           expect(actual.s).toBeInstanceOf(
@@ -142,19 +165,21 @@ describe('chaos engine registry (M3.0)', () => {
           );
           expect(actual.o).toBe(expected.out32);
         }
-        expect(plugin.run(slotsOf('array', slotCount), 123, ready.prog)).toEqual(
-          runChaosEngine(plugin.id, slotsOf('array', slotCount), 123, ready.prog),
+        expect(plugin.run(slotsOf('array', slotCount), 123, ready.prog, plan)).toEqual(
+          runChaosEngine(plugin.id, slotsOf('array', slotCount), 123, ready.prog, plan),
         );
       }
     }
   });
 
   it('emits every arm once when several engines are present', () => {
-    const lines = emitChaosSupport([0, 1, 2, 3]).join('\n');
+    const plans = buildChaosPlans(0);
+    const lines = emitChaosSupport([0, 1, 2, 3, 4], { seed: 0, plans }).join('\n');
     expect(lines).toContain('if (en === 0)');
     expect(lines).toContain('else if (en === 1)');
     expect(lines).toContain('else if (en === 2)');
     expect(lines).toContain('else if (en === 3)');
-    expect(() => compileChaos([0, 1, 2, 3])).not.toThrow();
+    expect(lines).toContain('else if (en === 4)');
+    expect(() => compileChaos([0, 1, 2, 3, 4], plans)).not.toThrow();
   });
 });

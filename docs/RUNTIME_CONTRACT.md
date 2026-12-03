@@ -98,7 +98,7 @@ interface CallFrame {
   - **정지 프레임 보호**: `await`로 정지한 프레임도 `refCount`에 포함되므로, settle되지 않는 Promise에 걸린 프레임은 회수를 보류시킨다.
   - **관측 규칙**: 정지 프레임은 네이티브 `async` 함수가 대기 중일 때와 동일하게 스코프를 유지하므로 메모리 잔류 자체는 시맨틱상 정상이다. 다만 Wipe가 무기한 보류될 수 있으므로 에폭별 잔류 카운터를 유지하고, 개발 모드에서 2세대 이상 잔류 시 경고를 남긴다. 정지 프레임의 재개를 깨뜨리는 강제 제로화는 금지한다.
 
-### 2.4 동적 노드 풀 수명 및 노드 Pin 규약 (`NodePool`, `P2-2`, `M2.4` 설계 — 미구현)
+### 2.4 동적 노드 풀 수명 및 노드 Pin 규약 (`NodePool`, `P2-2`, `M2.4` 구현 완료)
 §2.3의 `epoch.refCount`는 **에폭 캐시**의 수명을 보호하며, Phase 2(`M2.4`)의 `NodePool` LRU 퇴거는 **논리 노드**라는 별도 축의 수명을 다룬다. 상세 실링 공식·파이프라인 순서·단일 와이어 포맷(`version = 4`, `NODE_FLAG_SEALED = 8`, 구버전 v2/v3 제거)은 [IR.md](./IR.md) §4.13이 정본이다. `await` 정지 프레임이나 활성 호출 스택이 참조 중인 노드가 `fill(0)` Wipe되어 복호화되지 않은 버퍼를 실행하거나 스래싱하는 것을 막기 위해 **노드 단위 Pin 정책**을 강제한다:
 
 1. **실링 범위 (`code-only`) 및 비파괴 복호화**:
@@ -119,6 +119,7 @@ interface CallFrame {
    - 모든 상주 노드가 `pins > 0`인 경우(예: 다수 동시 `await`가 서로 다른 노드에 정지)에는 강제 퇴거로 스래싱을 일으키는 대신 **`maxResidentNodes`를 일시적 soft-cap으로 초과 허용**하고, 이후 `release`로 `pins === 0`이 된 노드부터 즉시 회수한다.
 5. **방어적 재개 확인 및 재진입 공유**:
    - `CALL` 복귀, 예외 복귀, `await` 재개 경로는 항상 `ensureNode(frame.fnId, frame.nodeIndex)` 불변식을 확인하고 커서를 재바인딩한다.
+   - standalone은 IIFE 인스턴스당 단일 `NodePool`을 소유하고(로드 직후 `activeNodes === 0`), `runVm`은 `RuntimeContext` 단위 풀을 `VmRunOptions.pool`로 주입할 수 있다.
    - 네이티브 콜백 재진입과 `Promise.all` 병렬 비동기 호출은 런타임당 단일 `NodePool`을 공유한다.
 6. **`perCallDecode`와의 독립성**: `hardened`의 `perCallDecode` 호출 단위 키는 `CallFrame.perCallKey`에만 저장되므로 `NodePool` 퇴거·재스폰과 무관하다.
 
@@ -194,9 +195,9 @@ interface CallFrame {
    - 구조 검증 및 emit-time assertion이 `nodes.length > 0`과 모든 `node.code.length > 0`을 선행 보장한 상태에서(`% 0` 방지), 최종 홉 출력 `out32`는 트램펄린에서 즉시 `node = (out32 >>> 16) % nodes.length`, `pc = (out32 & 0xffff) % nodes[node].code.length`로 범위 마스킹한다. 변조·이식된 `ticket`/`salt16` 입력에서도 `TypeError`를 던지지 않고 유효 범위로 접어 비예외 계약을 유지한다.
    - 혼돈 엔진은 `slots[]` 입력과 **동일한 `SlotFile` 종류**(`Array` / `Int32Array` / `Float64Array`)를 반환해, 입력 `SlotFile` 종류가 허용하는 값과 시맨틱(`Array`의 임의 JS 값 `NaN`/`-0`/`BigInt`/객체/심볼, `Int32Array`의 32비트 정수 절단, `Float64Array`의 부동소수점)을 변형 없이 위치만 `π_A → π_B`로 재배치한다.
    - 비진입 노드(`k ≥ 1`)의 평문 `y`(`permutation[]`)는 혼돈 활성 시 생략되므로, 프레임 진입 시 인자·캡처 셀 설치만 `nodes[0].y`를 참조한다(교차 `catch` 핸들러가 존재하면 함수 단위로 비혼돈 경로로 fallback).
-4. **와이어 포맷 v2/v3 호환 & `INV-C1` 무결성 파이프라인 (`P2-17`, `P2-23`, `P2-26`)**:
-   - Writer는 `fn.chaos`가 존재할 때만 `version = 3`(`FLAG_CHAOS = 16`)을 쓰고 부재 시 `version = 2`를 유지하며, Reader(`unpackProgram`·standalone `_u`)는 `version === 2`와 `version === 3`을 모두 수용한다.
-   - `runtime/integrity.ts`와 standalone `_vf`는 `fn.chaos`가 존재할 때 **노드 0 이전 초기 시드**에 `digestChaos(fn.chaos, DIGEST_SEED)`를 혼합한 뒤 노드 체인을 검증한다(`fn.chaos` 부재 시 v2 체인과 바이트 동일). 컴파일러 초기 계산(`backends/register.ts`)과 선택 모드 함수 id 재배치(`prepared.ts`) 모두 `fn.chaos` 생성 이후 `computeDigestChain(nodes, fn.chaos)`를 호출해야 하며, 변조 감지 시 즉시 `RangeError`를 던진다.
+4. **와이어 포맷 v4 & `INV-C1` 무결성 파이프라인 (`P2-17`, `P2-23`, `P2-26`, `M2.4`)**:
+   - Pre-1.0 단일 버전 정책에 따라 Writer는 항상 `version = 4`를 쓰고(`FLAG_CHAOS = 16`, `NODE_FLAG_SEALED = 8`), Reader(`unpackProgram`·standalone `_u`)는 `version !== 4`를 `RangeError`로 거부한다.
+   - `runtime/integrity.ts`와 standalone `_vf`는 `fn.chaos`가 존재할 때 **노드 0 이전 초기 시드**에 `digestChaos(fn.chaos, DIGEST_SEED)`를 혼합한 뒤 노드 체인을 검증한다(`fn.chaos` 부재 시 기존 체인과 바이트 동일). 컴파일러 초기 계산(`backends/register.ts`)과 선택 모드 함수 id 재배치(`prepared.ts`) 모두 `fn.chaos` 생성 이후 `computeDigestChain(nodes, fn.chaos)`를 호출해야 하며, 변조 감지 시 즉시 `RangeError`를 던진다.
 5. **단일 소스 & 두 런타임 패리티 (`D7`, `P2-13`, `P2-18`)**:
    - 컴파일러 합성기와 `runVm`은 `packages/core/src/runtime/chaos/`의 **단일 TS 소스**를 공유하고, standalone emitter는 고정 `(engine, slots, ticket, salt, prog)` 벡터로 `emitter-parity.test.ts`에서 패리티를 잠근다.
    - `MapQueue-VM`은 §4.2에서 캡처한 `Map` 내장 메서드를 `.call`로 호출하고, 미사용 혼돈 엔진은 standalone 출력에서 트리셰이킹한다.

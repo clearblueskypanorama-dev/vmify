@@ -121,14 +121,14 @@ IR Bytecode → Compact Varint 직렬화
 - **`M2.3` 크기 게이트 구현 (`P2-16`, `P2-20`, `P2-26`, 2026-12-03)**:
   - **`fast` Golden SHA-256 고정**: `empty`/`small`/`medium`의 `fast` 출력(seed 1)을 테스트에 고정했다. literal과 `packaging: 'packed'`를 모두 잠가 `CHAOS_JUMP`·`x` 필드·v3 디코더가 `fast` 경로로 유입되면 즉시 실패한다.
 
-    | 픽스처 | literal SHA-256 | packed SHA-256 |
+    | 픽스처 | literal SHA-256 | packed SHA-256 (M2.3 시점) |
     | :--- | :--- | :--- |
     | `empty` | `edfb955122699efb…aef09f` | `87f0fd40935590d9…45c173` |
     | `small` | `6524087854f955b4…04a7f8` | `4e2119de74c1742c…2913a1` |
     | `medium` | `7d96a23500688c4a…e2cadb` | `164572655e202f4f…cb5794` |
 
   - **Worst-Case 픽스처**: 다중 분기·다중 함수 호출로 교차 엣지를 다수 만드는 `worst`를 4번째 픽스처로 추가했다. 함수 단위 혼돈 바이트 예산(`3-hop → 1-hop → 비혼돈`, `D10`)이 상한 안에서 동작하는지 함께 측정한다.
-  - **실측(min+gzip, seed 1)**:
+  - **실측(min+gzip, seed 1, M2.3 시점)**:
 
     | 픽스처 | `fast` | `balanced` | `hardened` |
     | :--- | ---: | ---: | ---: |
@@ -143,6 +143,27 @@ IR Bytecode → Compact Varint 직렬화
   | :--- | :---: | :--- | :---: |
   | `fast` Golden SHA-256 (`empty` / `small` / `medium`) | `fast` | `M2.2` 기준 출력 SHA-256과 100% 일치 | 구현 완료 |
   | `chaos-worst-case` (다수 교차 엣지 함수) | `balanced` / `hardened` | `balanced ≤ 10KB`, `hardened ≤ 20KB` (min+gzip) + 예산 축소 경로 동작 | 구현 완료 |
+- **`M2.4` 크기·golden 갱신 (2026-12-03)**:
+  - `fast` literal SHA-256 3종은 `M2.2`/`M2.3` 값과 **바이트 단위 동일**하다. `fast` packed는 v4 헤더(`version = 4`)와 `_u` 버전 검사(`!== 4`) 변경분으로 SHA-256을 재고정했다(번들 크기 증가 0 B).
+
+    | 픽스처 | packed SHA-256 (v4) |
+    | :--- | :--- |
+    | `empty` | `c2cc31167c52cfc6…1cffaa0e` |
+    | `small` | `68f97a0f7e8f1509…b9f2078` |
+    | `medium` | `6dde7427f1ca15b7…fad695c0` |
+
+  - **실측(min+gzip, seed 1, sealed `balanced`/`hardened`)**:
+
+    | 픽스처 | `fast` | `balanced` | `hardened` |
+    | :--- | ---: | ---: | ---: |
+    | `empty` | 638 | 1516 | 1516 |
+    | `small` | 1654 | 4376 | 4739 |
+    | `medium` | 2351 | 6935 | 8426 |
+    | `worst` | 2112 | 6319 | 7338 |
+
+    모든 값이 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB` 안에 있다.
+  - **4축 게이트**: `pool-seal.test.ts`(실링·복호·암호문 다이제스트·1비트 변조), `pool-runtime.test.ts`(지연 스폰·`fill(0)` Wipe·자기 점프·soft-cap·async/예외 pin·runVm/standalone 패리티·`Map.prototype` 패치), `chaos-wire.test.ts`(v4 왕복·v2/v3 거부·sealed 왕복), `preset-mesh.test.ts`(literal/packed 실행), `size-gate.test.ts`(`fast` golden·상한).
+
 - 프리셋별 기능 단위 크기 분해표(엔진·패커·`NodePool`·혼돈 수풀별 바이트)는 `M2.1`에서 실측 확정한다.
 
 ---

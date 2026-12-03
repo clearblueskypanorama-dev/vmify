@@ -296,7 +296,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 ### 4.12 `M2.3` Chaos Canopy v1 구현 계약 (`P2-3`, Round 4 `P2-12`~`P2-27` / `D6`~`D11` 확정)
 
 > **상태**: 구현 완료(`M2.3`, 2026-12-03). `packages/core/src/isa/spec.ts`는 `id 0..88`(`OPS` 89개, §4.8 서로소 합계 94)이며, `Op.CHAOS_JUMP`(id 88)가 `control` 아키타입으로 배선됐다.
-> - **구현 검증 (`P2-20`/`P2-21`)**: `chaos-engine.test.ts`(전단사·역함수·경계), `chaos-compile.test.ts`(합성·fallback·DCE/이식·핫루프), `chaos-wire.test.ts`(v2/v3), `emitter-parity.test.ts`(고정 벡터·packed), `size-gate.test.ts`(`fast` golden·worst-case)가 담당한다.
+> - **구현 검증 (`P2-20`/`P2-21`)**: `chaos-engine.test.ts`(전단사·역함수·경계), `chaos-compile.test.ts`(합성·fallback·DCE/이식·핫루프), `chaos-wire.test.ts`(v4), `emitter-parity.test.ts`(고정 벡터·packed), `size-gate.test.ts`(`fast` golden·worst-case)가 담당한다.
 
 1. **활성 조건 (`D6`, `P2-12`) 및 비인지 경계 명령 (`Op.CHAOS_JUMP`)**:
    - **프리셋 유도 내부 플래그 (`D6`)**: `chaos`와 아키타입 파이프라인은 `ObfuscateOptions`의 public 옵션이 아니라 프리셋(`fast`: 0-hop / `balanced`: 1-hop / `hardened`: 1~3-hop)에서 유도되는 내부 합성 플래그다(`assertSupportedOptions` 미구현 옵션 계약과 무충돌). 테스트에서 특정 엔진(`0`/`1`/`2`)·홉 수를 강제할 수 있는 훅은 내부 `MeshCompileOptions`에만 둔다.
@@ -367,10 +367,10 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
      - `nodes.length > 0xffff` 또는 임의 노드의 `code.length > 0xffff`이면 해당 함수를 단일 노드 fallback(혼돈 비활성)으로 되돌린다.
      - 함수 단위 혼돈 바이트 예산(`prog` 총 바이트 상한, 기본 `4096` B)을 두고, 초과 시 결정적으로 **`3-hop → 1-hop → 함수 단위 비혼돈(`MESH_JUMP` + 전체 `y`)`** 순으로 축소한다(함수 단위 all-or-nothing).
 
-5. **와이어 포맷 v3 호환, `INV-C1` 파이프라인 순서, 구조 검증 (`P2-17`, `P2-23`, `P2-26`)**:
-   - **와이어 포맷 v3 리더/라이터 호환 (`P2-26`)**:
-     - **Writer (`pack/serialize.ts`)**: 프로그램 내 하나 이상의 함수에 `fn.chaos !== undefined`이면 헤더 **`u8 version = 3`**을 쓰고 `VmFunction` `flags` **bit 4 (`FLAG_CHAOS = 16`)**로 선택적 `chaos[]` 섹션(`varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`)을 직렬화한다. 모든 함수에 `fn.chaos === undefined`이면 **`u8 version = 2`**를 유지해 기존 v2 출력과 100% 바이트 동일성을 보존한다.
-     - **Reader (`unpackProgram` & standalone `_u`)**: **`version === 2`와 `version === 3`을 모두 수용**한다(`version === 2`이면 bit 4 무시, `version === 3`이고 bit 4가 1이면 `chaos[]` 읽기; 그 외 버전은 `RangeError`). literal 출력은 `fn.chaos` 존재 시에만 `x` 필드를 방출한다(기존 `h`는 핸들러 테이블이므로 충돌을 피한다).
+5. **와이어 포맷 v4, `INV-C1` 파이프라인 순서, 구조 검증 (`P2-17`, `P2-23`, `P2-26`, `M2.4`)**:
+   - **Pre-1.0 단일 와이어 v4 (`P2-26`, `IR.md` §4.10·§4.13)**:
+     - **Writer (`pack/serialize.ts`)**: 헤더는 항상 **`u8 version = 4`**이며, `VmFunction` `flags` **bit 4 (`FLAG_CHAOS = 16`)**로 선택적 `chaos[]` 섹션(`varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`)을 직렬화한다. `nodeFlags` **bit 3 (`NODE_FLAG_SEALED = 8`)**로 실링 여부를 기록한다.
+     - **Reader (`unpackProgram` & standalone `_u`)**: `version !== 4`는 즉시 `RangeError`로 거부한다. `chaos[]`는 bit 4, sealed 플래그는 bit 3로 읽는다. literal 출력은 `fn.chaos` 존재 시에만 `x` 필드를, sealed 노드에만 `l:1`을 방출한다(기존 `h`는 핸들러 테이블이므로 충돌을 피한다).
    - **`INV-C1` 다이제스트 확장 공식 및 파이프라인 순서 (`P2-17`, `P2-23`)**:
      - `computeDigestChain(nodes, chaos?)`에서 `chaos !== undefined && chaos.length > 0`이면 **노드 0 해시 직전의 초기 시드**를 `hash = digestChaos(chaos, DIGEST_SEED)`로 갱신한다(`digestChaos`는 `chaos.length`, 각 엣지의 `hops.length`, 각 홉의 `engine`, `ticket`, `prog.length`, `prog` 바이트를 `digestMix`로 순서대로 혼합). `chaos === undefined`이면 `DIGEST_SEED`에서 그대로 시작해 v2 체인과 **100% 바이트 동일**하며, 별도 `chaosDigest` 필드 없이 `nodes[0].digest`부터 모든 혼돈 엣지 변조를 감지(`RangeError`)한다.
      - **파이프라인 순서 고정 (`P2-23`)**: 컴파일 순서는 반드시 **`노드 어셈블리 → chaos 엣지 생성(및 비진입 y 생략) → computeDigestChain(nodes, fn.chaos)`** 순을 따른다(`backends/register.ts` 초기 계산). 또한 선택 모드의 함수 id 재배치(`prepared.ts` `relocateFunctionIds`)에서도 반드시 **`computeDigestChain(relocated, fn.chaos)`**로 `fn.chaos`를 함께 전달해 재계산한다.
@@ -388,17 +388,17 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
       - 경계 fallback 테스트: `N = 128/129/256/257/361/362`, `Map` 캡처 실패, `N > 128` + `Map` 캡처 실패 시 비혼돈 종단 fallback.
       - 서로 다른 분기 입력 반복 호출, 깊은 재귀, 네이티브 콜백 재진입, `Promise.all` 병렬 비동기 호출이 네이티브와 100% 일치 + `runtime/chaos/` ↔ standalone emitter 고정 벡터 패리티(엔진 `0`/`1`/`2` 및 1·2·3-hop 강제 훅).
    3. **핫 루프 진입 0건 (정적 + 동적 이중 검증)**: 정적으로 `loopDepth >= 1` 블록 내 `Op.CHAOS_JUMP` 0개 + 동적 런타임 카운터 `0`.
-   4. **패커 v2/v3 + `INV-C1` + 선택 모드 재배치 + 결정성 + 다양성 (`P2-23`, `P2-26`)**: v2 페이로드 하위 호환 리더 테스트, literal/packed 패리티, 선택 모드 + chaos + 함수 id 재배치 후 첫 활성화 통과 + `chaos` `prog` 1바이트 변조 시 `RangeError`, `PreparedModule` JSON 왕복 바이트 동일성, 2시드 혼돈 프로그램 변이 확인.
+   4. **패커 v4 + `INV-C1` + 선택 모드 재배치 + 결정성 + 다양성 (`P2-23`, `P2-26`)**: v4 왕복·v2/v3 거부 테스트, literal/packed 패리티, 선택 모드 + chaos + 함수 id 재배치 후 첫 활성화 통과 + `chaos` `prog` 1바이트 변조 시 `RangeError`, `PreparedModule` JSON 왕복 바이트 동일성, 2시드 혼돈 프로그램 변이 확인.
    5. **크기 게이트 & `fast` Golden Hash (`P2-20`, `P2-26`)**: `fast` 픽스처 3종의 출력 **golden SHA-256 해시 고정**(회귀 차단), `balanced ≤ 10 KB`, `hardened ≤ 20 KB` (min+gzip, [BENCH_GATES.md](./BENCH_GATES.md) §3.3의 교차 엣지 다수 worst-case 픽스처 포함).
 
 ### 4.13 `M2.4` `NodePool` 지연 스폰·실링·Pin LRU Wipe 설계 계약 (`P2-2`, `D12`~`D14` 확정)
 
-> **상태**: 설계 확정 — **미구현(`M2.4` 착수 시 반영)**.
+> **상태**: 구현 완료(`M2.4`, 2026-12-03). 검증은 `pool-seal.test.ts`(실링·복호·암호문 다이제스트·변조), `pool-runtime.test.ts`(지연 스폰·Wipe·pin·soft-cap·패리티), `chaos-wire.test.ts`(v4 왕복·v2/v3 거부), `preset-mesh.test.ts`(literal/packed 실행), `size-gate.test.ts`(golden·예산)가 담당한다.
 > - **범위 확정 (`D12` = (a))**: `M2.4`는 `NodePool`(0→지연 스폰, `INV-C1` 체인 기반 **`code-only` 노드 실링/1회 복호화**, `pins === 0` LRU `fill(0)` Wipe, soft-cap, `ensureNode`)에 집중한다. 노드별 ISA opcode 치환 LUT·`data` 키 블라인딩·`control` 핸들러 컴포저는 별도 후속 단계로 분리한다.
-> - **프리셋 기본값 (`D13` = (a), `D14` = (a))**: `maxResidentNodes`는 public 옵션이 아니라 프리셋 유도 내부 기본값으로 두며, 기본 메쉬에서 상시 스래싱을 막기 위해 `max(2, 기본 K)` 이상으로 잡는다 — **`fast`: 비활성**, **`balanced`: `4`**(기본 `K=3`), **`hardened`: `4`**(기본 `K=4`). 기본 `K`는 아키타입 수(`3`/`4`)를 유지하고(`D14`), LRU 압박·soft-cap 검증은 내부 테스트 훅(`VmRunOptions.maxResidentNodes` / `EmitRuntimeOptions.maxResidentNodes` + `nodeCount = 6..12`)으로 수행한다.
+> - **프리셋 기본값 (`D13` = (a), `D14` = (a))**: `maxResidentNodes`는 public 옵션이 아니라 프리셋 유도 내부 기본값으로 두며, 기본 메쉬에서 상시 스래싱을 막기 위해 `max(2, 기본 K)` 이상으로 잡는다 — **`fast`: 비활성**, **`balanced`: `4`**(기본 `K=3`), **`hardened`: `4`**(기본 `K=4`). 기본 `K`는 아키타입 수(`3`/`4`)를 유지하고(`D14`), LRU 압박·soft-cap 검증은 내부 테스트 훅(`VmRunOptions.pool` 주입 / `EmitRuntimeOptions.maxResidentNodes` + 다중 노드 프로그램)으로 수행한다.
 
 1. **실링 범위 (`code-only`) 및 `INV-C1` 체인 키 공식**:
-   - **실링 범위 한정**: `M2.4`가 실링하는 대상은 분할 함수(`fn.nodes`)의 **`node.code`(`Uint16Array`) 전용**이다(`VmNodeCode.sealed?: boolean`). `node.consts`(문자열·숫자·정규식)와 `node.permutation`(`nodes[0].y` 및 비혼돈 `y`)은 `_P`에 평문으로 남는다. 따라서 `M2.4`의 메모리 보호 범위는 **"미방문/퇴거된 Cold 노드의 바이트코드(`node.code`) 평문 미상주"**로 한정한다.
+   - **실링 범위 한정**: `M2.4`가 실링하는 대상은 분할 함수(`fn.nodes`)의 **`node.code`(`Uint16Array`) 전용**이다(`VmNodeCode.sealed?: boolean`). `node.consts`(문자열·숫자·정규식)와 `node.permutation`(`nodes[0].y` 및 비혼돈 `y`)은 `_P`에 평문으로 남는다. `fn.code`는 `nodes[0].code`와 같은 실링 버퍼를 가리키도록 재바인딩해 메쉬 함수의 평문 복제본을 남기지 않는다. 따라서 `M2.4`의 메모리 보호 범위는 **"미방문/퇴거된 Cold 노드의 바이트코드(`node.code`) 평문 미상주"**로 한정한다.
    - **경로 비의존 DAG 체인 키 (`INV-C1`, `O(1)` 지연 스폰)**:
      - 함수 `fnId`의 노드 `k`(`0..K-1`)에 대해 선행 다이제스트 `prevDigest(k)`는:
        - `k === 0`: `fn.chaos !== undefined && fn.chaos.length > 0 ? digestChaos(fn.chaos, DIGEST_SEED) : DIGEST_SEED`
@@ -424,12 +424,13 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
      - `RET`와 예외 언와인드의 매 `frames.pop()`마다 `pool.release(popped.fnId, popped.nodeIndex)`를 호출하고, 복귀 `caller`에 방어적 `pool.ensureNode(caller.fnId, caller.nodeIndex)`를 확인한다.
      - `AWAIT` 정지 중에는 현재 프레임과 호출 스택 하위 프레임의 `pins`를 유지하며, 재개(`resumeAsync`/`_ra`) 시 `pool.ensureNode(frame.fnId, frame.nodeIndex)`로 상주·커서 재바인딩을 확인한다.
      - **비동기/치명적 중단 일괄 회수 (`releaseExecution`)**: `drive`/`startAsync`/`resumeAsync`(standalone `_dr`/`_sa`/`_ra`)에서 reject·내부 `RangeError` 등으로 `Execution`이 종료·폐기될 때 `frames`에 잔여 프레임이 남아 있으면 `releaseExecution(frames)`가 모든 잔여 프레임의 `pins`를 빠짐없이 해제한다. *(영원히 settle되지 않는 pending `Promise`는 `RUNTIME_CONTRACT.md §2.3`과 동일하게 soft-cap 하에서 핀을 유지한다.)*
+   - **풀 수명과 주입 훅**: standalone은 IIFE 인스턴스당 단일 `NodePool`을 소유하고(로드 직후 `activeNodes === 0`), `runVm`은 `RuntimeContext` 단위로 풀을 만들되 `VmRunOptions.pool`로 주입할 수 있다. 주입된 풀은 호출 사이에 재사용되며 `activeNodes`/`totalPins`/`spawns`/`evictions`/`softCapOverflows`를 관측할 수 있다.
    - **LRU 퇴거 & `fill(0)` Wipe**: `acquire`와 `release` 모두 완료 시점에 `evict()`를 호출한다. `pool.size > maxResidentNodes`인 동안 가장 오래된 **`pins === 0`** 엔트리만 찾아 `entry.code.fill(0)`으로 제로화한 뒤 `delete`한다. 모든 상주 노드가 `pins > 0`이면 **soft-cap 일시 초과**를 허용하고 즉시 반환한다.
 
 4. **직렬화·와이어 포맷 v4 (Pre-1.0 단일 버전)**:
    - **Literal 출력 (`emit/serialize.ts`)**: `node.sealed === true`일 때만 노드에 `l:1` 필드를 방출한다.
    - **Packed 와이어 포맷 v4 (`pack/serialize.ts` + `emit/unpack.ts`)**: Pre-1.0 단일 버전 정책(§4.10)에 따라 헤더 버전을 **`u8 version = 4`**로 올리고 기존 `v2`/`v3` 호환 분기를 제거한다. `nodeFlags`(`u8`)의 bit 3 **`NODE_FLAG_SEALED = 8`**로 실링 여부를 기록하며, 리더(`deserializeProgram` 및 standalone `_u`)는 `version !== 4`를 즉시 `RangeError`로 거부한다.
-   - **디코더 트리셰이킹 & `fast` 기준선**: standalone `_u`는 `hasChaos`/`hasNodePool`에 따라 `rq`와 `if (f & 8) o.l = 1;`을 조건부 방출한다. `fast` literal 출력은 바이트 단위 불변이며, `fast` packed golden SHA-256은 `version = 4` 헤더 1바이트 변경분만 `M2.4` 착수 시 재고정한다.
+   - **디코더 트리셰이킹 & `fast` 기준선**: standalone `_u`는 `hasChaos`/`hasNodePool`에 따라 `rq`와 `if (f & 8) o.l = 1;`을 조건부 방출한다. `fast` literal 출력은 바이트 단위 불변이며, `fast` packed golden SHA-256은 `version = 4` 헤더와 `_u` 버전 검사(`!== 4`) 변경분을 반영해 재고정한다. 번들 크기 증가는 0 B다.
 
 5. **`M2.4` 4축 검증 게이트**:
    1. **0→지연 스폰**: 호출 전 `activeNodes === 0`, 미방문 Cold 노드 `spawns === 0`, `unsealNodeCode` 공유로 `collectUsedOpcodes`/`validateProgram`이 실링된 프로그램에서도 정상 동작.

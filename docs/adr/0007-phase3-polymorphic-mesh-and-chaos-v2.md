@@ -1,6 +1,6 @@
 # ADR-0007: Phase 3 (`G-3`) 다형성 메쉬 파이프라인, 플러그인 혼돈 수풀 v2, 그리고 AI 저항성 심화
 
-- **상태**: 채택 (Accepted, 설계 확정 — 구현 미착수)
+- **상태**: 채택 (Accepted, 설계 확정 — `M3.0` 구현 완료(2026-12-04), `M3.1`~`M3.3` 미착수)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md) §4.16, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §3.1·§5·§6, [BENCH_GATES.md](../BENCH_GATES.md) §3.6·§4, [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0006](./0006-stack-backend-and-mesh-plugin.md) (Deferred), [vmify_chaos_vm_paradigm_shift_archive.md](../idea-note/vmify_chaos_vm_paradigm_shift_archive.md)
 

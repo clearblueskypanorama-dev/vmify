@@ -17,6 +17,23 @@ export interface VmHandler {
 /** Execution engine for one chaos hop (`docs/IR.md` §4.12). */
 export type ChaosEngineId = 0 | 1 | 2;
 
+/** Stable plugin names; `combinator-spine`/`invertible-dag` arrive in `M3.2`. */
+export type ChaosEngineName =
+  | 'braid'
+  | 'map-queue'
+  | 'gen-ping-pong'
+  | 'combinator-spine'
+  | 'invertible-dag';
+
+/** Pure `Int32` op removed from a cold block and folded into a chaos edge. */
+export interface HijackedEdgeOp {
+  readonly op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR' | 'ROTL';
+  /** Resolved target physical slot (`π_B`) in the target node. */
+  readonly dst: number;
+  readonly a: number;
+  readonly b: number;
+}
+
 /** One physical engine pass inside a chaos edge. */
 export interface VmChaosHop {
   readonly engine: ChaosEngineId;

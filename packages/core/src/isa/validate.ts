@@ -1,4 +1,5 @@
 import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import { hasChaosEngine } from '../runtime/chaos/registry.js';
 import { plainNodeCodes } from '../runtime/pool.js';
 import {
   Op,
@@ -146,7 +147,7 @@ function checkChaosShape(
         });
       }
       for (const hop of edge.hops) {
-        if (hop.engine !== 0 && hop.engine !== 1 && hop.engine !== 2) {
+        if (!hasChaosEngine(hop.engine)) {
           issues.push({
             fnId,
             pc: 0,

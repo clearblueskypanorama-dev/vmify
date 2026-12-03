@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { obfuscate } from '../src/index.js';
+import { MESH_PROFILES, resolveMeshProfile } from '../src/mesh/profile.js';
+
+const SOURCE = `
+  let s = 0;
+  for (let i = 0; i < 8; i++) s += i;
+  globalThis.__profile_out = s;
+`;
+
+describe('MeshProfile defaults (M3.0)', () => {
+  it('keeps the legacy preset flags', () => {
+    expect(MESH_PROFILES.fast).toMatchObject({
+      engines: false,
+      pi: false,
+      integrity: false,
+      seal: false,
+      chaos: { enabled: false, maxHops: 1, engines: [] },
+    });
+    expect(MESH_PROFILES.balanced).toMatchObject({
+      engines: true,
+      pi: true,
+      integrity: true,
+      seal: true,
+      chaos: {
+        enabled: true,
+        maxHops: 1,
+        engines: ['braid', 'map-queue', 'gen-ping-pong'],
+        budgetBytes: 4096,
+      },
+    });
+    expect(MESH_PROFILES.hardened.chaos.maxHops).toBe(3);
+  });
+
+  it('merges nested chaos fields without dropping sibling defaults', () => {
+    const profile = resolveMeshProfile('hardened', {
+      pi: false,
+      chaos: { maxHops: 1 },
+    });
+    expect(profile.pi).toBe(false);
+    expect(profile.seal).toBe(true);
+    expect(profile.chaos.maxHops).toBe(1);
+    expect(profile.chaos.engines).toEqual(['braid', 'map-queue', 'gen-ping-pong']);
+    expect(profile.chaos.budgetBytes).toBe(4096);
+  });
+
+  it('returns an isolated profile object', () => {
+    const first = resolveMeshProfile('balanced');
+    (first.chaos.engines as string[]).pop();
+    expect(resolveMeshProfile('balanced').chaos.engines).toHaveLength(3);
+  });
+
+  it('records the resolved profile in metadata', () => {
+    const output = obfuscate(SOURCE, { preset: 'balanced', profile: { pi: false }, seed: 1 });
+    expect(output.metadata.profile).toEqual(resolveMeshProfile('balanced', { pi: false }));
+  });
+});
+
+describe('MeshProfile validation (M3.0)', () => {
+  it('rejects any profile override with the fast preset', () => {
+    expect(() => obfuscate(SOURCE, { preset: 'fast', profile: {} })).toThrow(RangeError);
+    expect(() => obfuscate(SOURCE, { preset: 'fast', profile: { pi: true } })).toThrow(
+      /profile overrides are not supported/,
+    );
+  });
+
+  it('rejects seal without the integrity chain', () => {
+    expect(() =>
+      obfuscate(SOURCE, { preset: 'balanced', profile: { integrity: false } }),
+    ).toThrow(/seal: true requires/);
+  });
+
+  it('rejects knobs that land in a later milestone', () => {
+    expect(() =>
+      obfuscate(SOURCE, { preset: 'balanced', profile: { isaPermutation: true } }),
+    ).toThrow(/M3\.1/);
+    expect(() =>
+      obfuscate(SOURCE, { preset: 'balanced', profile: { dynamicSuperops: true } }),
+    ).toThrow(/M3\.3/);
+    expect(() =>
+      obfuscate(SOURCE, { preset: 'balanced', profile: { chaos: { boundaryEntanglement: true } } }),
+    ).toThrow(/M3\.2/);
+  });
+
+  it('rejects engines that are not registered yet', () => {
+    expect(() =>
+      resolveMeshProfile('balanced', { chaos: { engines: ['invertible-dag'] } }),
+    ).toThrow(/not available/);
+    expect(() =>
+      resolveMeshProfile('balanced', { chaos: { engines: ['typo-engine' as never] } }),
+    ).toThrow(/not available/);
+  });
+
+  it('rejects empty pools and invalid budgets', () => {
+    expect(() =>
+      resolveMeshProfile('balanced', { chaos: { enabled: true, engines: [] } }),
+    ).toThrow(/non-empty/);
+    expect(() => resolveMeshProfile('balanced', { chaos: { budgetBytes: 0 } })).toThrow(
+      /positive integer/,
+    );
+    expect(() =>
+      resolveMeshProfile('balanced', { chaos: { maxHops: 2 as never } }),
+    ).toThrow(/1 or 3/);
+  });
+});
+
+describe('MeshProfile synthesis (M3.0)', () => {
+  it('changes the output when a pass is disabled but stays executable', () => {
+    const base = obfuscate(SOURCE, {
+      preset: 'balanced',
+      mode: 'full',
+      packaging: 'literal',
+      seed: 2,
+    });
+    const custom = obfuscate(SOURCE, {
+      preset: 'balanced',
+      mode: 'full',
+      packaging: 'literal',
+      seed: 2,
+      profile: { pi: false, seal: false, chaos: { enabled: false } },
+    });
+    expect(custom.code).not.toBe(base.code);
+    expect(custom.metadata.profile.pi).toBe(false);
+    expect(custom.metadata.profile.seal).toBe(false);
+    expect(custom.metadata.profile.chaos.enabled).toBe(false);
+
+    (globalThis as Record<string, unknown>).__profile_out = undefined;
+    new Function(custom.code)();
+    expect((globalThis as Record<string, unknown>).__profile_out).toBe(28);
+  });
+});

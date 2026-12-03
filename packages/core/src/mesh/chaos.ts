@@ -1,11 +1,8 @@
 import { Op, instructionSize } from '../isa/spec.js';
 import { createSeededPrng } from '../mutation/prng.js';
 import { deriveSubSeed } from '../mutation/seed.js';
-import {
-  chaosEngineSupported,
-  nextChaosEngine,
-  synthesizeChaosHop,
-} from '../runtime/chaos/index.js';
+import { layoutOrder } from '../runtime/chaos/index.js';
+import { chaosEngineFor, nextChaosEngine } from '../runtime/chaos/registry.js';
 import type { ChaosEngineId, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
 import { makePermutation } from './permute.js';
 
@@ -27,6 +24,8 @@ export interface ChaosPlannerOptions {
   /** 1 for `balanced`, 3 for `hardened`. */
   readonly maxHops: 1 | 3;
   readonly layouts: readonly (readonly number[] | undefined)[];
+  /** Enabled engine pool; omit to keep the legacy 0..2 policy. */
+  readonly enabledEngines?: readonly ChaosEngineId[];
   /** Test hook: force one engine sequence instead of the seeded policy. */
   readonly forcedEngines?: readonly ChaosEngineId[];
   readonly budgetBytes?: number;
@@ -87,21 +86,48 @@ function collectSites(nodes: readonly VmNodeCode[]): ChaosSite[] | null {
   return sites;
 }
 
-function pickFirstEngine(prng: ReturnType<typeof createSeededPrng>): ChaosEngineId {
-  return prng.nextInt(10) < 7 ? 0 : 1;
+function pickFirstEngine(
+  prng: ReturnType<typeof createSeededPrng>,
+  enabled: readonly ChaosEngineId[] | undefined,
+): ChaosEngineId {
+  const roll = prng.nextInt(10);
+  if (enabled === undefined) return roll < 7 ? 0 : 1;
+  const candidates = ([0, 1] as const).filter((engine) => enabled.includes(engine));
+  if (candidates.length === 0) return enabled[0] ?? 0;
+  return roll < 7 ? candidates[0]! : candidates[Math.min(1, candidates.length - 1)]!;
 }
 
-function pickMiddleEngine(prng: ReturnType<typeof createSeededPrng>): ChaosEngineId {
+function pickMiddleEngine(
+  prng: ReturnType<typeof createSeededPrng>,
+  enabled: readonly ChaosEngineId[] | undefined,
+): ChaosEngineId {
   const roll = prng.nextInt(12);
-  return roll < 4 ? 0 : roll < 8 ? 1 : 2;
+  const index = roll < 4 ? 0 : roll < 8 ? 1 : 2;
+  if (enabled === undefined || enabled.includes(index)) return index;
+  const candidates = ([0, 1, 2] as const).filter((engine) => enabled.includes(engine));
+  return candidates.length === 0
+    ? index
+    : candidates[Math.min(index, candidates.length - 1)]!;
 }
 
-function resolveEngine(engine: ChaosEngineId, slotCount: number): ChaosEngineId | undefined {
+function resolveEngine(
+  engine: ChaosEngineId,
+  slotCount: number,
+  enabled: readonly ChaosEngineId[] | undefined,
+): ChaosEngineId | undefined {
   let current: ChaosEngineId | undefined = engine;
-  while (current !== undefined && !chaosEngineSupported(current, slotCount)) {
+  while (current !== undefined) {
+    const plugin = chaosEngineFor(current);
+    if (
+      plugin !== undefined &&
+      (enabled === undefined || enabled.includes(current)) &&
+      plugin.supports(slotCount)
+    ) {
+      return current;
+    }
     current = nextChaosEngine(current);
   }
-  return current;
+  return undefined;
 }
 
 function engineSequence(
@@ -111,9 +137,11 @@ function engineSequence(
   if (options.forcedEngines !== undefined) return [...options.forcedEngines];
   const prng = createSeededPrng(deriveSubSeed(options.seed, `chaos-hops:${String(options.functionId)}:${String(edgeId)}`));
   const hopCount = options.maxHops === 1 ? 1 : 1 + prng.nextInt(options.maxHops);
-  const engines: ChaosEngineId[] = [pickFirstEngine(prng)];
+  const engines: ChaosEngineId[] = [pickFirstEngine(prng, options.enabledEngines)];
   for (let hop = 1; hop < hopCount; hop++) {
-    engines.push(hop === hopCount - 1 ? 2 : pickMiddleEngine(prng));
+    engines.push(
+      hop === hopCount - 1 ? 2 : pickMiddleEngine(prng, options.enabledEngines),
+    );
   }
   return engines;
 }
@@ -122,6 +150,9 @@ function buildPlan(
   sites: readonly ChaosSite[],
   options: ChaosPlannerOptions,
 ): ChaosPlan | null {
+  if (options.enabledEngines !== undefined && options.enabledEngines.length === 0) {
+    return null;
+  }
   const budget = options.budgetBytes ?? DEFAULT_CHAOS_BUDGET_BYTES;
   const edges: VmChaosEdge[] = [];
   const patches: ChaosPatch[] = [];
@@ -152,26 +183,27 @@ function buildPlan(
               `chaos-mid:${String(options.functionId)}:${String(edgeId)}:${String(hop)}`,
             ),
           );
-      const engine = resolveEngine(engines[hop]!, options.slotCount);
+      const engine = resolveEngine(engines[hop]!, options.slotCount, options.enabledEngines);
       if (engine === undefined) return null;
+      const plugin = chaosEngineFor(engine);
+      if (plugin === undefined) return null;
       const route = last
         ? targetOut32
         : deriveSubSeed(
             options.seed,
             `chaos-route:${String(options.functionId)}:${String(edgeId)}:${String(hop)}`,
           );
-      const synthesized = synthesizeChaosHop(
-        engine,
-        options.slotCount,
-        from,
-        to,
-        route,
-        salt,
-        deriveSubSeed(
+      const synthesized = plugin.synthesize({
+        seed: deriveSubSeed(
           options.seed,
           `chaos-prog:${String(options.functionId)}:${String(edgeId)}:${String(hop)}`,
         ),
-      );
+        slotCount: options.slotCount,
+        perm: layoutOrder(options.slotCount, from, to),
+        targetOut32: route,
+        salt,
+      });
+      if (synthesized === null) return null;
       hops.push({ engine, ticket: synthesized.ticket, prog: synthesized.prog });
       bytes += synthesized.prog.length;
       salt = route;

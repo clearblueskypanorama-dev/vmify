@@ -1,3 +1,5 @@
+import type { MeshProfile, MeshProfileOverride } from './mesh/profile.js';
+
 export type ObfuscatePreset = 'fast' | 'balanced' | 'hardened';
 
 export type CompileMode = 'selective' | 'full';
@@ -36,6 +38,11 @@ export interface ObfuscateOptions {
   nodeCount?: number;
   /** Preserve fn.name and fn.length on native stubs. */
   preserveMetadata?: boolean;
+  /**
+   * Declarative synthesis override on top of the preset profile (`M3.0`).
+   * Rejected for `preset: 'fast'`, and `seal: true` requires `integrity: true`.
+   */
+  profile?: MeshProfileOverride;
   /** Not implemented yet; passing `true` throws. */
   fiberInterleaving?: boolean;
   /** Not implemented yet; passing `true` throws. */
@@ -81,6 +88,8 @@ export interface ObfuscateResult {
     seed: number;
     packaging: Packaging;
     virtualizedFunctions: string[];
+    /** Fully merged profile that produced this output (`M3.0`). */
+    profile: MeshProfile;
   };
 }
 

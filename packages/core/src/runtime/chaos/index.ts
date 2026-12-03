@@ -259,6 +259,17 @@ function runPingPong(slots: SlotFile, s0: number, prog: Uint8Array): ChaosRunRes
 // Forward / inverse entry points
 // ---------------------------------------------------------------------------
 
+export function runChaosEngine(
+  engine: ChaosEngineId,
+  slots: SlotFile,
+  s0: number,
+  prog: Uint8Array,
+): ChaosRunResult {
+  if (engine === 0) return runBraid(slots, s0, prog);
+  if (engine === 1) return runMapQueue(slots, s0, prog);
+  return runPingPong(slots, s0, prog);
+}
+
 export function runChaosHop(
   engine: ChaosEngineId,
   slots: SlotFile,
@@ -266,10 +277,7 @@ export function runChaosHop(
   salt: number,
   prog: Uint8Array,
 ): ChaosRunResult {
-  const s0 = deriveS0(ticket, salt);
-  if (engine === 0) return runBraid(slots, s0, prog);
-  if (engine === 1) return runMapQueue(slots, s0, prog);
-  return runPingPong(slots, s0, prog);
+  return runChaosEngine(engine, slots, deriveS0(ticket, salt), prog);
 }
 
 /**
@@ -405,16 +413,14 @@ function solveTicket(
   return ticketFromS0(s0, salt);
 }
 
-export function synthesizeChaosHop(
+export function synthesizeChaosHopOrder(
   engine: ChaosEngineId,
   slotCount: number,
-  from: readonly number[] | undefined,
-  to: readonly number[] | undefined,
+  order: readonly number[],
   targetOut32: number,
   salt: number,
   seed: number,
 ): ChaosSynthesis {
-  const order = layoutOrder(slotCount, from, to);
   const prog =
     engine === 0
       ? encodeBraid(slotCount, order, seed)
@@ -425,4 +431,23 @@ export function synthesizeChaosHop(
     prog,
     ticket: solveTicket(engine, slotCount, prog, salt, targetOut32),
   };
+}
+
+export function synthesizeChaosHop(
+  engine: ChaosEngineId,
+  slotCount: number,
+  from: readonly number[] | undefined,
+  to: readonly number[] | undefined,
+  targetOut32: number,
+  salt: number,
+  seed: number,
+): ChaosSynthesis {
+  return synthesizeChaosHopOrder(
+    engine,
+    slotCount,
+    layoutOrder(slotCount, from, to),
+    targetOut32,
+    salt,
+    seed,
+  );
 }

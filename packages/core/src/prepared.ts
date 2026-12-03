@@ -13,6 +13,7 @@ import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
 import { Op, instructionSize } from './isa/spec.js';
 import { validateProgram } from './isa/validate.js';
 import { normalizeSeed } from './mutation/seed.js';
+import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
 import {
   assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
@@ -23,6 +24,7 @@ import {
   type Packaging,
 } from './options.js';
 import { packProgram } from './pack/index.js';
+import { chaosEngineIdFor } from './runtime/chaos/registry.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import { computeDigestChain } from './runtime/integrity.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
@@ -41,6 +43,8 @@ export interface SynthesizeOptions {
   preserveMetadata?: boolean;
   /** Logical mesh node cap; see `ObfuscateOptions.nodeCount`. */
   nodeCount?: number;
+  /** Declarative synthesis override; rejected for `preset: 'fast'`. */
+  profile?: MeshProfileOverride;
 }
 
 /** JSON-safe constant; numbers are strings so NaN/Infinity/-0 survive. */
@@ -422,16 +426,16 @@ function emitRuntime(
   maxCallDepth: number,
   seed: number,
   packaging: Packaging,
-  preset: ObfuscatePreset,
+  profile: MeshProfile,
   envBridge: boolean,
 ): string {
-  const sealed = preset === 'fast' ? program : sealProgramNodes(program);
+  const sealed = profile.seal ? sealProgramNodes(program) : program;
   const packed = packaging === 'packed' ? packProgram(sealed, { seed }) : undefined;
   return emitStandaloneRuntime(sealed, {
     runtimeFnName,
     maxCallDepth,
     ...(packed ? { packed } : {}),
-    ...(preset === 'fast' ? {} : { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES }),
+    ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
     ...(envBridge ? { envBridge: true } : {}),
   });
 }
@@ -446,6 +450,7 @@ function compileForPreset(
   preset: ObfuscatePreset,
   seed: number,
   nodeCount: number | undefined,
+  profile: MeshProfile,
 ): VmProgram {
   if (preset === 'fast') {
     assertNodeCount(preset, nodeCount);
@@ -455,11 +460,13 @@ function compileForPreset(
     fuse: true,
     archetypes: true,
     nodeCount: resolveNodeCount(preset, nodeCount),
-    engines: true,
-    pi: true,
-    integrity: true,
-    chaos: true,
-    chaosMaxHops: preset === 'balanced' ? 1 : 3,
+    engines: profile.engines,
+    pi: profile.pi,
+    integrity: profile.integrity,
+    chaos: profile.chaos.enabled,
+    chaosMaxHops: profile.chaos.maxHops,
+    chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+    chaosBudgetBytes: profile.chaos.budgetBytes,
     seed,
   });
 }
@@ -503,6 +510,7 @@ export function synthesizeFromIR(
   }
   assertSupportedOptions(options as ObfuscateOptions);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
+  const profile = resolveMeshProfile(preset, options.profile);
   assertNodeCount(preset, options.nodeCount);
   const seed = normalizeSeed(options.seed);
   const packaging: Packaging =
@@ -515,14 +523,14 @@ export function synthesizeFromIR(
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
-    const program = compileForPreset(module, preset, seed, options.nodeCount);
+    const program = compileForPreset(module, preset, seed, options.nodeCount, profile);
     const runtimeCode = emitRuntime(
       program,
       runtimeFnName,
       prepared.maxCallDepth,
       seed,
       packaging,
-      preset,
+      profile,
       false,
     );
     return {
@@ -533,6 +541,7 @@ export function synthesizeFromIR(
         seed,
         packaging,
         virtualizedFunctions: module.functions.map((fn) => fn.name),
+        profile,
       },
     };
   }
@@ -546,12 +555,13 @@ export function synthesizeFromIR(
         seed,
         packaging,
         virtualizedFunctions: [],
+        profile,
       },
     };
   }
 
   const subPrograms = prepared.targets.map((target) =>
-    compileForPreset(restoreModuleIR(target.module), preset, seed, options.nodeCount),
+    compileForPreset(restoreModuleIR(target.module), preset, seed, options.nodeCount, profile),
   );
   const { program, entries } = mergeSelectivePrograms(subPrograms);
   const issues = validateProgram(program);
@@ -567,7 +577,7 @@ export function synthesizeFromIR(
     prepared.maxCallDepth,
     seed,
     packaging,
-    preset,
+    profile,
     envBridge,
   );
 
@@ -597,6 +607,7 @@ export function synthesizeFromIR(
       seed,
       packaging,
       virtualizedFunctions: prepared.targets.map((target) => target.name || '<anonymous>'),
+      profile,
     },
   };
 }

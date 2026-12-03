@@ -136,6 +136,26 @@ describe('preset-driven mesh synthesis (M2.2)', () => {
     expect(a.match(/y:\[/g)?.length).toBe(b.match(/y:\[/g)?.length);
   });
 
+  it('keeps preset bytes when the default profile is passed explicitly', () => {
+    for (const preset of ['balanced', 'hardened'] as const) {
+      const base = obfuscate(CORPUS[0]!.code, {
+        preset,
+        mode: 'full',
+        packaging: 'packed',
+        seed: 9,
+      });
+      const explicit = obfuscate(CORPUS[0]!.code, {
+        preset,
+        mode: 'full',
+        packaging: 'packed',
+        seed: 9,
+        profile: {},
+      });
+      expect(explicit.code).toBe(base.code);
+      expect(explicit.metadata.profile).toEqual(base.metadata.profile);
+    }
+  });
+
   it('accepts nodeCount in range and rejects out-of-range values', () => {
     expect(() => obfuscate(CORPUS[0]!.code, { preset: 'balanced', nodeCount: 1 })).not.toThrow();
     expect(() => obfuscate(CORPUS[0]!.code, { preset: 'balanced', nodeCount: 16 })).not.toThrow();

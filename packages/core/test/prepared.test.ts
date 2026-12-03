@@ -132,6 +132,26 @@ describe('PreparedModule (M2.1c)', () => {
     expect(() => prepareIR(FULL, { mode: 'full', maxCallDepth: 0 })).toThrow(/maxCallDepth/);
   });
 
+  it('applies and records profile overrides deterministically', () => {
+    const prepared = prepareIR(FULL, { mode: 'full' });
+    const options = {
+      preset: 'balanced' as const,
+      seed: 9,
+      profile: { pi: false, chaos: { enabled: false } },
+    };
+    const first = synthesizeFromIR(prepared, options);
+    const second = synthesizeFromIR(roundTrip(prepared), options);
+    expect(second.code).toBe(first.code);
+    expect(second.metadata.profile).toEqual(first.metadata.profile);
+    expect(first.metadata.profile.pi).toBe(false);
+    expect(first.metadata.profile.chaos.enabled).toBe(false);
+    expect(first.code).not.toContain('_ch');
+    delete (globalThis as Record<string, unknown>).__prepared_out;
+    new Function(`${first.code}`)();
+    expect((globalThis as Record<string, unknown>).__prepared_out).toBe(85);
+    delete (globalThis as Record<string, unknown>).__prepared_out;
+  });
+
   it('rejects script sourceType in full mode instead of silently promoting to module', () => {
     expect(() => prepareIR('var x = 1;', { mode: 'full', sourceType: 'script' })).toThrow(
       /only module mode/i,

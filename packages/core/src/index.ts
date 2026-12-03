@@ -13,6 +13,11 @@ export * as runtime from './runtime/index.js';
 
 export { prepareIR, synthesizeFromIR } from './prepared.js';
 export type {
+  MeshChaosProfile,
+  MeshProfile,
+  MeshProfileOverride,
+} from './mesh/profile.js';
+export type {
   PreparedConstant,
   PreparedModule,
   PreparedModuleIR,

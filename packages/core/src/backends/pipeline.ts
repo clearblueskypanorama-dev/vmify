@@ -1,0 +1,334 @@
+import type { FunctionIR, ModuleIR } from '../ir/types.js';
+import { applyChaosPatches, planChaosEdges } from '../mesh/chaos.js';
+import { deriveSubSeed } from '../mutation/seed.js';
+import { collectFixedSlots, makePermutation, permuteCode } from '../mesh/permute.js';
+import type { MeshNodeView } from '../mesh/types.js';
+import { Assembler, type AssembledCode } from '../runtime/encode.js';
+import { computeDigestChain } from '../runtime/integrity.js';
+import type {
+  ChaosEngineId,
+  HijackedEdgeOp,
+  VmChaosEdge,
+  VmFunction,
+  VmHandler,
+  VmNodeCode,
+} from '../runtime/types.js';
+import {
+  emitBlocks,
+  emitMeshTerminator,
+  labelFor,
+  UnsupportedIrError,
+} from './emit-blocks.js';
+import { countSlotReads } from './superops.js';
+
+/**
+ * Node-level transformations applied after assembly. `fast` leaves all of them
+ * off; `balanced`/`hardened` turn them on from the resolved `MeshProfile`.
+ */
+export interface MeshSynthesisOptions {
+  /** Assign each node an archetype engine id. */
+  engines?: boolean;
+  /** Apply a node-local slot permutation (`π_k`) to code operands. */
+  pi?: boolean;
+  /** Emit the `INV-C1` digest chain. */
+  integrity?: boolean;
+  /** Replace cross-node `MESH_JUMP` sites with `CHAOS_JUMP` edges (`M2.3`). */
+  chaos?: boolean;
+  /** Maximum hops per chaos edge: 1 for `balanced`, 3 for `hardened`. */
+  chaosMaxHops?: 1 | 3;
+  /** Enabled chaos engine pool; omit to keep the legacy 0..2 policy. */
+  chaosEngines?: readonly ChaosEngineId[];
+  /** Test hook: force an exact engine sequence instead of the seeded policy. */
+  chaosPlan?: readonly ChaosEngineId[];
+  /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
+  chaosBudgetBytes?: number;
+  /** Normalized 32-bit seed for permutations and digests. */
+  seed?: number;
+}
+
+/** One pass-A edge that Stage 3b must re-assemble (M3.2). */
+export interface MeshEdgeCommit {
+  /** `(fnId, sourceNode, sourceBlockId)` identity carried across passes. */
+  readonly edgeKey: string;
+  readonly engine: ChaosEngineId;
+  readonly removeOps: readonly MeshRemovedOp[];
+}
+
+export interface MeshRemovedOp {
+  readonly blockId: number;
+  readonly opIndex: number;
+  readonly op: HijackedEdgeOp['op'];
+}
+
+/**
+ * Stage 3b hook. M3.0 defines the contract and never produces commits; M3.2
+ * fills it when an `InvertibleDag` edge removes IR ops.
+ */
+export interface MeshPipelineHooks {
+  readonly reassemble?: (
+    commits: readonly MeshEdgeCommit[],
+    nodes: readonly VmNodeCode[],
+  ) => readonly VmNodeCode[] | null;
+}
+
+interface PassA {
+  readonly assembled: readonly AssembledCode[];
+  readonly nodes: readonly VmNodeCode[];
+}
+
+interface PiResult {
+  readonly nodes: readonly VmNodeCode[];
+  readonly layouts: readonly (readonly number[] | undefined)[];
+}
+
+interface EdgeResult {
+  readonly nodes: readonly VmNodeCode[];
+  readonly chaos: readonly VmChaosEdge[] | undefined;
+  readonly commits: readonly MeshEdgeCommit[];
+}
+
+/**
+ * Four fixed stages plus the 3b re-assembly slot (`docs/IR.md` §4.16):
+ * `NodePass (pass A)` → `π_k` → engines → `EdgePass` → `FinalizePass`.
+ *
+ * Stage 1 (`IRPass`) runs in `compileMeshModule`, before node views are built.
+ * The stage split is intentionally logic-preserving: it must not change the
+ * bytes of any existing preset.
+ */
+export function compileMeshFunction(
+  module: ModuleIR,
+  fn: FunctionIR,
+  views: readonly MeshNodeView[],
+  enabledSuperops: ReadonlySet<string>,
+  synthesis: MeshSynthesisOptions = {},
+  nodeArchetypes?: readonly number[],
+  hooks?: MeshPipelineHooks,
+): VmFunction {
+  if (views.length === 0) throw new Error(`mesh: function ${String(fn.id)} has no nodes`);
+
+  // Stage 2 (NodePass, pass A).
+  const passA = assembleNodePass(module, fn, views, enabledSuperops);
+
+  // Stage 2b: π_k slot permutation.
+  const pi: PiResult =
+    synthesis.pi === true
+      ? applyPiPass(passA.nodes, fn, synthesis.seed ?? 0)
+      : { nodes: passA.nodes, layouts: passA.nodes.map(() => undefined) };
+
+  // Stage 2c: archetype engine assignment.
+  const withEngines =
+    synthesis.engines === true && nodeArchetypes !== undefined
+      ? pi.nodes.map((node, index) => ({ ...node, engine: nodeArchetypes[index] ?? 0 }))
+      : pi.nodes;
+
+  // Stage 3 (EdgePass).
+  const edge = applyEdgePass(withEngines, fn, synthesis, pi.layouts);
+
+  // Stage 3b: re-assembly slot, only when EdgePass committed hijacked ops.
+  let nodes = edge.nodes;
+  if (hooks?.reassemble !== undefined && edge.commits.length > 0) {
+    const reassembled = hooks.reassemble(edge.commits, nodes);
+    if (reassembled !== null) nodes = reassembled;
+  }
+
+  // Stage 4 (FinalizePass): integrity is the last node-code mutation.
+  if (synthesis.integrity === true) {
+    const digests = computeDigestChain(nodes, edge.chaos);
+    nodes = nodes.map((node, index) => ({ ...node, digest: digests[index]! }));
+  }
+
+  return finalizeFunction(passA.assembled[0]!, nodes, edge.chaos, fn);
+}
+
+function assembleNodePass(
+  module: ModuleIR,
+  fn: FunctionIR,
+  views: readonly MeshNodeView[],
+  enabledSuperops: ReadonlySet<string>,
+): PassA {
+  const assemblers = views.map(
+    () => new Assembler(fn.localCount, fn.totalParams, fn.capturedCells),
+  );
+  const labelsByNode: Map<number, number>[] = views.map((view, nodeIndex) => {
+    const assembler = assemblers[nodeIndex]!;
+    const labels = new Map<number, number>();
+    for (const block of view.fn.blocks) labels.set(block.id, assembler.label());
+    return labels;
+  });
+  const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
+
+  views.forEach((view, nodeIndex) => {
+    emitBlocks({
+      module,
+      fn: view.fn,
+      assembler: assemblers[nodeIndex]!,
+      labels: labelsByNode[nodeIndex]!,
+      reads,
+      enabledSuperops,
+      errorPrefix: 'mesh: ',
+      labelFor: (targetId, blockId) =>
+        labelFor(labelsByNode[nodeIndex]!, targetId, view.fn, blockId),
+      emitTerminator: (terminator, blockId) =>
+        emitMeshTerminator(
+          assemblers[nodeIndex]!,
+          view.fn,
+          blockId,
+          terminator,
+          labelsByNode[nodeIndex]!,
+          labelsByNode,
+          nodeIndex,
+        ),
+    });
+  });
+
+  const handlersByNode: VmHandler[][] = views.map(() => []);
+  views.forEach((view, nodeIndex) => {
+    for (const entry of view.fn.exceptions) {
+      if (entry.finallyBlock !== null) {
+        throw new UnsupportedIrError('END_FINALLY', fn.id, entry.tryStartBlock);
+      }
+      if (entry.catchBlock === null) {
+        throw new Error(
+          `mesh: function ${String(fn.id)} exception entry has no catch block`,
+        );
+      }
+      const catchNode = entry.catchNodeId ?? nodeIndex;
+      const catchLabel = labelsByNode[catchNode]?.get(entry.catchBlock);
+      if (catchLabel === undefined) {
+        throw new Error(
+          `mesh: function ${String(fn.id)} catch block ${String(entry.catchBlock)} is missing from node ${String(catchNode)}`,
+        );
+      }
+      const catchOffset = assemblers[catchNode]!.offsetOf(catchLabel);
+      if (catchOffset === undefined) {
+        throw new Error(`mesh: function ${String(fn.id)} catch block was never placed`);
+      }
+      const handler: VmHandler =
+        catchNode === nodeIndex
+          ? {
+              tryStart: entry.tryStartBlock,
+              tryEnd: entry.tryEndBlock,
+              catchOffset,
+              catchSlot: entry.catchSlot,
+            }
+          : {
+              tryStart: entry.tryStartBlock,
+              tryEnd: entry.tryEndBlock,
+              catchOffset,
+              catchSlot: entry.catchSlot,
+              catchNode,
+            };
+      handlersByNode[nodeIndex]!.push(handler);
+    }
+  });
+
+  assemblers.forEach((assembler) => {
+    assembler.resolveMeshTargets((node, label) => assemblers[node]?.offsetOf(label));
+  });
+  const assembled = assemblers.map((assembler) => assembler.finish());
+  const nodes: VmNodeCode[] = assembled.map((code, nodeIndex) => ({
+    nodeId: nodeIndex,
+    code: code.code,
+    consts: code.consts,
+    blocks: views[nodeIndex]!.fn.blocks.map((block) => ({
+      id: block.id,
+      offset: assemblers[nodeIndex]!.offsetOf(labelsByNode[nodeIndex]!.get(block.id)!) ?? 0,
+    })),
+    handlers: handlersByNode[nodeIndex]!,
+  }));
+
+  return { assembled, nodes };
+}
+
+function applyPiPass(
+  nodes: readonly VmNodeCode[],
+  fn: FunctionIR,
+  seed: number,
+): PiResult {
+  const fixed = collectFixedSlots(
+    nodes.map((node) => node.code),
+    fn.localCount,
+  );
+  const permutations = nodes.map((_, index) =>
+    makePermutation(
+      fn.localCount,
+      fixed,
+      deriveSubSeed(seed, `pi:${String(fn.id)}:${String(index)}`),
+    ),
+  );
+  const permuted = nodes.map((node, index) => {
+    const permutation = permutations[index]!;
+    return {
+      ...node,
+      code: permuteCode(node.code, permutation),
+      permutation,
+      handlers: node.handlers.map((handler) => {
+        if (handler.catchSlot === null) return handler;
+        // The catch block reads the slot in its own node's layout.
+        const target = handler.catchNode ?? index;
+        const physical = permutations[target]?.[handler.catchSlot] ?? handler.catchSlot;
+        return { ...handler, catchSlot: physical };
+      }),
+    };
+  });
+  return { nodes: permuted, layouts: permutations };
+}
+function applyEdgePass(
+  nodes: readonly VmNodeCode[],
+  fn: FunctionIR,
+  synthesis: MeshSynthesisOptions,
+  layouts: readonly (readonly number[] | undefined)[],
+): EdgeResult {
+  const crossCatch = nodes.some((node) =>
+    node.handlers.some((handler) => handler.catchNode !== undefined),
+  );
+  if (synthesis.chaos !== true || crossCatch) {
+    return { nodes, chaos: undefined, commits: [] };
+  }
+
+  const plan = planChaosEdges(nodes, {
+    seed: synthesis.seed ?? 0,
+    functionId: fn.id,
+    slotCount: fn.localCount,
+    maxHops: synthesis.chaosMaxHops ?? 1,
+    layouts,
+    ...(synthesis.chaosEngines !== undefined
+      ? { enabledEngines: synthesis.chaosEngines }
+      : {}),
+    ...(synthesis.chaosPlan !== undefined ? { forcedEngines: synthesis.chaosPlan } : {}),
+    ...(synthesis.chaosBudgetBytes !== undefined
+      ? { budgetBytes: synthesis.chaosBudgetBytes }
+      : {}),
+  });
+  if (plan === null) return { nodes, chaos: undefined, commits: [] };
+
+  const patched = applyChaosPatches(nodes, plan.patches);
+  // Non-entry nodes never need their plaintext π at runtime: the final hop
+  // leaves slots in the target layout already.
+  const stripped = patched.map((node, index) => {
+    if (index === 0 || node.permutation === undefined) return node;
+    const { permutation: _omitted, ...rest } = node;
+    return rest;
+  });
+  return { nodes: stripped, chaos: plan.edges, commits: [] };
+}
+
+function finalizeFunction(
+  base: AssembledCode,
+  nodes: readonly VmNodeCode[],
+  chaos: readonly VmChaosEdge[] | undefined,
+  fn: FunctionIR,
+): VmFunction {
+  const entry = nodes[0]!;
+  return {
+    ...base,
+    code: entry.code,
+    consts: entry.consts,
+    blocks: entry.blocks,
+    handlers: entry.handlers,
+    nodes,
+    isAsync: fn.isAsync,
+    isArrow: fn.isArrow,
+    ...(chaos === undefined ? {} : { chaos }),
+  };
+}

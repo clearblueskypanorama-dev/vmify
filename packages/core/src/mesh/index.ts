@@ -18,4 +18,5 @@ export {
   type Archetype,
 } from './archetypes.js';
 export { classifyHotCold, planMeshFunction, terminatorTargets } from './partition.js';
+export * from './profile.js';
 export { rewriteMeshFunction } from './rewrite.js';

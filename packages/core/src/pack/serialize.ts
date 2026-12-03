@@ -6,7 +6,9 @@ import type {
   VmNodeCode,
   VmProgram,
 } from '../runtime/types.js';
+import { buildBlindedStringTable, decodeStringBytes, maskedStringBytes, type StringBlindingMode } from './blind.js';
 import { ByteReader, ByteWriter } from './bytes.js';
+import { xorStream } from './cipher.js';
 import {
   FLAG_ARROW,
   FLAG_ASYNC,
@@ -19,6 +21,8 @@ import {
   NODE_FLAG_PERMUTATION,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
+  TAG_BLINDED_STRING,
+  TAG_BLINDED_STRING_WTF8,
   TAG_FALSE,
   TAG_NULL,
   TAG_NUMBER,
@@ -28,6 +32,11 @@ import {
   TAG_UNDEFINED,
   WIRE_VERSION,
 } from './wire.js';
+
+interface BlindedWriter {
+  readonly table: ReadonlyMap<string, { readonly maskSeed: number }>;
+  readonly mode: StringBlindingMode;
+}
 
 function writeCode(writer: ByteWriter, code: Uint16Array): void {
   writer.varint(code.length);
@@ -92,7 +101,11 @@ function readHandlers(reader: ByteReader): VmHandler[] | undefined {
   return handlers;
 }
 
-function writeConsts(writer: ByteWriter, consts: readonly unknown[]): void {
+function writeConsts(
+  writer: ByteWriter,
+  consts: readonly unknown[],
+  blinded: BlindedWriter | undefined,
+): void {
   writer.varint(consts.length);
   for (const value of consts) {
     if (value === undefined) {
@@ -107,8 +120,17 @@ function writeConsts(writer: ByteWriter, consts: readonly unknown[]): void {
       writer.u8(TAG_NUMBER);
       writer.float64(value);
     } else if (typeof value === 'string') {
-      writer.u8(TAG_STRING);
-      writer.utf16(value);
+      const entry = blinded?.table.get(value);
+      if (blinded !== undefined && entry !== undefined) {
+        const bytes = maskedStringBytes(value, entry.maskSeed, blinded.mode);
+        writer.u8(blinded.mode === 'utf16' ? TAG_BLINDED_STRING : TAG_BLINDED_STRING_WTF8);
+        writer.u32(entry.maskSeed);
+        writer.varint(bytes.length);
+        for (const byte of bytes) writer.u8(byte);
+      } else {
+        writer.u8(TAG_STRING);
+        writer.utf16(value);
+      }
     } else if (typeof value === 'bigint') {
       writer.u8(TAG_BIGINT);
       writer.utf16(value.toString());
@@ -147,6 +169,24 @@ function readConsts(reader: ByteReader): unknown[] {
       case TAG_STRING:
         consts.push(reader.utf16());
         break;
+      case TAG_BLINDED_STRING: {
+        const maskSeed = reader.u32();
+        const length = reader.varint();
+        if (length > reader.remaining) throw new RangeError('packed blinded string is truncated');
+        const bytes = new Uint8Array(length);
+        for (let index = 0; index < length; index++) bytes[index] = reader.u8();
+        consts.push(decodeStringBytes(xorStream(bytes, maskSeed), 'utf16'));
+        break;
+      }
+      case TAG_BLINDED_STRING_WTF8: {
+        const maskSeed = reader.u32();
+        const length = reader.varint();
+        if (length > reader.remaining) throw new RangeError('packed blinded string is truncated');
+        const bytes = new Uint8Array(length);
+        for (let index = 0; index < length; index++) bytes[index] = reader.u8();
+        consts.push(decodeStringBytes(xorStream(bytes, maskSeed), 'wtf8'));
+        break;
+      }
       case TAG_BIGINT:
         consts.push(BigInt(reader.utf16()));
         break;
@@ -160,9 +200,9 @@ function readConsts(reader: ByteReader): unknown[] {
   return consts;
 }
 
-function writeNode(writer: ByteWriter, node: VmNodeCode): void {
+function writeNode(writer: ByteWriter, node: VmNodeCode, blinded: BlindedWriter | undefined): void {
   writeCode(writer, node.code);
-  writeConsts(writer, node.consts);
+  writeConsts(writer, node.consts, blinded);
   writeBlocks(writer, node.blocks);
   writeHandlers(writer, node.handlers);
   let flags = 0;
@@ -243,7 +283,11 @@ function readChaos(reader: ByteReader): VmChaosEdge[] {
   return edges;
 }
 
-function writeFunction(writer: ByteWriter, fn: VmFunction): void {
+function writeFunction(
+  writer: ByteWriter,
+  fn: VmFunction,
+  blinded: BlindedWriter | undefined,
+): void {
   writer.varint(fn.slotCount);
   writer.varint(fn.paramCount);
   writer.varint(fn.capturedSlots.length);
@@ -263,10 +307,10 @@ function writeFunction(writer: ByteWriter, fn: VmFunction): void {
 
   if (hasNodes) {
     writer.varint(fn.nodes!.length);
-    for (const node of fn.nodes!) writeNode(writer, node);
+    for (const node of fn.nodes!) writeNode(writer, node, blinded);
   } else {
     writeCode(writer, fn.code);
-    writeConsts(writer, fn.consts);
+    writeConsts(writer, fn.consts, blinded);
     writeBlocks(writer, fn.blocks);
     writeHandlers(writer, fn.handlers);
   }
@@ -318,11 +362,27 @@ function readFunction(reader: ByteReader): VmFunction {
   return { ...shared, code, consts, blocks, handlers, ...(chaos === undefined ? {} : { chaos }) };
 }
 
-export function serializeProgram(program: VmProgram): Uint8Array {
+export interface SerializeOptions {
+  readonly seed?: number;
+  /** Mask string constants (`M3.1`); omit for plaintext tags. */
+  readonly stringBlinding?: StringBlindingMode;
+}
+
+export function serializeProgram(
+  program: VmProgram,
+  options: SerializeOptions = {},
+): Uint8Array {
+  const blinded: BlindedWriter | undefined =
+    options.stringBlinding === undefined
+      ? undefined
+      : {
+          table: buildBlindedStringTable(program, options.seed ?? 0),
+          mode: options.stringBlinding,
+        };
   const writer = new ByteWriter();
   writer.u8(WIRE_VERSION);
   writer.varint(program.functions.length);
-  for (const fn of program.functions) writeFunction(writer, fn);
+  for (const fn of program.functions) writeFunction(writer, fn, blinded);
   return writer.finish();
 }
 

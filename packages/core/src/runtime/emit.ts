@@ -1,11 +1,13 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
 import type { PackedProgram } from '../pack/index.js';
+import { buildBlindedStringTable, type StringBlindingMode } from '../pack/blind.js';
 import type { EngineMaps } from '../isa/maps.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { createSeededPrng } from '../mutation/prng.js';
 import type { ProgramAnalysis } from './analysis.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
 import { buildOpcodeArmMap, buildOpcodeCases, formatOpcodeArm } from './emit/cases.js';
+import { emitStringBlindSupport } from './emit/blind.js';
 import { emitChaosSupport } from './emit/chaos.js';
 import {
   emitAsyncSupport,
@@ -45,6 +47,8 @@ export interface EmitRuntimeOptions {
   maps?: readonly EngineMaps[];
   /** Normalized seed for arm-order shuffling (`M3.1`). */
   seed?: number;
+  /** Mask literal string constants (`M3.1`); packed output carries the tag. */
+  stringBlinding?: StringBlindingMode;
 }
 
 /**
@@ -85,13 +89,31 @@ export function emitStandaloneRuntime(
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
+  const blinded =
+    options.stringBlinding !== undefined && options.packed === undefined
+      ? {
+          table: buildBlindedStringTable(program, options.seed ?? 0),
+          mode: options.stringBlinding,
+        }
+      : undefined;
+  if (blinded !== undefined) lines.push(...emitStringBlindSupport(blinded.mode));
   if (options.packed !== undefined) {
-    lines.push(...emitUnpackDecoder(options.packed.compressed, features.hasChaos, features.hasNodePool));
+    lines.push(
+      ...emitUnpackDecoder(
+        options.packed.compressed,
+        features.hasChaos,
+        features.hasNodePool,
+        options.stringBlinding,
+      ),
+    );
     lines.push(
       `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)});`,
     );
   } else {
-    lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
+    const literal = blinded === undefined ? {} : { blinded };
+    lines.push(
+      `  const _P = [${program.functions.map((fn) => serializeFunction(fn, literal)).join(',')}];`,
+    );
   }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   const chaosEngines = collectChaosEngines(program);

@@ -435,7 +435,14 @@ function emitRuntime(
   maps?: readonly EngineMaps[],
 ): string {
   const sealed = profile.seal ? sealProgramNodes(program) : program;
-  const packed = packaging === 'packed' ? packProgram(sealed, { seed }) : undefined;
+  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
+  const packed =
+    packaging === 'packed'
+      ? packProgram(sealed, {
+          seed,
+          ...(stringBlinding === undefined ? {} : { stringBlinding }),
+        })
+      : undefined;
   return emitStandaloneRuntime(sealed, {
     runtimeFnName,
     maxCallDepth,
@@ -444,6 +451,7 @@ function emitRuntime(
     ...(envBridge ? { envBridge: true } : {}),
     ...(analysis === undefined ? {} : { analysis }),
     ...(maps === undefined ? {} : { maps }),
+    ...(stringBlinding === undefined ? {} : { stringBlinding }),
     seed,
   });
 }

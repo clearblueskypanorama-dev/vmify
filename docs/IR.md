@@ -551,7 +551,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.16 Phase 3 (`G-3`) 다형성 메쉬·혼돈 수풀 v2·와이어 v5 계약 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정, 미구현)
 
-> **상태**: `M3.0` 구현 완료(2026-12-04) — `M3.1`~`M3.3` 설계 확정·미착수. 아키텍처 근거·완결 인터페이스·프리셋 표는 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)을 따른다. Phase 3는 **`M3.0`(구조화) → `M3.1`(ISA 치환·키 블라인딩·v5) → `M3.2`(Chaos v2·경계 얽힘) → `M3.3`(동적 슈퍼오퍼·MBA·병합 핸들러·G-3 종결)** 4개 마일스톤으로 순차 구현한다.
+> **상태**: `M3.0`·`M3.1` 구현 완료(2026-12-04) — `M3.2`~`M3.3` 설계 확정·미착수. 아키텍처 근거·완결 인터페이스·프리셋 표는 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)을 따른다. Phase 3는 **`M3.0`(구조화) → `M3.1`(ISA 치환·키 블라인딩·v5) → `M3.2`(Chaos v2·경계 얽힘) → `M3.3`(동적 슈퍼오퍼·MBA·병합 핸들러·G-3 종결)** 4개 마일스톤으로 순차 구현한다.
 
 1. **`M3.0` 레지스트리 & 4단계 `MeshPipeline`(+3b 재어셈블) (`D24`~`D26`)**:
    - **4단계 + 3b 고정 순서**:
@@ -567,10 +567,10 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 2. **`M3.1` 엔진별 ISA 치환 · 문자열/키 블라인딩 · 와이어 v5 (`D27`, `D28`)**:
    - **엔진별 시드 치환 `case` 라벨**: 각 아키타입 엔진 `e`는 `deriveSubSeed(seed, 'isa:' + e)`로 엄격한 전단사 `enc_e[logicalOp] -> physicalOp`를 생성해 `node.code[pc]`와 standalone `switch (c[pc])`의 `case` 라벨·팔 순서를 함께 치환한다(핫 루프 `0 ns/op`).
-   - **상수 풀 문자열·프로퍼티 키 블라인딩**: 빌드 시 `BlindedStringTable`이 고유 문자열을 `stringId`로 인터닝하고 마스크를 `deriveSubSeed(seed, 'str:' + stringId)`로 유도한다(노드 간 중복·인덱스 모호성 없음). `TAG_BLINDED_STRING`은 `maskSeed`를 저장하므로 런타임 테이블이 필요 없으며, **언팩 또는 `NodePool` 노드 최초 스폰 시 `node.consts`로 1회 디코드**한다(핫 루프 프로퍼티 접근 `0 ns/op`). `mode: 'full'`은 번들 전체(`literal`/`packed`) 노출 `0건`, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`이 계약 범위다.
+   - **상수 풀 문자열·프로퍼티 키 블라인딩**: 빌드 시 `BlindedStringTable`이 고유 문자열을 `stringId`로 인터닝하고 마스크를 `deriveSubSeed(seed, 'str:' + stringId)`로 유도한다(노드 간 중복·인덱스 모호성 없음). `TAG_BLINDED_STRING`(8, masked UTF-16 코드 유닛)와 `TAG_BLINDED_STRING_WTF8`(9, masked WTF-8/CESU-8 바이트)이 `maskSeed`를 저장하므로 런타임 테이블이 필요 없으며, **언팩 또는 `NodePool` 노드 최초 스폰 시 `node.consts`로 1회 디코드**한다(핫 루프 프로퍼티 접근 `0 ns/op`). `mode: 'full'`은 번들 전체(`literal`/`packed`) 노출 `0건`, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`이 계약 범위다.
    - **Pre-1.0 단일 와이어 포맷 `version = 5`**:
      - `pack/wire.ts`의 `WIRE_VERSION = 5`로 1회 올리고 `version !== 5`(구 `v4` 포함)를 `RangeError`로 거부한다.
-     - 상수 풀 태그 **`TAG_BLINDED_STRING = 8`** (`u32 maskSeed` + `varint byteLen` + masked UTF-8 bytes; 기존 `TAG_BIGINT = 6`, `TAG_REGEXP = 7`과 충돌 없음)을 추가한다(`fast`는 `TAG_STRING = 5` 유지).
+     - 상수 풀 태그 **`TAG_BLINDED_STRING = 8`**(`u32 maskSeed` + `varint byteLen` + masked UTF-16 코드 유닛)과 **`TAG_BLINDED_STRING_WTF8 = 9`**(`u32 maskSeed` + `varint byteLen` + masked WTF-8/CESU-8)을 추가한다. `profile.keyBlindingMode`(`utf16` 기본, `wtf8` 선택)가 모드를 고른다(`fast`는 `TAG_STRING = 5` 유지).
      - `fast` literal golden SHA-256은 100% 불변이며, `fast` packed golden SHA-256은 `M2.4` 선례와 동일하게 1바이트 헤더(`4 → 5`)·`_u` 버전 검사(`!== 5`) 변경분을 반영해 `M3.1`에서 1회 재고정한다(크기 증가 `0 B`).
      - `M3.2` 혼돈 엔진 id(`3`, `4`)·`HijackedEdgeOp`는 `VmChaosHop.engine`/`prog`에, `M3.3` 동적 슈퍼오퍼는 물리 opcode 워드에만 수납하므로 Phase 3 전체가 `version = 5`로 완결된다.
 

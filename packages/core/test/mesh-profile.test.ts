@@ -70,19 +70,21 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/seal: true requires/);
   });
 
-  it('enables ISA permutation for balanced and hardened', () => {
+  it('enables ISA permutation and key blinding for balanced and hardened', () => {
     expect(MESH_PROFILES.balanced.isaPermutation).toBe(true);
     expect(MESH_PROFILES.hardened.isaPermutation).toBe(true);
     expect(resolveMeshProfile('balanced').isaPermutation).toBe(true);
+    expect(resolveMeshProfile('balanced').keyBlinding).toBe(true);
+    expect(resolveMeshProfile('balanced').keyBlindingMode).toBe('utf16');
     expect(() => resolveMeshProfile('balanced', { engines: false })).toThrow(
       /isaPermutation: true requires profile.engines/,
     );
+    expect(() =>
+      resolveMeshProfile('balanced', { keyBlindingMode: 'utf99' as never }),
+    ).toThrow(/keyBlindingMode/);
   });
 
   it('rejects knobs that land in a later milestone', () => {
-    expect(() =>
-      obfuscate(SOURCE, { preset: 'balanced', profile: { keyBlinding: true } }),
-    ).toThrow(/M3\.1/);
     expect(() =>
       obfuscate(SOURCE, { preset: 'balanced', profile: { dynamicSuperops: true } }),
     ).toThrow(/M3\.3/);

@@ -1,6 +1,7 @@
 import { deriveSubSeed } from '../mutation/seed.js';
 import type { VmProgram } from '../runtime/types.js';
 import { base64Decode, base64Encode } from './base64.js';
+import type { StringBlindingMode } from './blind.js';
 import { xorStream } from './cipher.js';
 import { lzssCompress, lzssDecompress } from './lzss.js';
 import { deserializeProgram, serializeProgram } from './serialize.js';
@@ -22,10 +23,17 @@ export interface PackOptions {
   seed?: number;
   /** LZSS is only attempted above this byte length. Default: 1024. */
   compressThreshold?: number;
+  /** Mask string constants in the serialized program (`M3.1`). */
+  stringBlinding?: StringBlindingMode;
 }
 
 export function packProgram(program: VmProgram, options: PackOptions = {}): PackedProgram {
-  const serialized = serializeProgram(program);
+  const serialized = serializeProgram(program, {
+    seed: options.seed ?? 0,
+    ...(options.stringBlinding === undefined
+      ? {}
+      : { stringBlinding: options.stringBlinding }),
+  });
   const threshold = options.compressThreshold ?? 1024;
   const candidate = serialized.length > threshold ? lzssCompress(serialized) : undefined;
   const compressed = candidate !== undefined && candidate.length < serialized.length;

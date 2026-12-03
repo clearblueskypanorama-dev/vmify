@@ -1,6 +1,15 @@
+import { base64Encode } from '../../pack/base64.js';
+import { maskedStringBytes, type StringBlindingMode } from '../../pack/blind.js';
 import type { VmFunction } from '../types.js';
 
-function serializeConst(value: unknown): string {
+export interface SerializeConstOptions {
+  readonly blinded?: {
+    readonly table: ReadonlyMap<string, { readonly maskSeed: number }>;
+    readonly mode: StringBlindingMode;
+  };
+}
+
+function serializeConst(value: unknown, options: SerializeConstOptions = {}): string {
   if (value === undefined) return 'void 0';
   if (value === null) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
@@ -12,7 +21,14 @@ function serializeConst(value: unknown): string {
     return String(value);
   }
   if (typeof value === 'bigint') return `${value.toString()}n`;
-  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'string') {
+    const entry = options.blinded?.table.get(value);
+    if (options.blinded !== undefined && entry !== undefined) {
+      const masked = maskedStringBytes(value, entry.maskSeed, options.blinded.mode);
+      return `_bs(${JSON.stringify(base64Encode(masked))},${String(entry.maskSeed)})`;
+    }
+    return JSON.stringify(value);
+  }
   throw new TypeError(`Unsupported VM constant value type: ${typeof value}`);
 }
 
@@ -33,13 +49,16 @@ function serializeHandlers(handlers: NonNullable<VmFunction['handlers']>): strin
  * Emits one function literal. Mesh functions drop the top-level `c`/`k`
  * because they are identical to `nodes[0]`.
  */
-export function serializeFunction(fn: VmFunction): string {
+export function serializeFunction(
+  fn: VmFunction,
+  options: SerializeConstOptions = {},
+): string {
   const hasNodes = fn.nodes !== undefined && fn.nodes.length > 0;
   const fields: string[] = hasNodes
     ? [`s:${String(fn.slotCount)}`, `p:${String(fn.paramCount)}`]
     : [
         `c:new Uint16Array([${Array.from(fn.code).join(',')}])`,
-        `k:[${fn.consts.map(serializeConst).join(',')}]`,
+        `k:[${fn.consts.map((value) => serializeConst(value, options)).join(',')}]`,
         `s:${String(fn.slotCount)}`,
         `p:${String(fn.paramCount)}`,
       ];
@@ -52,7 +71,7 @@ export function serializeFunction(fn: VmFunction): string {
         .map((node) => {
           const nodeFields = [
             `c:new Uint16Array([${Array.from(node.code).join(',')}])`,
-            `k:[${node.consts.map(serializeConst).join(',')}]`,
+            `k:[${node.consts.map((value) => serializeConst(value, options)).join(',')}]`,
           ];
           if (node.engine !== undefined) nodeFields.push(`e:${String(node.engine)}`);
           if (node.permutation !== undefined) {

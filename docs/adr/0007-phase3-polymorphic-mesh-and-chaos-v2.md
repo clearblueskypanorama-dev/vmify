@@ -1,6 +1,6 @@
 # ADR-0007: Phase 3 (`G-3`) 다형성 메쉬 파이프라인, 플러그인 혼돈 수풀 v2, 그리고 AI 저항성 심화
 
-- **상태**: 채택 (Accepted, 설계 확정 — `M3.0` 구현 완료(2026-12-04), `M3.1`~`M3.3` 미착수)
+- **상태**: 채택 (Accepted, 설계 확정 — `M3.0`·`M3.1` 구현 완료(2026-12-04), `M3.2`~`M3.3` 미착수)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md) §4.16, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §3.1·§5·§6, [BENCH_GATES.md](../BENCH_GATES.md) §3.6·§4, [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0006](./0006-stack-backend-and-mesh-plugin.md) (Deferred), [vmify_chaos_vm_paradigm_shift_archive.md](../idea-note/vmify_chaos_vm_paradigm_shift_archive.md)
 
@@ -50,6 +50,7 @@ export interface MeshProfile {
   readonly seal: boolean;
   readonly isaPermutation: boolean;
   readonly keyBlinding: boolean;
+  readonly keyBlindingMode: 'utf16' | 'wtf8';
   readonly chaos: MeshChaosProfile;
   readonly dynamicSuperops: boolean;
   readonly handlerMba: boolean;
@@ -216,7 +217,7 @@ export interface ChaosEnginePlugin {
      - `mode: 'full'`에서는 출력 번들 전체(`literal`·`packed` 모두)에서 정적 프로퍼티 키 및 소스 문자열 평문 노출이 **0건(`[]`)**이다.
      - `mode: 'selective'`에서는 네이티브 호스트 코드와 외부 바인딩을 가리키는 `buildEnv` 스텁 식별자가 JS 문법상 네이티브 소스에 남아야 하므로, **VM 런타임 및 상수 풀 내부의 평문 노출 0건**을 계약 범위로 한다.
    - **중복 인코딩 방지 & 복원 시점**:
-     - 빌드 시 **`BlindedStringTable`**이 고유 문자열 값을 `stringId`로 인터닝하고, 마스크 시드를 `deriveSubSeed(seed, 'str:' + stringId)`로 유도한다. 같은 문자열은 노드가 달라도 동일 마스크를 쓰므로 `(fnId, nodeId)`별 중복 인코딩·인덱스 모호성이 없다. `TAG_BLINDED_STRING`에는 `maskSeed`를 저장하므로 런타임은 테이블이 필요 없다.
+     - 빌드 시 **`BlindedStringTable`**이 고유 문자열 값을 `stringId`로 인터닝하고, 마스크 시드를 `deriveSubSeed(seed, 'str:' + stringId)`로 유도한다. 같은 문자열은 노드가 달라도 동일 마스크를 쓰므로 `(fnId, nodeId)`별 중복 인코딩·인덱스 모호성이 없다. `TAG_BLINDED_STRING`(8, masked UTF-16 코드 유닛)과 `TAG_BLINDED_STRING_WTF8`(9, masked WTF-8/CESU-8)에는 `maskSeed`를 저장하므로 런타임은 테이블이 필요 없다. 모드는 `profile.keyBlindingMode`로 선택한다(기본 `utf16`).
      - **복원 시점**: `GET_PROP` 매 실행마다 복호화하지 않고 **언팩 시점 또는 `NodePool` 노드 최초 스폰 시점에 `node.consts`로 1회 디코드**한다 → 핫 루프 프로퍼티 접근 추가 비용 **`0.00 ns/op`**.
 
 ---
@@ -224,7 +225,7 @@ export interface ChaosEnginePlugin {
 ### D28. Pre-1.0 단일 와이어 포맷 `version = 5` 및 `fast` golden 정책
 
 - Pre-1.0 단일 버전 정책(`IR.md §4.10`)에 따라 `M3.1`에서 `packages/core/src/pack/wire.ts`의 `WIRE_VERSION`을 **`5`**로 1회 올리고, 리더(`deserializeProgram`·standalone `_u`)는 `version !== 5`를 `RangeError`로 거부한다.
-- **상수 태그 추가**: 기존 `wire.ts`는 `TAG_UNDEFINED=0 .. TAG_BIGINT=6, TAG_REGEXP=7`을 사용하므로 신규 블라인딩 문자열 태그는 **`TAG_BLINDED_STRING = 8`** (`u32 maskSeed` + `varint byteLen` + masked UTF-8 bytes)으로 배정한다(`fast`는 `TAG_STRING = 5` 유지).
+- **상수 태그 추가**: 기존 `wire.ts`는 `TAG_UNDEFINED=0 .. TAG_BIGINT=6, TAG_REGEXP=7`을 사용하므로 신규 블라인딩 문자열 태그를 **`TAG_BLINDED_STRING = 8`**(`u32 maskSeed` + `varint byteLen` + masked UTF-16 코드 유닛)과 **`TAG_BLINDED_STRING_WTF8 = 9`**(masked WTF-8/CESU-8)로 배정한다(`fast`는 `TAG_STRING = 5` 유지).
 - **`fast` golden 정책 (`M2.4` 선례 동일)**:
   - **`fast` literal golden SHA-256**: 바이트 단위 **100% 불변**.
   - **`fast` packed golden SHA-256**: `M2.4`(`v3 → v4`)와 동일하게 `M3.1`에서 1바이트 와이어 헤더(`4 → 5`)와 `_u` 버전 검사(`!== 5`) 변경분만 반영해 **1회 재고정**한다(크기 증가 `0 B`, 시맨틱·압축 페이로드 불변).

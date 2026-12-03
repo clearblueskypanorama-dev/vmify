@@ -26,6 +26,11 @@ export class ByteWriter {
     this.out.push(remaining);
   }
 
+  u32(value: number): void {
+    const word = value >>> 0;
+    this.out.push(word & 0xff, (word >>> 8) & 0xff, (word >>> 16) & 0xff, word >>> 24);
+  }
+
   float64(value: number): void {
     const buffer = new ArrayBuffer(8);
     new DataView(buffer).setFloat64(0, value, true);
@@ -54,6 +59,17 @@ export class ByteReader {
   u8(): number {
     if (this.offset >= this.bytes.length) throw new RangeError('packed payload is truncated');
     return this.bytes[this.offset++]!;
+  }
+
+  u32(): number {
+    if (this.offset + 4 > this.bytes.length) throw new RangeError('packed payload is truncated');
+    const value =
+      this.bytes[this.offset]! |
+      (this.bytes[this.offset + 1]! << 8) |
+      (this.bytes[this.offset + 2]! << 16) |
+      (this.bytes[this.offset + 3]! << 24);
+    this.offset += 4;
+    return value >>> 0;
   }
 
   varint(): number {

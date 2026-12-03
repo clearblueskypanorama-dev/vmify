@@ -29,3 +29,7 @@ export const TAG_NUMBER = 4;
 export const TAG_STRING = 5;
 export const TAG_BIGINT = 6;
 export const TAG_REGEXP = 7;
+/** Masked UTF-16 code units (`M3.1`). */
+export const TAG_BLINDED_STRING = 8;
+/** Masked WTF-8/CESU-8 bytes (`M3.1`). */
+export const TAG_BLINDED_STRING_WTF8 = 9;

@@ -9,6 +9,8 @@ import {
   NODE_FLAG_PERMUTATION,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
+  TAG_BLINDED_STRING,
+  TAG_BLINDED_STRING_WTF8,
   TAG_FALSE,
   TAG_NULL,
   TAG_NUMBER,
@@ -17,6 +19,7 @@ import {
   TAG_UNDEFINED,
   WIRE_VERSION,
 } from '../../pack/wire.js';
+import type { StringBlindingMode } from '../../pack/blind.js';
 
 /**
  * Emits the synchronous decoder for `PackedProgram`. The wire format mirrors
@@ -28,14 +31,19 @@ import {
  * node flag. Both stay off for `fast` so its packed output keeps a minimal
  * decoder.
  */
-export function emitUnpackDecoder(compressed: boolean, chaos = false, nodePool = false): string[] {
+export function emitUnpackDecoder(
+  compressed: boolean,
+  chaos = false,
+  nodePool = false,
+  stringBlinding?: StringBlindingMode,
+): string[] {
   const lines = ['  const _u = (s, key) => {', ...emitBase64Reader(), ...emitKeystream()];
   lines.push('    let src = Uint8Array.from(b);');
   if (compressed) lines.push(...emitLzssStage());
   lines.push(
     ...emitVarintReader(),
     ...emitStringReader(),
-    ...emitConstantReader(),
+    ...emitConstantReader(stringBlinding),
     ...emitCodeReader(),
     ...emitBlockReader(),
     ...emitHandlerReader(),
@@ -124,8 +132,8 @@ function emitStringReader(): string[] {
   ];
 }
 
-function emitConstantReader(): string[] {
-  return [
+function emitConstantReader(stringBlinding?: StringBlindingMode): string[] {
+  const lines = [
     '    const rc = () => {',
     '      const n = rv(), a = [];',
     '      for (let i = 0; i < n; i++) {',
@@ -139,12 +147,43 @@ function emitConstantReader(): string[] {
     '          a.push(d.getFloat64(0, true));',
     '          p += 8;',
     `        } else if (t === ${TAG_STRING}) a.push(rs());`,
+  ];
+  if (stringBlinding !== undefined) {
+    const tag = stringBlinding === 'utf16' ? TAG_BLINDED_STRING : TAG_BLINDED_STRING_WTF8;
+    lines.push(
+      `        else if (t === ${tag}) {`,
+      '          const ms = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; p += 4;',
+      '          const bl = rv(), bb = []; let st = ms || 0x6d2b79f5;',
+      '          for (let k = 0; k < bl; k++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; bb.push(src[p++] ^ (st & 255)); }',
+    );
+    if (stringBlinding === 'utf16') {
+      lines.push(
+        '          let s2 = "";',
+        '          for (let k = 0; k + 1 < bb.length; k += 2) s2 += String.fromCharCode(bb[k] | (bb[k + 1] << 8));',
+        '          a.push(s2);',
+      );
+    } else {
+      lines.push(
+        '          let s2 = "", bi = 0;',
+        '          while (bi < bb.length) {',
+        '            const f = bb[bi++];',
+        '            if (f < 128) s2 += String.fromCharCode(f);',
+        '            else if ((f & 224) === 192) s2 += String.fromCharCode(((f & 31) << 6) | (bb[bi++] & 63));',
+        '            else s2 += String.fromCharCode(((f & 15) << 12) | ((bb[bi++] & 63) << 6) | (bb[bi++] & 63));',
+        '          }',
+        '          a.push(s2);',
+      );
+    }
+    lines.push('        }');
+  }
+  lines.push(
     `        else if (t === ${TAG_BIGINT}) a.push(BigInt(rs()));`,
     '        else a.push(new RegExp(rs(), rs()));',
     '      }',
     '      return a;',
     '    };',
-  ];
+  );
+  return lines;
 }
 
 function emitCodeReader(): string[] {

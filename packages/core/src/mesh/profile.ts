@@ -1,4 +1,5 @@
 import type { ObfuscatePreset } from '../options.js';
+import type { StringBlindingMode } from '../pack/blind.js';
 import { chaosEngineByName } from '../runtime/chaos/registry.js';
 import type { ChaosEngineName } from '../runtime/types.js';
 import { DEFAULT_CHAOS_BUDGET_BYTES } from './chaos.js';
@@ -27,6 +28,7 @@ export interface MeshProfile {
   readonly seal: boolean;
   readonly isaPermutation: boolean;
   readonly keyBlinding: boolean;
+  readonly keyBlindingMode: StringBlindingMode;
   readonly chaos: MeshChaosProfile;
   readonly dynamicSuperops: boolean;
   readonly handlerMba: boolean;
@@ -47,6 +49,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     seal: false,
     isaPermutation: false,
     keyBlinding: false,
+    keyBlindingMode: 'utf16',
     chaos: {
       enabled: false,
       maxHops: 1,
@@ -64,7 +67,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     integrity: true,
     seal: true,
     isaPermutation: true,
-    keyBlinding: false,
+    keyBlinding: true,
+    keyBlindingMode: 'utf16',
     chaos: {
       enabled: true,
       maxHops: 1,
@@ -82,7 +86,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     integrity: true,
     seal: true,
     isaPermutation: true,
-    keyBlinding: false,
+    keyBlinding: true,
+    keyBlindingMode: 'utf16',
     chaos: {
       enabled: true,
       maxHops: 3,
@@ -110,7 +115,6 @@ const BOOLEAN_FIELDS = [
 
 /** Knobs that exist in the profile contract but land in a later milestone. */
 const MILESTONE_FIELDS: readonly (readonly [keyof MeshProfile, string])[] = [
-  ['keyBlinding', 'M3.1'],
   ['dynamicSuperops', 'M3.3'],
   ['handlerMba', 'M3.3'],
   ['mergedHandlers', 'M3.3'],
@@ -137,7 +141,7 @@ function copyProfile(profile: MeshProfile): MeshProfile {
 
 function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefined): MeshProfile {
   if (override === undefined) return copyProfile(base);
-  const { chaos, ...rest } = override;
+  const { chaos, keyBlindingMode, ...rest } = override;
   const merged: {
     -readonly [K in Exclude<keyof MeshProfile, 'chaos'>]: MeshProfile[K];
   } = {
@@ -147,6 +151,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     seal: base.seal,
     isaPermutation: base.isaPermutation,
     keyBlinding: base.keyBlinding,
+    keyBlindingMode: keyBlindingMode ?? base.keyBlindingMode,
     dynamicSuperops: base.dynamicSuperops,
     handlerMba: base.handlerMba,
     mergedHandlers: base.mergedHandlers,
@@ -179,6 +184,9 @@ function validateProfile(profile: MeshProfile): void {
   }
   if (profile.isaPermutation && !profile.engines) {
     throw new RangeError('profile.isaPermutation: true requires profile.engines: true');
+  }
+  if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
+    throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');
   }
   for (const [field, milestone] of MILESTONE_FIELDS) {
     if (profile[field] === true) {

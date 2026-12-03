@@ -6,6 +6,7 @@ import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes } from './ir/scope.js';
 import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
 import { Op, instructionSize } from './isa/spec.js';
+import { validateProgram } from './isa/validate.js';
 import { normalizeSeed } from './mutation/seed.js';
 import {
   assertSupportedOptions,
@@ -19,6 +20,7 @@ import {
 import { packProgram } from './pack/index.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import { computeDigestChain } from './runtime/integrity.js';
+import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
 import type { VmFunction, VmProgram } from './runtime/types.js';
 
 export interface PrepareOptions {
@@ -320,12 +322,15 @@ function emitRuntime(
   maxCallDepth: number,
   seed: number,
   packaging: Packaging,
+  preset: ObfuscatePreset,
 ): string {
-  const packed = packaging === 'packed' ? packProgram(program, { seed }) : undefined;
-  return emitStandaloneRuntime(program, {
+  const sealed = preset === 'fast' ? program : sealProgramNodes(program);
+  const packed = packaging === 'packed' ? packProgram(sealed, { seed }) : undefined;
+  return emitStandaloneRuntime(sealed, {
     runtimeFnName,
     maxCallDepth,
     ...(packed ? { packed } : {}),
+    ...(preset === 'fast' ? {} : { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES }),
   });
 }
 
@@ -406,6 +411,7 @@ export function synthesizeFromIR(
       prepared.maxCallDepth,
       seed,
       packaging,
+      preset,
     );
     return {
       code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -436,7 +442,21 @@ export function synthesizeFromIR(
     compileForPreset(restoreModuleIR(target.module), preset, seed, options.nodeCount),
   );
   const { program, entries } = mergeSelectivePrograms(subPrograms);
-  const runtimeCode = emitRuntime(program, runtimeFnName, prepared.maxCallDepth, seed, packaging);
+  const issues = validateProgram(program);
+  if (issues.length > 0) {
+    const first = issues[0]!;
+    throw new Error(
+      `selective merge produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+    );
+  }
+  const runtimeCode = emitRuntime(
+    program,
+    runtimeFnName,
+    prepared.maxCallDepth,
+    seed,
+    packaging,
+    preset,
+  );
 
   const edits = prepared.targets
     .map((target, index) => ({

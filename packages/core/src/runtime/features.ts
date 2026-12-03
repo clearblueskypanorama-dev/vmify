@@ -12,6 +12,7 @@ export interface RuntimeFeatures {
   readonly hasHandlers: boolean;
   readonly hasEngines: boolean;
   readonly hasChaos: boolean;
+  readonly hasNodePool: boolean;
   readonly hasPermutation: boolean;
   readonly needsSlotRemap: boolean;
   readonly hasIntegrity: boolean;
@@ -49,6 +50,7 @@ export function detectRuntimeFeatures(
   const hasChaos = program.functions.some(
     (fn) => fn.chaos !== undefined && fn.chaos.length > 0,
   );
+  const hasNodePool = nodesOf().some((node) => node.sealed === true);
   const hasPermutation = nodesOf().some(
     (node) => node.permutation !== undefined && node.permutation.length > 0,
   );
@@ -92,6 +94,7 @@ export function detectRuntimeFeatures(
     hasHandlers,
     hasEngines,
     hasChaos,
+    hasNodePool,
     hasPermutation,
     needsSlotRemap,
     hasIntegrity,

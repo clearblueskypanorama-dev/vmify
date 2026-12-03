@@ -10,8 +10,10 @@ import {
   type EngineCases,
 } from './emit/frame.js';
 import { emitPrelude } from './emit/prelude.js';
+import { emitNodePoolSupport } from './emit/pool.js';
 import { serializeFunction } from './emit/serialize.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
+import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { ChaosEngineId, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
@@ -25,6 +27,8 @@ export interface EmitRuntimeOptions {
    * startup instead of being emitted as literals.
    */
   packed?: PackedProgram;
+  /** Resident node cap for the emitted `NodePool` (`M2.4`). Default: 4. */
+  maxResidentNodes?: number;
 }
 
 /**
@@ -50,7 +54,7 @@ export function emitStandaloneRuntime(
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
   if (options.packed !== undefined) {
-    lines.push(...emitUnpackDecoder(options.packed.compressed, features.hasChaos));
+    lines.push(...emitUnpackDecoder(options.packed.compressed, features.hasChaos, features.hasNodePool));
     lines.push(
       `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)});`,
     );
@@ -60,6 +64,11 @@ export function emitStandaloneRuntime(
   lines.push(`  const _D = ${String(maxCallDepth)};`);
   const chaosEngines = collectChaosEngines(program);
   if (chaosEngines.length > 0) lines.push(...emitChaosSupport(chaosEngines));
+  if (features.hasNodePool) {
+    lines.push(
+      ...emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),
+    );
+  }
   if (features.hasIntegrity) {
     lines.push('  const _V = new Uint8Array(_P.length);');
     lines.push('  const _vf = (id) => {');
@@ -137,9 +146,10 @@ function collectEngineCases(
     }
     usedOpcodesOfCode(code, set);
   };
-  for (const fn of program.functions) {
+  for (const [fnId, fn] of program.functions.entries()) {
     if (fn.nodes !== undefined && fn.nodes.length > 0) {
-      for (const node of fn.nodes) add(node.engine ?? 0, node.code);
+      const codes = plainNodeCodes(fn, fnId);
+      fn.nodes.forEach((node, nodeIndex) => add(node.engine ?? 0, codes[nodeIndex]!));
     } else {
       add(fn.engine ?? 0, fn.code);
     }

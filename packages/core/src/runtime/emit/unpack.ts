@@ -3,10 +3,11 @@
  * `pack/serialize.ts`; keep both in step when a function field is added.
  * The LZSS loop is only included when `compressed` is true (`BENCH_GATES.md` §3.1).
  *
- * `chaos` gates the v3 additions. Keeping the v2-only branch textually intact
- * is what preserves the `fast` packed golden hash (`BENCH_GATES.md` §3.3).
+ * `chaos` gates the `rq` table; `nodePool` gates the sealed-node flag parse.
+ * Both stay off for `fast` so its packed output keeps a minimal decoder.
  */
-export function emitUnpackDecoder(compressed: boolean, chaos = false): string[] {
+export function emitUnpackDecoder(compressed: boolean, chaos = false, nodePool = false): string[] {
+  const sealed = nodePool ? ' if (f & 8) o.l = 1;' : '';
   const lines = [
     '  const _u = (s, key) => {',
     '    const b = []; let v = 0, nb = 0;',
@@ -30,18 +31,18 @@ export function emitUnpackDecoder(compressed: boolean, chaos = false): string[] 
     '    const rcode = () => { const n = rv(), a = new Uint16Array(n); for (let i = 0; i < n; i++) a[i] = rv(); return a; };',
     '    const rb = () => { const n = rv(); if (n === 0) return void 0; const a = []; for (let i = 0; i < n; i++) a.push([rv(), rv()]); return a; };',
     '    const rh = () => { const n = rv(); if (n === 0) return void 0; const a = []; for (let i = 0; i < n; i++) { const e = [rv(), rv(), rv(), rv() - 1]; const cn = rv(); if (cn) e.push(cn - 1); a.push(e); } return a; };',
-    '    const rn = () => { const o = { c: rcode(), k: rc() }; const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; const f = src[p++]; if (f & 1) o.e = rv(); if (f & 2) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; } if (f & 4) o.d = rv(); return o; };',
+    '    const rn = () => { const o = { c: rcode(), k: rc() }; const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; const f = src[p++]; if (f & 1) o.e = rv(); if (f & 2) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; } if (f & 4) o.d = rv();' + sealed + ' return o; };',
   );
   if (chaos) {
     lines.push(
       '    const rq = () => { const ec = rv(), a = []; for (let i = 0; i < ec; i++) { const hc = rv(), e = []; for (let j = 0; j < hc; j++) { const en = src[p++], tk = rv(), pn = rv(); const pg = new Uint8Array(pn); for (let b = 0; b < pn; b++) pg[b] = src[p++]; e.push([en, tk, pg]); } a.push(e); } return a; };',
-      '    const rf = () => { const s = rv(), pa = rv(), un = rv(), u = []; for (let i = 0; i < un; i++) u.push(rv()); const fl = src[p++]; const o = { s, p: pa }; if (u.length) o.u = u; if (fl & 8) o.e = rv(); if (fl & 4) { const nn = rv(), ns = []; for (let i = 0; i < nn; i++) ns.push(rn()); o.n = ns; o.c = ns[0].c; o.k = ns[0].k; if (ns[0].b) o.b = ns[0].b; if (ns[0].h) o.h = ns[0].h; } else { o.c = rcode(); o.k = rc(); const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; } if (fl & 1) o.a = 1; if (fl & 2) o.w = 1; if (vr === 3 && (fl & 16)) o.x = rq(); return o; };',
-      '    const vr = rv(); if (vr !== 2 && vr !== 3) throw new RangeError("unsupported packed version");',
+      '    const rf = () => { const s = rv(), pa = rv(), un = rv(), u = []; for (let i = 0; i < un; i++) u.push(rv()); const fl = src[p++]; const o = { s, p: pa }; if (u.length) o.u = u; if (fl & 8) o.e = rv(); if (fl & 4) { const nn = rv(), ns = []; for (let i = 0; i < nn; i++) ns.push(rn()); o.n = ns; o.c = ns[0].c; o.k = ns[0].k; if (ns[0].b) o.b = ns[0].b; if (ns[0].h) o.h = ns[0].h; } else { o.c = rcode(); o.k = rc(); const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; } if (fl & 1) o.a = 1; if (fl & 2) o.w = 1; if (fl & 16) o.x = rq(); return o; };',
+      '    const vr = rv(); if (vr !== 4) throw new RangeError("unsupported packed version");',
     );
   } else {
     lines.push(
       '    const rf = () => { const s = rv(), pa = rv(), un = rv(), u = []; for (let i = 0; i < un; i++) u.push(rv()); const fl = src[p++]; const o = { s, p: pa }; if (u.length) o.u = u; if (fl & 8) o.e = rv(); if (fl & 4) { const nn = rv(), ns = []; for (let i = 0; i < nn; i++) ns.push(rn()); o.n = ns; o.c = ns[0].c; o.k = ns[0].k; if (ns[0].b) o.b = ns[0].b; if (ns[0].h) o.h = ns[0].h; } else { o.c = rcode(); o.k = rc(); const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; } if (fl & 1) o.a = 1; if (fl & 2) o.w = 1; return o; };',
-      '    if (rv() !== 2) throw new RangeError("unsupported packed version");',
+      '    if (rv() !== 4) throw new RangeError("unsupported packed version");',
     );
   }
   lines.push(

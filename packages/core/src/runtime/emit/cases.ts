@@ -35,26 +35,58 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
   if (features.hasMesh) {
-    add(
-      Op.MESH_JUMP,
-      `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd];
-       ${features.needsSlotRemap ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;' : ''}
-       f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
-    );
+    const remap = features.needsSlotRemap
+      ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
+      : '';
+    if (features.hasNodePool) {
+      add(
+        Op.MESH_JUMP,
+        `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd], _pv = f.nd;
+         const _nc = nd !== _pv ? _na(f.fid, nd) : c;
+         ${remap}
+         f.nd = nd; f.en = nn.e | 0; f.c = _nc; f.k = nn.k; c = _nc; k = nn.k;
+         if (nd !== _pv) _nr(f.fid, _pv);
+         pc = np;`,
+      );
+    } else {
+      add(
+        Op.MESH_JUMP,
+        `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd];
+         ${remap}
+         f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
+      );
+    }
   }
   if (features.hasChaos) {
-    add(
-      Op.CHAOS_JUMP,
-      `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
-       let _cs = s, _cr = _csa;
-       for (let _ci = 0; _ci < _ce.length; _ci++) {
-         const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
-         _cs = _cres.s; _cr = _cres.o;
-       }
-       const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn];
-       f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _ct.c; f.k = _ct.k; c = _ct.c; k = _ct.k;
-       pc = (_cr & 65535) % _ct.c.length;`,
-    );
+    if (features.hasNodePool) {
+      add(
+        Op.CHAOS_JUMP,
+        `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
+         let _cs = s, _cr = _csa;
+         for (let _ci = 0; _ci < _ce.length; _ci++) {
+           const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
+           _cs = _cres.s; _cr = _cres.o;
+         }
+         const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn], _pv = f.nd;
+         const _cc = _cn !== _pv ? _na(f.fid, _cn) : c;
+         f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _cc; f.k = _ct.k; c = _cc; k = _ct.k;
+         if (_cn !== _pv) _nr(f.fid, _pv);
+         pc = (_cr & 65535) % _cc.length;`,
+      );
+    } else {
+      add(
+        Op.CHAOS_JUMP,
+        `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
+         let _cs = s, _cr = _csa;
+         for (let _ci = 0; _ci < _ce.length; _ci++) {
+           const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
+           _cs = _cres.s; _cr = _cres.o;
+         }
+         const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn];
+         f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _ct.c; f.k = _ct.k; c = _ct.c; k = _ct.k;
+         pc = (_cr & 65535) % _ct.c.length;`,
+      );
+    }
   }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JGT, 'pc = s[c[pc+1]] > s[c[pc+2]] ? pc + 4 : c[pc+3];');
@@ -222,7 +254,7 @@ function emitClasses(add: Add, features: RuntimeFeatures): void {
 }
 
 function emitFrames(add: Add, features: RuntimeFeatures): void {
-  const { hasAsync } = features;
+  const { hasAsync, hasNodePool } = features;
 
   add(
     Op.SET_THIS,
@@ -241,7 +273,7 @@ function emitFrames(add: Add, features: RuntimeFeatures): void {
     Op.RET,
     `let v = s[c[pc+1]];
      if (f.ct !== void 0 && (v === null || (typeof v !== "object" && typeof v !== "function"))) v = f.ct;
-     fs.pop();
+     fs.pop();${hasNodePool ? ' _nr(f.fid, f.nd);' : ''}
      const ca = fs[fs.length - 1];
      if (ca === void 0) { ${hasAsync ? 'if (ex.cap !== null) { ex.cap.rs(v); return { k: 1 }; }' : ''} return { k: 0, v }; }
      ca.sl[f.rd] = v; f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,

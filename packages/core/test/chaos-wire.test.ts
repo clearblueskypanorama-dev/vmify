@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { compileMeshModule, compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
+import { sealProgramNodes } from '../src/runtime/pool.js';
 import type { VmProgram } from '../src/runtime/types.js';
 
 const SOURCE = `
@@ -32,32 +33,45 @@ function chaosProgram(): VmProgram {
   });
 }
 
-describe('packed wire v3', () => {
-  it('keeps version 2 when no function has chaos', () => {
+describe('packed wire v4', () => {
+  it('always writes version 4', () => {
     const program = compileModule(moduleOf(SOURCE), { fuse: true });
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(2);
+    expect(bytes[0]).toBe(4);
     expect(deserializeProgram(bytes)).toEqual(program);
   });
 
-  it('writes version 3 and round-trips the edge table', () => {
+  it('round-trips the chaos edge table at v4', () => {
     const program = chaosProgram();
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(3);
+    expect(bytes[0]).toBe(4);
     const restored = deserializeProgram(bytes);
     expect(restored).toEqual(program);
     expect(restored.functions.some((fn) => fn.chaos !== undefined)).toBe(true);
   });
 
-  it('keeps v2 payloads readable by the v3 reader', () => {
-    const legacy = serializeProgram(compileModule(moduleOf(SOURCE), { fuse: true }));
-    const restored = deserializeProgram(legacy);
-    expect(restored.functions.every((fn) => fn.chaos === undefined)).toBe(true);
+  it('round-trips sealed nodes at v4', () => {
+    const program = sealProgramNodes(chaosProgram());
+    const bytes = serializeProgram(program);
+    const restored = deserializeProgram(bytes);
+    expect(restored).toEqual(program);
+    expect(restored.functions.some((fn) => fn.nodes?.some((node) => node.sealed === true))).toBe(
+      true,
+    );
+  });
+
+  it('rejects pre-1.0 v2 and v3 payloads', () => {
+    const bytes = serializeProgram(chaosProgram());
+    for (const version of [2, 3]) {
+      const legacy = bytes.slice();
+      legacy[0] = version;
+      expect(() => deserializeProgram(legacy)).toThrow(RangeError);
+    }
   });
 
   it('rejects an unknown version', () => {
     const bytes = serializeProgram(chaosProgram());
-    bytes[0] = 4;
+    bytes[0] = 5;
     expect(() => deserializeProgram(bytes)).toThrow(RangeError);
   });
 

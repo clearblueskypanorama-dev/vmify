@@ -1,3 +1,5 @@
+import type { NodePool } from './pool.js';
+
 export interface VmBlockStart {
   readonly id: number;
   readonly offset: number;
@@ -49,6 +51,8 @@ export interface VmNodeCode {
   readonly permutation?: readonly number[];
   /** `INV-C1` chained digest for this node. */
   readonly digest?: number;
+  /** True when `code` is stored sealed and must be unsealed on spawn (`M2.4`). */
+  readonly sealed?: boolean;
 }
 
 export interface VmFunction {
@@ -117,6 +121,11 @@ export interface VmRunOptions {
   globals?: Record<string, unknown>;
   /** Script-level lexical environment for top-level `let`/`const`/`class`. */
   globalLexical?: Map<string, GlobalCell>;
+  /**
+   * Optional node pool injection (`M2.4`). Omit to create a fresh pool for this
+   * call when the program has sealed nodes.
+   */
+  pool?: NodePool;
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -147,6 +156,8 @@ export interface VmClassInstance {
 
 export interface Frame {
   fn: VmFunction;
+  /** Index of `fn` in `program.functions`, used as the pool key prefix. */
+  fnId: number;
   /** Active mesh node; index into `fn.nodes`. Always 0 for single-node code. */
   nodeIndex: number;
   /** Active node's code words, cached so transfers do not re-resolve the node. */
@@ -210,6 +221,8 @@ export interface RuntimeContext {
   globals: Record<string, unknown>;
   globalLexical: Map<string, GlobalCell>;
   slotKind: SlotKind;
+  /** Present only when the program carries sealed mesh nodes or a pool was injected. */
+  pool?: NodePool;
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

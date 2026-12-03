@@ -59,6 +59,7 @@ export function serializeFunction(fn: VmFunction): string {
             nodeFields.push(`y:[${node.permutation.join(',')}]`);
           }
           if (node.digest !== undefined) nodeFields.push(`d:${String(node.digest)}`);
+          if (node.sealed === true) nodeFields.push('l:1');
           if (node.blocks.length > 0) nodeFields.push(serializeBlocks(node.blocks));
           if (node.handlers.length > 0) nodeFields.push(serializeHandlers(node.handlers));
           return `{${nodeFields.join(',')}}`;

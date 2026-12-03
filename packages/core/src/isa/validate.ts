@@ -1,4 +1,5 @@
 import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import { plainNodeCodes } from '../runtime/pool.js';
 import {
   Op,
   type OpDefinition,
@@ -61,10 +62,12 @@ export function validateProgram(
   const issues: ValidationIssue[] = [];
   program.functions.forEach((fn, fnId) => {
     checkFunctionShape(fn, fnId, issues);
+    const codes =
+      fn.nodes !== undefined && fn.nodes.length > 0 ? plainNodeCodes(fn, fnId) : undefined;
     const views: CodeView[] =
       fn.nodes !== undefined && fn.nodes.length > 0
         ? fn.nodes.map((node, nodeIndex) => ({
-            code: node.code,
+            code: codes![nodeIndex]!,
             consts: node.consts,
             blocks: node.blocks,
             handlers: node.handlers,

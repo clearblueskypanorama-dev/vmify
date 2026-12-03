@@ -16,6 +16,7 @@ export interface FrameEmitOptions {
 export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions): string[] {
   const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, needsSlotRemap, hasIntegrity } =
     features;
+  const hasNodePool = features.hasNodePool;
   const lines: string[] = [];
 
   if (needsSlotRemap) {
@@ -27,6 +28,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
   lines.push('  const _mf = (id, a, rd, tv, cells, ct, hm, cc) => {');
   lines.push('    const fn = _P[id], g = fn.n ? fn.n[0] : fn;');
   if (hasIntegrity) lines.push('    if (fn.n !== void 0 && _V[id] === 0) _vf(id);');
+  if (hasNodePool) lines.push('    const _gc = fn.n !== void 0 ? _na(id, 0) : g.c;');
   lines.push('    const sl = new Array(fn.s).fill(void 0);');
   lines.push('    const cp = Math.min(a.length, fn.p);');
   if (hasPermutation) {
@@ -42,7 +44,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
     );
   }
   lines.push(
-    `    return { fn, sl, pc: 0, c: g.c, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''} };`,
+    `    return { fn, sl, pc: 0, c: ${hasNodePool ? '_gc' : 'g.c'}, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''}${hasNodePool ? ', fid: id' : ''} };`,
   );
   lines.push('  };');
 
@@ -96,8 +98,11 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
             ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
             : '';
         const engine = hasEngines ? 'f.en = nn.e | 0;' : '';
+        const transfer = hasNodePool
+          ? `if (nd !== f.nd) { const _nc = _na(f.fid, nd), _pv = f.nd; ${remap} f.nd = nd; ${engine} f.c = _nc; f.k = nn.k; c = _nc; k = nn.k; _nr(f.fid, _pv); }`
+          : `${remap} f.nd = nd; ${engine} f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k;`;
         lines.push(
-          `          if (h !== void 0) { if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; ${remap} f.nd = nd; ${engine} f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
+          `          if (h !== void 0) { if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; ${transfer} } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
         );
       } else {
         lines.push(
@@ -109,6 +114,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
       }
     }
     lines.push('          fs.pop();');
+    if (hasNodePool) lines.push('          _nr(f.fid, f.nd);');
     lines.push('          const ca = fs[fs.length - 1];');
     lines.push('          if (ca === void 0) {');
     if (hasAsync) {
@@ -131,18 +137,38 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
 /** Resume plumbing for async calls: settle, store the result, re-enter. */
 export function emitAsyncSupport(features: RuntimeFeatures): string[] {
   if (!features.hasAsync) return [];
+  const pool = features.hasNodePool;
+  if (!pool) {
+    return [
+      '  const _sr = (ctx, r) => { Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };',
+      '  const _ra = (ctx, r, ok, v) => {',
+      '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
+      '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
+      '    catch (e) { r.cap.rj(e); }',
+      '  };',
+      '  const _sa = (ctx, id, a, cells, tv, hm) => {',
+      '    let rs, rj; const p = new Promise((a1, a2) => { rs = a1; rj = a2; });',
+      '    const cap = { p, rs, rj };',
+      '    try { const o = _dr(ctx, { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap }); if (o.k === 2) _sr(ctx, o.r); }',
+      '    catch (e) { rj(e); }',
+      '    return p;',
+      '  };',
+    ];
+  }
   return [
     '  const _sr = (ctx, r) => { Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };',
     '  const _ra = (ctx, r, ok, v) => {',
     '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
+    '    r.f.c = _ne(r.f.fid, r.f.nd);',
     '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
-    '    catch (e) { r.cap.rj(e); }',
+    '    catch (e) { _re(r.fs); r.cap.rj(e); }',
     '  };',
     '  const _sa = (ctx, id, a, cells, tv, hm) => {',
     '    let rs, rj; const p = new Promise((a1, a2) => { rs = a1; rj = a2; });',
     '    const cap = { p, rs, rj };',
-    '    try { const o = _dr(ctx, { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap }); if (o.k === 2) _sr(ctx, o.r); }',
-    '    catch (e) { rj(e); }',
+    '    const ex = { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap };',
+    '    try { const o = _dr(ctx, ex); if (o.k === 2) _sr(ctx, o.r); }',
+    '    catch (e) { _re(ex.fs); rj(e); }',
     '    return p;',
     '  };',
   ];
@@ -157,7 +183,12 @@ export function emitEntryPoint(features: RuntimeFeatures): string[] {
   if (features.hasAsync) {
     lines.push('    if (_P[id].a) return _sa(ctx, id, args, [], tv, void 0);');
   }
-  lines.push('    return _dr(ctx, { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null }).v;');
+  if (features.hasNodePool) {
+    lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
+    lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
+  } else {
+    lines.push('    return _dr(ctx, { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null }).v;');
+  }
   lines.push('  };');
   return lines;
 }

@@ -14,6 +14,7 @@ import {
 import { assertNever, blockIdAt, handlerAt, totalInstructions } from './handlers.js';
 import { runChaosHop } from './chaos/index.js';
 import { verifyProgramIntegrity } from './integrity.js';
+import { NodePool, programHasSealedNodes, releaseExecution } from './pool.js';
 import { Op, type Opcode } from './isa.js';
 import { remapSlots } from './slots.js';
 import {
@@ -137,6 +138,9 @@ export function runVm(
   options: VmRunOptions = {},
 ): unknown {
   verifyProgramIntegrity(program);
+  const pool =
+    options.pool ??
+    (programHasSealedNodes(program) ? new NodePool(program) : undefined);
   const context: RuntimeContext = {
     program,
     maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
@@ -145,16 +149,20 @@ export function runVm(
     globals: options.globals ?? (globalThis as unknown as Record<string, unknown>),
     globalLexical: options.globalLexical ?? new Map<string, GlobalCell>(),
     slotKind: options.slotKind ?? 'general',
+    ...(pool === undefined ? {} : { pool }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
     return startAsync(context, entryFnId, args, [], undefined);
   }
-  const outcome = drive(context, {
-    frames: [makeFrame(context, entryFnId, args, -1)],
-    capability: null,
-  });
-  if (outcome.kind === 'return') return outcome.value;
+  const frames = [makeFrame(context, entryFnId, args, -1)];
+  try {
+    const outcome = drive(context, { frames, capability: null });
+    if (outcome.kind === 'return') return outcome.value;
+  } catch (error) {
+    releaseExecution(pool, frames);
+    throw error;
+  }
   throw new TypeError('the VM entry function suspended unexpectedly');
 }
 
@@ -186,6 +194,12 @@ function makeFrame(
   const copied = Math.min(fnArgs.length, fn.paramCount);
   const entry = fn.nodes?.[0];
   const permutation = entry?.permutation;
+  const entryCode =
+    entry === undefined
+      ? fn.code
+      : context.pool === undefined
+        ? entry.code
+        : context.pool.acquire(fnId, 0);
   for (let i = 0; i < copied; i++) {
     slots[permutation === undefined ? i : permutation[i]!] = fnArgs[i]!;
   }
@@ -196,8 +210,9 @@ function makeFrame(
   }
   return {
     fn,
+    fnId,
     nodeIndex: 0,
-    code: entry?.code ?? fn.code,
+    code: entryCode,
     consts: entry?.consts ?? fn.consts,
     slots,
     pc: 0,
@@ -256,21 +271,27 @@ function drive(
 
   /** Switches `target` to another mesh node and re-binds the frame cursor. */
   const switchNode = (target: Frame, index: number): void => {
+    if (index === target.nodeIndex) return;
+    const pool = context.pool;
     const node = target.fn.nodes?.[index];
     if (node === undefined) {
       throw new RangeError(`Unknown mesh node ${String(index)}`);
     }
-    const previous = target.fn.nodes?.[target.nodeIndex];
+    const previousIndex = target.nodeIndex;
+    const previous = target.fn.nodes?.[previousIndex];
     const remapped = remapSlots(target.slots, previous?.permutation, node.permutation);
+    const nextCode =
+      pool === undefined ? node.code : pool.acquire(target.fnId, index);
     if (remapped !== target.slots) {
       target.slots = remapped;
       slots = remapped;
     }
     target.nodeIndex = index;
-    target.code = node.code;
+    target.code = nextCode;
     target.consts = node.consts;
-    code = node.code;
+    code = nextCode;
     consts = node.consts;
+    if (pool !== undefined) pool.release(target.fnId, previousIndex);
   };
 
   for (;;) {
@@ -862,15 +883,24 @@ function drive(
             if (target.code.length === 0) {
               throw new RangeError(`Empty chaos target node ${String(targetIndex)}`);
             }
+            const previousIndex = frame.nodeIndex;
+            const pool = context.pool;
+            const crossNode = targetIndex !== previousIndex;
+            const nextCode = !crossNode
+              ? frame.code
+              : pool === undefined
+                ? target.code
+                : pool.acquire(frame.fnId, targetIndex);
             // The final hop already left slots in the target node's layout, so
             // this transfer deliberately skips `switchNode`'s remap.
             frame.slots = moved;
             slots = moved;
             frame.nodeIndex = targetIndex;
-            frame.code = target.code;
+            frame.code = nextCode;
             frame.consts = target.consts;
-            code = target.code;
+            code = nextCode;
             consts = target.consts;
+            if (pool !== undefined && crossNode) pool.release(frame.fnId, previousIndex);
             pc = (route & 0xffff) % target.code.length;
             break;
           }
@@ -934,6 +964,7 @@ function drive(
               if (!objectLike) value = frame.constructTarget;
             }
             frames.pop();
+            context.pool?.release(frame.fnId, frame.nodeIndex);
             const caller = frames[frames.length - 1];
             if (caller === undefined) {
               if (execution.capability !== null) {
@@ -1203,6 +1234,7 @@ function drive(
           break;
         }
         frames.pop();
+        context.pool?.release(frame.fnId, frame.nodeIndex);
         const caller = frames[frames.length - 1];
         if (caller === undefined) {
           if (execution.capability !== null) {
@@ -1247,6 +1279,9 @@ function resumeAsync(
     // try/catch handlers can see them.
     record.frame.pc = record.awaitPc;
   }
+  if (context.pool !== undefined && record.frame.fn.nodes !== undefined) {
+    record.frame.code = context.pool.ensureNode(record.frame.fnId, record.frame.nodeIndex);
+  }
   const execution: Execution = { frames: record.frames, capability: record.capability };
   try {
     const outcome = fulfilled
@@ -1254,6 +1289,7 @@ function resumeAsync(
       : drive(context, execution, { value });
     if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
   } catch (error) {
+    releaseExecution(context.pool, record.frames);
     record.capability.reject(error);
   }
 }
@@ -1278,11 +1314,12 @@ function startAsync(
     reject = rejectFn;
   });
   const capability: AsyncCapability = { promise, resolve: resolve!, reject: reject! };
+  const frames = [makeFrame(context, fnId, fnArgs, -1, thisVal, cells, undefined, home)];
   try {
-    const frame = makeFrame(context, fnId, fnArgs, -1, thisVal, cells, undefined, home);
-    const outcome = drive(context, { frames: [frame], capability });
+    const outcome = drive(context, { frames, capability });
     if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
   } catch (error) {
+    releaseExecution(context.pool, frames);
     capability.reject(error);
   }
   return promise;

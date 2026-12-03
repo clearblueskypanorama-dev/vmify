@@ -136,7 +136,7 @@ interface CallFrame {
 
 `StackBackend`가 소유한 노드(엔진 id `4`)는 `CallFrame.stack`을 **노드 로컬 스크래치**로만 사용한다. 상세 계약은 [IR.md](./IR.md) §4.15와 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)을 따른다.
 
-1. **지연 생성**: 스택 노드의 첫 스택 op에서 `stack = []`를 할당한다. 레지스터 노드 프레임은 `stack`을 갖지 않는다.
+1. **지연 생성**: 스택 노드의 첫 스택 op에서 `stack = []`를 할당한다. 레지스터 노드 프레임은 `stack`을 갖지 않는다. `hasStack`은 사용 opcode에 스택 op가 있거나 어느 노드/함수의 `engine === 4`일 때만 참이며, false인 번들은 `stack` 필드·헬퍼를 방출하지 않는다.
 2. **경계 높이 0**: 스케줄러는 모든 `terminator` 앞에서 스택을 슬롯으로 비운다. 따라서 `MESH_JUMP`/`CHAOS_JUMP`/교차 `catch`/`AWAIT`/`RET`에서 스택 값을 다음 노드나 재개 프레임으로 전달하지 않는다.
 3. **예외 리셋**: 표현식 중간 예외로 남은 항목이 핸들러 실행을 오염시키지 않도록 `catch` 진입과 노드 전이에서 `stack.length = 0`을 수행한다. 두 런타임(`runVm`·standalone)은 동일하게 구현한다.
 4. **검사 경계**: 런타임은 underflow/overflow를 검사하지 않는다(신뢰된 빌드 산출물). `StackBackend`의 정적 높이 검증·비용 모델을 통과한 노드만 엔진 4로 방출하며, 실패 시 노드 단위로 `RegisterBackend`에 폴백한다.

@@ -194,10 +194,11 @@ IR Bytecode → Compact Varint 직렬화
    - 폴백은 시드 무관·결정적이어야 하며, 픽스처별 **스택 채택 노드/전체 후보 노드**와 폴백 사유를 보고한다. 채택률 0이면 게이트 실패다.
 2. **스택 불변식**:
    - 모든 스택 노드의 기본 블록 경계·비화이트리스트 op·terminator 앞에서 **높이 0**임을 정적 검증한다. 최대 깊이 `64` 초과는 폴백이다.
-   - 다중 사용 슬롯 소비(`slotReads > 1`의 즉시 물질화), 중복 피연산자(`obj[obj]`, `a[a] = a`, `arr.push(arr)`), `LOAD_CONST → PUSHC` 퓨전 및 보류 상수 물질화, `IN_S`의 `(obj, key)` pop 순서를 단위 테스트로 고정한다.
+   - 다중 사용 슬롯 소비(`slotReads > 1`의 즉시 물질화), 중복 피연산자(`obj[obj]`, `a[a] = a`, `arr.push(arr)`), `CONST → PUSHC` 퓨전 및 보류 상수 물질화, `IN_S`의 `(obj, key)` pop 순서를 단위 테스트로 고정한다.
    - `AWAIT` 포함 노드·비동기 함수는 후보에서 제외한다. 화이트리스트 밖 데이터 op는 레지스터 형태로 혼합한다.
    - `catch` 진입·`MESH_JUMP`/`CHAOS_JUMP`/교차 `catch`/`RET`에서 스택 리셋을 단정한다. 표현식 중간 예외 후 다음 핸들러가 정상 동작해야 한다.
 3. **런타임·직렬화**:
+   - 신규 9종 opcode가 `IrOp` → `Assembler` → `register.ts` → 참조 `runVm`/standalone emitter까지 모두 처리되고, `emitter-parity` 커버리지 예외가 `LEN`/`LOAD_IDX`뿐인지 확인한다.
    - `π_k`가 `PUSH`/`POP` 슬롯 피연산자에 적용되고, 스택 노드의 교차 전이·`CALL` 복귀가 슬롯만 리맵하는지 확인한다.
    - sealed/packed/literal, `NodePool` LRU·Wipe·재스폰, `INV-C1` 체인에서 스택 노드가 레지스터 노드와 동일하게 동작해야 한다.
 4. **크기·속도**:

@@ -128,7 +128,7 @@ interface CallFrame {
 `vmify`는 같은 ISA를 **두 번** 구현한다: 인프로세스 `runVm`(타입드 `switch`)과 문자열로 방출되는 standalone 런타임(`emitStandaloneRuntime`). 둘은 독립 구현이므로 다음을 계약으로 고정한다(`M2.0` 보완).
 
 1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·`CHAOS_JUMP`(`M2.3`)·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
-2. **전역 접근의 대칭성**: standalone 런타임은 `run(id, args, this, env)`의 `env`를 `runVm`의 `globals` 옵션과 동일하게 취급한다. `LOAD_GLOBAL`은 `env` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다.
+2. **전역·`env` 접근의 대칭성**: `env`는 `globals`와 달리 **확정된 외부 렉시컬 바인딩의 라이브 접근자**다. `LOAD_GLOBAL`은 `env` own-property → `globalLexical`/`globals` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다. 불변 `env` 항목(`assignable: false`)에 대한 쓰기는 strict 여부와 무관하게 `TypeError("Assignment to constant variable.")`이며, `runVm`의 대응물은 `globalLexical`의 `const` 셀이다. 두 런타임은 이 의미를 동일하게 구현한다.
 3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
 4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, 비혼돈 경로(`MESH_JUMP`·교차 `catch`)에서는 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `M2.3` 혼돈 활성 함수에서는 `CHAOS_JUMP` 트램펄린이 `π_A → π_B` 슬롯 리맵과 프레임 커서 재바인딩을 일괄 수행한다(§6). `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
 
@@ -143,9 +143,9 @@ interface CallFrame {
 | **`fn.name`** | 원본 함수명 보존 (`Object.defineProperty` 또는 기명 스텁) | 옵션 `preserveMetadata`에 따름 (기본 `false`) |
 | **`fn.length`** | 원본 필수 파라미터 개수(기본값/rest 이전) 보존 | 옵션 `preserveMetadata`에 따름 (기본 `false`) |
 | **`fn.toString()`** | **원본 소스 미노출 (의도적 비동등)** — 최소 스텁 본문 반환 | 동일 (원본 소스 미노출) |
-| **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존 | 동일 |
+| **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존. 불변 외부 바인딩 쓰기는 `TypeError("Assignment to constant variable.")` | 동일 |
 | **`Error.stack`** | **비동등 허용 (설계상 의도)** — 내부 VM 프레임 노출 | 동일 |
-| **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 | 동일 |
+| **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 (`M2.5` 양방향 `env` 브릿지: `configurable: false, enumerable: true`, `assignable` 분류, 인플레이스 스텁 생성, [IR.md §4.14](./IR.md)) | 동일 |
 | **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | 동일. `allowPreludeHop`은 아직 미구현이라 `true` 전달 시 `throw`한다(§3.1) |
 
 ---
@@ -155,6 +155,7 @@ interface CallFrame {
 - **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다.
 - **`preset`**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다.
 - **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
+- **strictness (`M2.5`)**: selective 타깃은 원본 `sourceType`과 무관하게 항상 strict 모듈로 lowering된다. 따라서 sloppy 스크립트의 조용한 쓰기 실패(예: 명명 함수식 이름 대입)와 `this` 박싱은 보존되지 않으며, `M2.5` `env` 브릿지 계약은 **ESM과 `"use strict"` 스크립트** 범위다.
 
 ---
 

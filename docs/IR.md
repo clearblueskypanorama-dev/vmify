@@ -171,13 +171,14 @@ export interface ExceptionEntry {
    - 기준 케이스:
      - 기본 캡처: `const a = []; for (let i = 0; i < 3; i++) a.push(() => i); a.map(f => f())` → `[0, 1, 2]`
      - 본문 변이 + `continue`: `const a = []; for (let i = 0; i < 4; i++) { a.push(() => i); if (i === 1) { i = 2; continue; } } a.map(f => f())` → `[0, 2, 3]`
-4. **네이티브 ↔ VM 클로저 경계 단계적 지원 (`P2-9`)**:
+4. **네이티브 ↔ VM 클로저 경계 단계적 지원 (`P2-9`, `M2.5` 확정)**:
    - **Phase 1**: VM 내부 중첩 클로저(읽기/쓰기) + 외부 네이티브 변수의 **읽기 전용 캡처**(또는 `mode: 'full'` 전체 파일 가상화).
-   - **Phase 2 (`M2.5`)**: 선택적 가상화(`"use vmify"`)에서 외부 네이티브 `let`/`var`를 읽고 쓸 때 바깥 코드를 AST 리라이트하는 대신 스텁이 **`{ get x() { return x; }, set x(v) { x = v; } }`** 라이브 브릿지를 `env`로 전달한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5):
+   - **Phase 2 (`M2.5`, 상세: §4.14)**: 선택적 가상화(`"use vmify"`)에서 외부 네이티브 `let`/`var`를 읽고 쓸 때 바깥 코드를 AST 리라이트하는 대신 스텁이 **`Object.defineProperties(Object.create(null), { x: { get() { return x; }, set(__v) { x = __v; }, enumerable: true, configurable: false } })`** 라이브 브릿지를 `env`로 전달한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5):
      - **`ScopeGraph` 확정 바인딩 전용**: `env`는 스코프 분석(`ir/scope.ts`)이 **외부 렉시컬 바인딩으로 확정한 이름에만** 사용한다. 미해결 식별자는 `env`를 거치지 않고 기존 전역/샌드박스 경로(`LOAD_GLOBAL`/`TYPEOF_GLOBAL`/`STORE_GLOBAL`)로 보내 `ReferenceError` 및 `typeof undeclared === "undefined"` 시맨틱을 보존한다.
-     - **`delete` / `in` / `for-in` 경계**: `strict` 모드에서 식별자 `delete x`는 문법 에러이며 `in`/`for-in`은 객체 프로퍼티 연산이므로 `env` 접근자 객체 자체가 사용자 코드에 노출되지 않는다.
-     - **명시적 미지원 및 거부**: 선택적 가상화 대상 내부에서 **외부 함수의 `arguments` 캡처**, 외부 `var` 호이스팅 재선언 충돌, `with`·직접 `eval`은 명시적 미지원으로 규정하고 `selector.ts` 및 lowering에서 거부한다.
-     - **`const` 쓰기 보호**: 외부 `const` 바인딩은 getter 전용으로 전달해 쓰기 시 strict `TypeError`가 발생하는 것을 테스트로 고정한다.
+     - **불변 바인딩 쓰기 보호 (`A6`)**: `const`, `import`, strict `arguments`, `function-name` 스코프의 명명 함수식 이름, `class` 스코프의 클래스 본문 내부 이름은 **`assignable: false`**(getter 전용, `configurable: false, enumerable: true`)로 전달해 쓰기 시 `TypeError("Assignment to constant variable.")`를 유지한다. 외부 `class Foo {}` 선언 자체(`scope.kind !== 'class'`)는 `let`-like로 `assignable: true`다.
+     - **불투명 값 전달 (`arguments` / `this`, `A1`)**: ESM은 항상 strict이므로 외부 함수의 `arguments`(화살표 타깃이 캡처하는 경우)는 비앨리어싱 객체이며 `arguments.callee`는 네이티브도 `TypeError`다. 거부하지 않고 **읽기 전용 불투명 값**(`assignable: false`)으로 전달한다. 외부 `arguments`를 캡처하는 화살표 타깃은 `function __vmify_factory()` 대신 `const __vmify_factory = () => (${stripped});` 형태로 lowering해 `fn1`/`fn2` 인덱스를 보존한다(외부 `this`는 `isArrow` creation-time `thisVal` 경유로 동일).
+     - **`delete` / `in` / `for-in` 경계 (`A2`)**: `configurable: false, enumerable: true`로 정의해 접근자 삭제 시 strict `TypeError`를 보장하며, `env` 객체 자체는 사용자 코드에 노출되지 않는다.
+     - **명시적 미지원 및 거부**: 외부 `var` 호이스팅 재선언 충돌, 타깃 범위를 감싸는 `with` 문·타깃 서브트리의 직접 `eval(...)` 호출은 명시적 미지원으로 규정하고 `selector.ts` 및 lowering에서 거부한다(모듈 다른 위치의 `with`는 거부하지 않는다).
 
 ### 4.5 스코프 분석 산출물 (`ir/scope.ts`)
 
@@ -447,6 +448,56 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    2. **LRU `fill(0)` Wipe & 재스폰**: `maxResidentNodes = 1~2` + `nodeCount = 6..12`에서 퇴거된 `Uint16Array` 참조가 전부 `0`으로 덮임을 단정 + 재진입 시 재스폰·네이티브 동등성 확인 + 자기 점프(`target === prev`) 무퇴거 확인.
    3. **Soft-Cap & 비동기/예외 Pin 무누수**: `Promise.all` 다중 `await` 정지(`> maxResidentNodes` 노드 동시 핀)에서 `softCapOverflows > 0`, 핀된 노드 퇴거 `0`, 전체 정산(resolve 및 reject 경로 모두) 후 `totalPins === 0`; 재귀·예외 언와인드·네이티브 콜백 재진입·`releaseExecution` 중단 경로 후 `totalPins === 0`.
    4. **패리티·무결성·크기**: `runVm`↔standalone(literal+packed) 패리티(단일 `NodePool` + `Map.prototype` 패치 내성 포함), 실링 암호문 1비트 변조 시 `_vf` `RangeError`, v4 리더의 구버전(`v2`/`v3`) 거부, `fast` literal golden SHA-256 불변(`fast` packed golden은 `v4` 1바이트 헤더 갱신 후 재고정), `balanced ≤ 10 KB` / `hardened ≤ 20 KB`.
+
+### 4.14 `M2.5` 양방향 `env` 브릿지 및 `G-2` 종결 계약 (`P2-9`, `D15`~`D17` 확정)
+
+> **상태**: 설계 확정 — **미구현(`M2.5` 착수 시 반영)**. 계약 범위는 **ESM(항상 strict)과 `"use strict"` 스크립트**다. sloppy 스크립트는 selective 타깃을 strict 모듈로 lowering하므로 조용한 쓰기 실패와 `this` 박싱이 보존되지 않는다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §3.1).
+
+1. **외부 바인딩 쓰기 분류 및 불투명 값 전달 (`A1`, `A6`)**:
+   - `frontend/selector.ts`는 `ScopeGraph`에서 타깃 서브트리 외부에 선언된 확정 바인딩(`ref.bindingId !== null && !subtree.has(binding.scopeId)`)을 수집한다.
+   - **불변(`assignable: false`) 판정**:
+     ```ts
+     const scope = scopesById.get(binding.scopeId)!;
+     const readOnly =
+       binding.kind === 'const' ||
+       binding.kind === 'import' ||
+       (binding.kind === 'arguments' && scope.strict) ||
+       scope.kind === 'function-name' ||
+       scope.kind === 'class';
+     const assignable = !readOnly;
+     ```
+     - `import` 바인딩 쓰기는 파스 오류가 아니라 런타임 `TypeError: Assignment to constant variable.`이다(V8 확인). `const`도 sloppy에서 동일하게 던진다.
+     - `arguments`는 **strict에서만 불변**이다. ESM/strict에서 `arguments = ...`는 SyntaxError이고, sloppy에서는 정상 대입이므로 `scope.strict` 조건을 둔다.
+     - 외부 `class Foo {}` 선언(`scope.kind !== 'class'`)은 `let`-like로 `assignable: true`, 클래스 본문 내부의 자체 이름(`scope.kind === 'class'`)은 `function-name`과 함께 `assignable: false`로 묶는다(`A6`).
+   - **`arguments` / `this` 불투명 값 전달 (`A1`)**: 화살표 타깃이 외부 네이티브 함수의 `arguments`를 캡처하면 거부하지 않고 `assignable: false` 불투명 값으로 전달한다. `standaloneSource`가 `function __vmify_factory()`로 감싸면 팩토리 자신의 `arguments` 바인딩이 캡처를 오염시키므로, 외부 `arguments`를 캡처하는 **화살표 타깃 전용**으로 **`const __vmify_factory = () => (${stripped});` 형태를 고정**한다. 이 형태는 `fn0`(모듈) / `fn1`(화살표 팩토리) / `fn2`(타깃) 인덱스를 유지해 `mergeSelectivePrograms`의 `sub.functions[2]` 불변식을 보존하며, 감싸지 않는 "최상위 화살표" 형태는 타깃을 `fn1`로 옮기므로 금지한다. `arguments`는 별도 특례 없이 `_lg(ctx, "arguments")`의 own-property 조회로 해석하고, env에 없으면 기존 전역 경로가 `ReferenceError`를 던진다(모듈 최상위 `arguments` 보존). `this`는 `isArrow` creation-time `thisVal` 경로를 유지한다. 필수 테스트: `arguments`+`this` 동시 캡처, 중첩 화살표, `callee` `TypeError`, 모듈 최상위 `arguments` `ReferenceError`.
+   - **명시적 거부 (`UnsupportedSyntaxError`)**: `with`는 `ScopeDiagnostic`에 `end`를 추가해 **타깃 범위를 감싸는 `WithStatement`만** 거부한다(모듈 다른 위치의 `with`로 과잉 거부하지 않는다). 직접 `eval(...)` 호출(`callee.type === 'Identifier' && callee.name === 'eval'`)은 타깃 서브트리에서만 거부한다. 동일 스코프 내 중복 `var` 재선언 충돌은 기존 Phase 1 규칙을 유지한다.
+
+2. **`env` 접근자 서술자, 이름 충돌 단일 소스, 인플레이스 생성 (`A2`, `A3`, `A4`)**:
+   - **접근자 서술자 (`A2`)**: 스텁이 생성하는 `env` 객체는 반드시 `Object.defineProperties(Object.create(null), { ... })`로 생성하며 모든 항목에 **`enumerable: true, configurable: false`**를 부여한다(`delete env.x`가 strict에서 `TypeError`를 던지도록 보장하고 `Object.prototype` 충돌을 차단). `assignable: true`면 `get() { return x; }, set(__v) { x = __v; }`, `assignable: false`면 `get() { return x; }`만 정의한다. **`writable`은 접근자 서술자 필드가 아니므로 방출하지 않는다**(`assignable`은 스키마 플래그 이름일 뿐이다).
+   - **불변 쓰기 실패 (`A6`)**: `_sg`와 `storeGlobalValue`는 `env`/`globalLexical`의 불변 바인딩 쓰기에 대해 strict 여부와 무관하게 `TypeError("Assignment to constant variable.")`를 던진다(sloppy에서도 네이티브가 던진다). 현재 `_sg`의 `&& st` 게이트와 `"Cannot assign to read only property"` 메시지는 교체 대상이다.
+   - **env 생성 시점 결정**: env 객체는 **스텁 호출마다** 생성한다. 선언 타깃은 `export`/호이스팅/인플레이스 치환을 보존해야 해서 IIFE로 감쌀 수 없고, 표현식·화살표만 호이스팅하면 코드 형태가 둘로 갈라져 크기·검증 비용이 늘어난다. getter는 라이브이므로 정확성은 동일하고 비용은 캡처를 가진 타깃에만 국한된다. 후속 최적화는 `A4` 불변식을 깨지 않는 범위에서 별도 결정한다.
+   - **이름 충돌 단일 소스 (`A3`)**: 예약 집합을 두 개로 분리한다.
+     - `STUB_LOCAL_RESERVED = { "__a", "__v" }` + `_0.._n` 파라미터 패턴: 스텁 본문에서 실제로 캡처 이름을 가릴 수 있는 이름이다. `buildStub`은 파라미터명·화살표 rest명·setter 인자명을 생성할 때 **`capturedOuter` 이름 집합과 이 집합의 합집합을 피한다.**
+     - `TOP_LEVEL_RUNTIME_BINDINGS = { "__vmify_run" }`: 삽입되는 런타임의 최상위 바인딩이다. `synthesizeFromIR`는 모듈 최상위 바인딩과 충돌하면 결정적 접미사(`__vmify_run_1` 등)로 이름을 유도해 스텁과 런타임에 동일하게 사용한다.
+     - 런타임 IIFE 내부 식별자(`_P`, `_u`, `_mf` 등)는 스텁과 다른 스코프이므로 예약 집합에서 제외한다(목록 비대화·드리프트 방지).
+   - **인플레이스 스텁 생성 (`A4`)**: `buildStub`은 `"use vmify"` 타깃을 **원본 소스의 렉시컬 캡처 지점(예: `for (let)` 루프 본문)에서 인플레이스로 치환**하며, 스텁이나 `env` 객체를 상위 함수 프롤로그로 호이스팅하지 않는다. 현재 구현을 회귀 테스트로 고정하며, `for (let)` 반복별 바인딩 신선도를 보장한다.
+
+3. **`PreparedModule` 스키마 v2 (`D15` = (a), Pre-1.0 단일 스키마)**:
+   - `PreparedTarget`의 `capturedOuterNames: string[]`를 **`capturedOuter: { name: string; assignable: boolean }[]`**로 교체한다(`kind` 등 예약 필드는 넣지 않는다). `name` 오름차순으로 정렬해 JSON 왕복 결정성을 유지한다.
+   - `PreparedModule.schemaVersion`을 **`2`**로 올리고, `synthesizeFromIR`는 `schemaVersion !== 2`(구 `schemaVersion: 1` 포함) 입력을 즉시 `RangeError`로 거부한다(Pre-1.0 단일 버전 정책).
+
+4. **`G-2` 3축 최종 종결 계약 (`D16` = (a), `D17` = (a), [BENCH_GATES.md](./BENCH_GATES.md) §3.4·§4)**:
+   - **기본 `K` 확정 (`D16`)**: 기본 `K`는 아키타입 수(`balanced` `3`, `hardened` `4`)를 유지하고 `nodeCount` 상한(`16`/`32`)으로 옵트인 확장한다. 기본 설정(`K=3/4 ≤ maxResidentNodes 4`)에서는 퇴거가 발생하지 않으므로, 기본 프리셋의 "Cold 노드 평문 비상주" 보장은 **미방문 노드에 한정**된다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5). LRU 경로는 **`nodeCount = 8..12` LRU 퇴거·Wipe·재스폰 테스트를 CI 필수 게이트로 고정**한다.
+   - **축 ① 시맨틱 (`A5` 포함)**: 양방향 `let`/`var`/복합할당/구조분해 대입/`export let` live binding/네이티브 `for (let)`/반환 클로저·`async` 후속 쓰기/`const`·`import`·`class` 내부 이름·`function-name` 쓰기 `TypeError`(strict 기준)/화살표 외부 `arguments`·`this` 값 전달/**외부 바인딩 TDZ 읽기·`typeof TDZ` `ReferenceError` 및 미해결 전역 `ReferenceError`·`typeof undeclared === "undefined"`(`A5`)**/섀도잉 충돌(`_0`, `v`, `__a`)/`__vmify_run` 최상위 충돌 회피/`with`·직접 `eval` 거부 + 메쉬 `for (let)` 캡처 회귀.
+   - **축 ② 성능·크기**: [BENCH_GATES.md](./BENCH_GATES.md) §3.4의 `k-int-hash`/`k-array-scan` 회귀 임계값, `synthesizeFromIR` 20-시드 `p50`/`p95`, selective 스텁 크기 픽스처, 4픽스처 크기 게이트 및 팽창 배수. 현재 `packages/bench`에 프리셋 측정 경로가 없으므로 **측정 하네스 추가를 M2.5 산출물로 포함**하고, 임계값은 1차 실측 후 고정한다(§3.4의 `balanced`/`p95` 값은 잠정치).
+   - **축 ③ 정적 저항성 (`D17`)**:
+     1. **정렬된 2시드 해밍 거리**(`seed: 1` vs `2`): 시드가 바뀌면 `π_k`·노드 파티션·혼돈 엣지가 함께 바뀌므로, 비교 전 **노드별 `π_k` 역적용으로 슬롯 피연산자를 논리 공간에 정렬**하고 노드를 논리 인덱스로 대응시킨 뒤 같은 구간끼리 비교한다.
+        - 실링 `node.code` 암호문: 정렬된 암호문 워드의 **전체 비트 가중 해밍 비율**(함수별 단순 평균 금지).
+        - 혼돈 `prog` + `ticket`: 엣지/홉을 `(functionName, edgeId, hopIndex)`로 대응하고, `ticket`은 엣지별 XOR popcount 합 / 전체 비트로 집계한다.
+        - 하한(실링 40%, `ticket` 30%)은 **구현 후 2시드 실측으로 고정**하며, 그 전에는 보고값만 기록한다.
+     2. **동일 시드 결정성**: 반복 호출 및 `prepareIR → JSON 왕복 → synthesizeFromIR`의 바이트 동일성 강제.
+     3. **아키타입 핸들러 비중복률 & 비진입 `y` 생략률(`100%`)** 보고.
+     4. **평문 프로퍼티 키 노출 기준선 (`D17`)**: 측정 대상을 **정적 프로퍼티 키 집합**으로 정의한다 — 소스 AST의 비계산 `MemberExpression.property` 식별자, 객체 리터럴 비계산 키, 클래스 메서드·필드 이름의 합집합과 출력의 문자열 상수 교집합(소스 문자열 리터럴은 제외). Phase 2 기준선을 커밋하고 픽스처별로 **`노출 집합 ⊆ 기준선`**을 단정해 새 키 노출만 실패시킨다. `G-3` 키 블라인딩 착수 전까지 유지한다.
 
 ---
 

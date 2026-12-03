@@ -7,28 +7,26 @@ import type {
   VmProgram,
 } from '../runtime/types.js';
 import { ByteReader, ByteWriter } from './bytes.js';
-
-const WIRE_VERSION = 4;
-
-const NODE_FLAG_ENGINE = 1;
-const NODE_FLAG_PERMUTATION = 2;
-const NODE_FLAG_DIGEST = 4;
-const NODE_FLAG_SEALED = 8;
-
-const TAG_UNDEFINED = 0;
-const TAG_NULL = 1;
-const TAG_FALSE = 2;
-const TAG_TRUE = 3;
-const TAG_NUMBER = 4;
-const TAG_STRING = 5;
-const TAG_BIGINT = 6;
-const TAG_REGEXP = 7;
-
-const FLAG_ASYNC = 1;
-const FLAG_ARROW = 2;
-const FLAG_NODES = 4;
-const FLAG_ENGINE = 8;
-const FLAG_CHAOS = 16;
+import {
+  FLAG_ARROW,
+  FLAG_ASYNC,
+  FLAG_CHAOS,
+  FLAG_ENGINE,
+  FLAG_NODES,
+  NODE_FLAG_DIGEST,
+  NODE_FLAG_ENGINE,
+  NODE_FLAG_PERMUTATION,
+  NODE_FLAG_SEALED,
+  TAG_BIGINT,
+  TAG_FALSE,
+  TAG_NULL,
+  TAG_NUMBER,
+  TAG_REGEXP,
+  TAG_STRING,
+  TAG_TRUE,
+  TAG_UNDEFINED,
+  WIRE_VERSION,
+} from './wire.js';
 
 function writeCode(writer: ByteWriter, code: Uint16Array): void {
   writer.varint(code.length);

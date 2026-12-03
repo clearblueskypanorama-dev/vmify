@@ -1,6 +1,27 @@
+import {
+  FLAG_ARROW,
+  FLAG_ASYNC,
+  FLAG_CHAOS,
+  FLAG_ENGINE,
+  FLAG_NODES,
+  NODE_FLAG_DIGEST,
+  NODE_FLAG_ENGINE,
+  NODE_FLAG_PERMUTATION,
+  NODE_FLAG_SEALED,
+  TAG_BIGINT,
+  TAG_FALSE,
+  TAG_NULL,
+  TAG_NUMBER,
+  TAG_STRING,
+  TAG_TRUE,
+  TAG_UNDEFINED,
+  WIRE_VERSION,
+} from '../../pack/wire.js';
+
 /**
  * Emits the synchronous decoder for `PackedProgram`. The wire format mirrors
- * `pack/serialize.ts`; keep both in step when a function field is added.
+ * `pack/serialize.ts`; the field and flag constants come from `pack/wire.ts`
+ * (`docs/IR.md` §4.10) so the two readers cannot drift on bit assignments.
  * The LZSS stage is only included when `compressed` is true (`BENCH_GATES.md` §3.1).
  *
  * `chaos` gates the `rq` table and the `x` field; `nodePool` gates the sealed
@@ -24,8 +45,8 @@ export function emitUnpackDecoder(compressed: boolean, chaos = false, nodePool =
   lines.push(...emitFunctionReader(chaos));
   lines.push(
     chaos
-      ? '    const vr = rv(); if (vr !== 4) throw new RangeError("unsupported packed version");'
-      : '    if (rv() !== 4) throw new RangeError("unsupported packed version");',
+      ? `    const vr = rv(); if (vr !== ${WIRE_VERSION}) throw new RangeError("unsupported packed version");`
+      : `    if (rv() !== ${WIRE_VERSION}) throw new RangeError("unsupported packed version");`,
   );
   lines.push(
     '    const fc = rv(), fs = []; for (let i = 0; i < fc; i++) fs.push(rf()); return fs;',
@@ -109,16 +130,16 @@ function emitConstantReader(): string[] {
     '      const n = rv(), a = [];',
     '      for (let i = 0; i < n; i++) {',
     '        const t = src[p++];',
-    '        if (t === 0) a.push(void 0);',
-    '        else if (t === 1) a.push(null);',
-    '        else if (t === 2) a.push(false);',
-    '        else if (t === 3) a.push(true);',
-    '        else if (t === 4) {',
+    `        if (t === ${TAG_UNDEFINED}) a.push(void 0);`,
+    `        else if (t === ${TAG_NULL}) a.push(null);`,
+    `        else if (t === ${TAG_FALSE}) a.push(false);`,
+    `        else if (t === ${TAG_TRUE}) a.push(true);`,
+    `        else if (t === ${TAG_NUMBER}) {`,
     '          const d = new DataView(src.buffer, src.byteOffset + p, 8);',
     '          a.push(d.getFloat64(0, true));',
     '          p += 8;',
-    '        } else if (t === 5) a.push(rs());',
-    '        else if (t === 6) a.push(BigInt(rs()));',
+    `        } else if (t === ${TAG_STRING}) a.push(rs());`,
+    `        else if (t === ${TAG_BIGINT}) a.push(BigInt(rs()));`,
     '        else a.push(new RegExp(rs(), rs()));',
     '      }',
     '      return a;',
@@ -172,11 +193,11 @@ function emitNodeReader(nodePool: boolean): string[] {
     '      const b = rb(); if (b) o.b = b;',
     '      const h = rh(); if (h) o.h = h;',
     '      const f = src[p++];',
-    '      if (f & 1) o.e = rv();',
-    '      if (f & 2) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; }',
-    '      if (f & 4) o.d = rv();',
+    `      if (f & ${NODE_FLAG_ENGINE}) o.e = rv();`,
+    `      if (f & ${NODE_FLAG_PERMUTATION}) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; }`,
+    `      if (f & ${NODE_FLAG_DIGEST}) o.d = rv();`,
   ];
-  if (nodePool) lines.push('      if (f & 8) o.l = 1;');
+  if (nodePool) lines.push(`      if (f & ${NODE_FLAG_SEALED}) o.l = 1;`);
   lines.push('      return o;', '    };');
   return lines;
 }
@@ -213,8 +234,8 @@ function emitFunctionReader(chaos: boolean): string[] {
     '      const fl = src[p++];',
     '      const o = { s, p: pa };',
     '      if (u.length) o.u = u;',
-    '      if (fl & 8) o.e = rv();',
-    '      if (fl & 4) {',
+    `      if (fl & ${FLAG_ENGINE}) o.e = rv();`,
+    `      if (fl & ${FLAG_NODES}) {`,
     '        const nn = rv(), ns = [];',
     '        for (let i = 0; i < nn; i++) ns.push(rn());',
     '        o.n = ns; o.c = ns[0].c; o.k = ns[0].k;',
@@ -225,10 +246,10 @@ function emitFunctionReader(chaos: boolean): string[] {
     '        const b = rb(); if (b) o.b = b;',
     '        const h = rh(); if (h) o.h = h;',
     '      }',
-    '      if (fl & 1) o.a = 1;',
-    '      if (fl & 2) o.w = 1;',
+    `      if (fl & ${FLAG_ASYNC}) o.a = 1;`,
+    `      if (fl & ${FLAG_ARROW}) o.w = 1;`,
   ];
-  if (chaos) lines.push('      if (fl & 16) o.x = rq();');
+  if (chaos) lines.push(`      if (fl & ${FLAG_CHAOS}) o.x = rq();`);
   lines.push('      return o;', '    };');
   return lines;
 }

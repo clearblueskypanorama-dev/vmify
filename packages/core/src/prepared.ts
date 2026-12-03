@@ -505,6 +505,7 @@ function compileForPreset(
     chaosMaxHops: profile.chaos.maxHops,
     chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
     chaosBudgetBytes: profile.chaos.budgetBytes,
+    boundaryEntanglement: profile.chaos.boundaryEntanglement,
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     seed,
   });

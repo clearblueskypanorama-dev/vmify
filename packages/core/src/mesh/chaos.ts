@@ -3,7 +3,8 @@ import { createSeededPrng } from '../mutation/prng.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { layoutOrder } from '../runtime/chaos/index.js';
 import { chaosEngineFor, nextChaosEngine } from '../runtime/chaos/registry.js';
-import type { ChaosEngineId, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
+import type { ChaosEngineId, HijackedEdgeOp, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
+import type { EntangleCandidate } from './entangle.js';
 import { makePermutation } from './permute.js';
 
 /**
@@ -17,6 +18,24 @@ import { makePermutation } from './permute.js';
 
 export const DEFAULT_CHAOS_BUDGET_BYTES = 4096;
 
+export interface ChaosRemovedOp {
+  readonly blockId: number;
+  readonly opIndex: number;
+  readonly op: HijackedEdgeOp['op'];
+}
+
+export interface ChaosEdgeAssignment {
+  /** `(fnId, sourceNode, originalBlockId)`; stable across pass A/B. */
+  readonly edgeKey: string;
+  readonly node: number;
+  readonly pc: number;
+  readonly blockId: number;
+  readonly targetNode: number;
+  readonly engines: readonly ChaosEngineId[];
+  readonly removeOps?: readonly ChaosRemovedOp[];
+  readonly hijackedOps?: readonly HijackedEdgeOp[];
+}
+
 export interface ChaosPlannerOptions {
   readonly seed: number;
   readonly functionId: number;
@@ -24,10 +43,18 @@ export interface ChaosPlannerOptions {
   /** 1 for `balanced`, 3 for `hardened`. */
   readonly maxHops: 1 | 3;
   readonly layouts: readonly (readonly number[] | undefined)[];
+  /** Node-local block id to original block id (`-1` for inserted bridges). */
+  readonly blockIds?: readonly (readonly number[])[];
   /** Enabled engine pool; omit to keep the legacy 0..2 policy. */
   readonly enabledEngines?: readonly ChaosEngineId[];
   /** Test hook: force one engine sequence instead of the seeded policy. */
   readonly forcedEngines?: readonly ChaosEngineId[];
+  /** Pass A engine sequences replayed by pass B, keyed by `edgeKey`. */
+  readonly forcedEdgeEngines?: ReadonlyMap<string, readonly ChaosEngineId[]>;
+  /** Cold-boundary candidates keyed by original block id (`M3.2c`). */
+  readonly hijackCandidates?: ReadonlyMap<number, EntangleCandidate>;
+  /** Pass B only: serialize the hijacked ops into engine 4 `prog`. */
+  readonly attachHijacks?: boolean;
   /** Per-engine build plans (`M3.2b`); engines without one are skipped. */
   readonly plans?: ReadonlyMap<number, unknown>;
   readonly budgetBytes?: number;
@@ -44,12 +71,15 @@ export interface ChaosPlan {
   readonly edges: readonly VmChaosEdge[];
   readonly patches: readonly ChaosPatch[];
   readonly bytes: number;
+  readonly assignments: readonly ChaosEdgeAssignment[];
 }
 
 interface ChaosSite {
   readonly node: number;
   readonly pc: number;
   readonly blockId: number;
+  readonly globalBlockId: number;
+  readonly edgeKey: string;
   readonly targetNode: number;
   readonly targetPc: number;
 }
@@ -63,7 +93,11 @@ function blockAt(node: VmNodeCode, pc: number): number {
   return blockId;
 }
 
-function collectSites(nodes: readonly VmNodeCode[]): ChaosSite[] | null {
+function collectSites(
+  nodes: readonly VmNodeCode[],
+  functionId: number,
+  blockIds: readonly (readonly number[])[] | undefined,
+): ChaosSite[] | null {
   if (nodes.length === 0 || nodes.length > 0xffff) return null;
   const sites: ChaosSite[] = [];
   for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
@@ -74,10 +108,14 @@ function collectSites(nodes: readonly VmNodeCode[]): ChaosSite[] | null {
     while (pc < code.length) {
       const op = code[pc]!;
       if (op === Op.MESH_JUMP) {
+        const blockId = blockAt(node, pc);
+        const globalBlockId = blockIds?.[nodeIndex]?.[blockId] ?? -1;
         sites.push({
           node: nodeIndex,
           pc,
-          blockId: blockAt(node, pc),
+          blockId,
+          globalBlockId,
+          edgeKey: `${String(functionId)}:${String(nodeIndex)}:${globalBlockId >= 0 ? `g${String(globalBlockId)}` : `l${String(blockId)}`}`,
           targetNode: code[pc + 1]!,
           targetPc: code[pc + 2]!,
         });
@@ -137,7 +175,11 @@ function resolveEngine(
 function engineSequence(
   options: ChaosPlannerOptions,
   edgeId: number,
+  edgeKey: string,
 ): ChaosEngineId[] | null {
+  const forced = options.forcedEdgeEngines?.get(edgeKey);
+  if (forced !== undefined) return [...forced];
+  if (options.forcedEdgeEngines !== undefined) return null;
   if (options.forcedEngines !== undefined) return [...options.forcedEngines];
   const prng = createSeededPrng(deriveSubSeed(options.seed, `chaos-hops:${String(options.functionId)}:${String(edgeId)}`));
   const hopCount = options.maxHops === 1 ? 1 : 1 + prng.nextInt(options.maxHops);
@@ -157,6 +199,19 @@ function engineSequence(
   return engines;
 }
 
+function resolveHijackOps(
+  ops: readonly HijackedEdgeOp[],
+  layout: readonly number[] | undefined,
+): HijackedEdgeOp[] {
+  if (layout === undefined) return ops.map((op) => ({ ...op }));
+  return ops.map((op) => ({
+    op: op.op,
+    dst: layout[op.dst] ?? op.dst,
+    a: layout[op.a] ?? op.a,
+    b: layout[op.b] ?? op.b,
+  }));
+}
+
 function buildPlan(
   sites: readonly ChaosSite[],
   options: ChaosPlannerOptions,
@@ -167,20 +222,29 @@ function buildPlan(
   const budget = options.budgetBytes ?? DEFAULT_CHAOS_BUDGET_BYTES;
   const edges: VmChaosEdge[] = [];
   const patches: ChaosPatch[] = [];
+  const assignments: ChaosEdgeAssignment[] = [];
   let bytes = 0;
 
   for (let edgeId = 0; edgeId < sites.length; edgeId++) {
     const site = sites[edgeId]!;
-    const engines = engineSequence(options, edgeId);
+    const engines = engineSequence(options, edgeId, site.edgeKey);
     if (engines === null || engines.length === 0) return null;
     const salt16 = deriveSubSeed(
       options.seed,
       `chaos-salt:${String(options.functionId)}:${String(edgeId)}`,
     ) & 0xffff;
     const hops = [];
+    const resolvedEngines: ChaosEngineId[] = [];
     let salt = salt16 >>> 0;
     let from = options.layouts[site.node];
     const targetOut32 = ((site.targetNode << 16) | site.targetPc) >>> 0;
+
+    const candidate =
+      site.globalBlockId >= 0 ? options.hijackCandidates?.get(site.globalBlockId) : undefined;
+    const hijackedOps =
+      candidate === undefined
+        ? undefined
+        : resolveHijackOps(candidate.ops, options.layouts[site.targetNode]);
 
     for (let hop = 0; hop < engines.length; hop++) {
       const last = hop === engines.length - 1;
@@ -209,6 +273,12 @@ function buildPlan(
             options.seed,
             `chaos-route:${String(options.functionId)}:${String(edgeId)}:${String(hop)}`,
           );
+      const attached =
+        options.attachHijacks === true &&
+        last &&
+        engine === 4 &&
+        plugin.capabilities.supportsEntanglement &&
+        hijackedOps !== undefined;
       const synthesized = plugin.synthesize({
         seed: deriveSubSeed(
           options.seed,
@@ -221,33 +291,60 @@ function buildPlan(
         ...(options.plans?.get(engine) === undefined
           ? {}
           : { plan: options.plans.get(engine) }),
+        ...(attached ? { hijackedOps } : {}),
       });
       if (synthesized === null) return null;
       hops.push({ engine, ticket: synthesized.ticket, prog: synthesized.prog });
+      resolvedEngines.push(engine);
       bytes += synthesized.prog.length;
       salt = route;
       from = to;
       if (bytes > budget) return null;
     }
 
+    const lastEngine = resolvedEngines[resolvedEngines.length - 1];
+    const entangles =
+      candidate !== undefined &&
+      hijackedOps !== undefined &&
+      lastEngine === 4 &&
+      (chaosEngineFor(4)?.capabilities.supportsEntanglement ?? false);
+    const removeOps = entangles
+      ? candidate.opIndices.map((opIndex, index) => ({
+          blockId: site.globalBlockId,
+          opIndex,
+          op: candidate.ops[index]!.op,
+        }))
+      : undefined;
+
     edges.push({ hops });
     patches.push({ node: site.node, pc: site.pc, edgeId, salt16 });
+    assignments.push({
+      edgeKey: site.edgeKey,
+      node: site.node,
+      pc: site.pc,
+      blockId: site.globalBlockId,
+      targetNode: site.targetNode,
+      engines: resolvedEngines,
+      ...(removeOps === undefined ? {} : { removeOps }),
+      ...(entangles && hijackedOps !== undefined ? { hijackedOps } : {}),
+    });
   }
 
-  return { edges, patches, bytes };
+  return { edges, patches, bytes, assignments };
 }
 
 export function planChaosEdges(
   nodes: readonly VmNodeCode[],
   options: ChaosPlannerOptions,
 ): ChaosPlan | null {
-  const sites = collectSites(nodes);
+  const sites = collectSites(nodes, options.functionId, options.blockIds);
   if (sites === null || sites.length === 0 || sites.length > 0xffff) return null;
   const ordered = [...sites].sort(
     (left, right) => left.node - right.node || left.blockId - right.blockId || left.pc - right.pc,
   );
   const full = buildPlan(ordered, options);
   if (full !== null) return full;
+  if (options.forcedEdgeEngines !== undefined) return null;
   if (options.maxHops === 1) return null;
   // Budget overflow collapses the hop count before giving up on chaos entirely.
   const reduced: ChaosPlannerOptions =

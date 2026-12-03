@@ -27,7 +27,7 @@ export type ChaosEngineName =
 
 /** Pure `Int32` op removed from a cold block and folded into a chaos edge. */
 export interface HijackedEdgeOp {
-  readonly op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR' | 'ROTL';
+  readonly op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR';
   /** Resolved target physical slot (`π_B`) in the target node. */
   readonly dst: number;
   readonly a: number;

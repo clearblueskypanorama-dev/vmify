@@ -1,7 +1,7 @@
 import { invertTFunction, tFunction } from '../../isa/tfunction.js';
 import { createSeededPrng } from '../../mutation/prng.js';
 import { copySlotFile } from '../slots.js';
-import type { SlotFile } from '../types.js';
+import type { HijackedEdgeOp, SlotFile } from '../types.js';
 import type { ChaosRunResult } from './index.js';
 import {
   encodeSpineProgram,
@@ -31,6 +31,12 @@ const FNV_PRIME = 0x01000193;
 const HEADER_BYTES = 8;
 const STEP_OFFSET = 2 + HEADER_BYTES;
 const MASK_ROTATION = 13;
+
+const HIJACK_TAGS: Readonly<Record<HijackedEdgeOp['op'], number>> = {
+  ADD_I32: 0,
+  SUB_I32: 1,
+  BIT_XOR: 2,
+};
 
 export type UnaryAtom =
   | { readonly kind: 'affine'; readonly odd: number; readonly add: number }
@@ -278,7 +284,29 @@ export function runInvertibleDag(
     else if (tag === SPINE_TAG_B) swapAt(out, i, i + 2);
     else if (tag === SPINE_TAG_S) swapAt(out, i, j);
   }
-  return { slots: out, out32: (hash ^ maskOf(dag, a0, b0) ^ s0) >>> 0 };
+  const mask = maskOf(dag, a0, b0);
+  if (pc + 2 <= prog.length) {
+    const hijackCount = prog[pc]! | (prog[pc + 1]! << 8);
+    pc += 2;
+    for (let index = 0; index < hijackCount && pc + 7 <= prog.length; index++) {
+      const tag = prog[pc++]!;
+      const dst = prog[pc]! | (prog[pc + 1]! << 8);
+      pc += 2;
+      const a = prog[pc]! | (prog[pc + 1]! << 8);
+      pc += 2;
+      const b = prog[pc]! | (prog[pc + 1]! << 8);
+      pc += 2;
+      const left = out[a] as number;
+      const right = out[b] as number;
+      let value: number;
+      if (tag === 0) value = (left + right) | 0;
+      else if (tag === 1) value = (left - right) | 0;
+      else if (tag === 2) value = left ^ right;
+      else continue;
+      out[dst] = ((value ^ mask) ^ mask) | 0;
+    }
+  }
+  return { slots: out, out32: (hash ^ mask ^ s0) >>> 0 };
 }
 
 /** Build-time hash and mask; no slot values are read. */
@@ -311,13 +339,14 @@ export function encodeInvertibleDag(
   order: readonly number[],
   seed: number,
   plan: unknown,
+  hijackedOps?: readonly HijackedEdgeOp[],
 ): Uint8Array {
   asDagPlan(plan);
   const steps = encodeSpineSteps(slotCount, order, seed ^ 0x5bf03635);
   const prng = createSeededPrng(seed ^ 0x243f6a88);
   const a0 = prng.nextU32() | 0;
   const b0 = prng.nextU32() | 0;
-  return encodeSpineProgram(steps, [
+  const prog = encodeSpineProgram(steps, [
     a0 & 255,
     (a0 >>> 8) & 255,
     (a0 >>> 16) & 255,
@@ -327,4 +356,21 @@ export function encodeInvertibleDag(
     (b0 >>> 16) & 255,
     (b0 >>> 24) & 255,
   ]);
+  if (hijackedOps === undefined || hijackedOps.length === 0) return prog;
+
+  const tail = new Uint8Array(2 + hijackedOps.length * 7);
+  tail[0] = hijackedOps.length & 255;
+  tail[1] = (hijackedOps.length >>> 8) & 255;
+  let pc = 2;
+  for (const op of hijackedOps) {
+    tail[pc++] = HIJACK_TAGS[op.op];
+    for (const slot of [op.dst, op.a, op.b]) {
+      tail[pc++] = slot & 255;
+      tail[pc++] = (slot >>> 8) & 255;
+    }
+  }
+  const combined = new Uint8Array(prog.length + tail.length);
+  combined.set(prog, 0);
+  combined.set(tail, prog.length);
+  return combined;
 }

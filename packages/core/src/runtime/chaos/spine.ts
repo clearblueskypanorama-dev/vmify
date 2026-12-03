@@ -112,6 +112,18 @@ export function encodeSpineSteps(
   return steps;
 }
 
+/** Byte offset just past the last spine step (`offset` is the first step). */
+export function spineStepEnd(prog: Uint8Array, offset = 2): number {
+  const count = resolveSpineStepCount(prog);
+  let pc = offset;
+  for (let step = 0; step < count && pc < prog.length; step++) {
+    const tag = prog[pc++]!;
+    if (tag < 4) pc++;
+    if (tag === SPINE_TAG_S) pc++;
+  }
+  return pc;
+}
+
 /** Writes `[u16 count][header bytes][steps]`. */
 export function encodeSpineProgram(
   steps: readonly SpineStep[],

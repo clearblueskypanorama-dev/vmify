@@ -42,6 +42,7 @@ export function rewriteMeshFunction(
   fn: FunctionIR,
   assignments: ReadonlyMap<number, number>,
   nodeCount: number,
+  removeOps?: ReadonlyMap<number, ReadonlySet<number>>,
 ): MeshRewriteResult {
   if (nodeCount < 1) throw new Error(`invalid mesh node count ${String(nodeCount)}`);
 
@@ -67,11 +68,16 @@ export function rewriteMeshFunction(
       list.map((block, local) => {
         located.set(block.id, { node, local });
         const depth = loopDepths.get(block.id) ?? block.loopDepth;
+        const removed = removeOps?.get(block.id);
         return {
           ...block,
           id: local,
           loopDepth: depth,
           isHotLoop: depth >= 1,
+          ops:
+            removed === undefined || removed.size === 0
+              ? block.ops
+              : block.ops.filter((_op, index) => !removed.has(index)),
           terminator: block.terminator,
         };
       }),

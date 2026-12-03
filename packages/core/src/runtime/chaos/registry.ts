@@ -210,6 +210,7 @@ registerChaosEngine({
       input.salt,
       input.seed,
       input.plan,
+      input.hijackedOps,
     ),
   run: (slots, s0, prog, plan) => runInvertibleDag(slots, s0, prog, plan),
   emitArm: emitInvertibleDagArm,

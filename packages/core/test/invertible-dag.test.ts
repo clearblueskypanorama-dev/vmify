@@ -223,6 +223,44 @@ describe('InvertibleDag route round trip (M3.2b)', () => {
     expect(() => emitChaosSupport([4])).toThrow(RangeError);
   });
 
+  it('applies hijacked Int32 ops after the spine and matches the emitted arm', () => {
+    const seed = 0x51ed;
+    const plan = buildChaosPlans(seed).get(4);
+    const emitted = compileChaos(seed);
+    const length = 6;
+    const from = shuffle(length, 3);
+    const to = shuffle(length, 9);
+    const ops = [
+      { op: 'ADD_I32', dst: 0, a: 0, b: 1 },
+      { op: 'SUB_I32', dst: 2, a: 2, b: 0 },
+      { op: 'BIT_XOR', dst: 3, a: 1, b: 2 },
+    ] as const;
+    const salt = 0x1234;
+    const hop = synthesizeChaosHop(
+      4,
+      length,
+      from,
+      to,
+      0x0badf00d,
+      salt,
+      seed,
+      plan,
+      ops,
+    );
+    const slots = Int32Array.from([10, 20, 30, 40, 50, 60]);
+    const applied = new Int32Array(remapSlots(slots, from, to) as Int32Array);
+    applied[0] = (applied[0]! + applied[1]!) | 0;
+    applied[2] = (applied[2]! - applied[0]!) | 0;
+    applied[3] = applied[1]! ^ applied[2]!;
+
+    const actual = runChaosHop(4, slots, hop.ticket, salt, hop.prog, plan);
+    expect(actual.slots).toEqual(applied);
+    expect(actual.out32).toBe(0x0badf00d);
+    const emittedResult = emitted(4, slots, hop.ticket, salt, hop.prog);
+    expect(emittedResult.s).toEqual(applied);
+    expect(emittedResult.o).toBe(actual.out32);
+  });
+
   it('matches the emitted _ch arm for every slot kind', () => {
     const seed = 0x51ed;
     const emitted = compileChaos(seed);

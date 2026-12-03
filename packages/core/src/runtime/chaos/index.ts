@@ -1,5 +1,5 @@
 import { copySlotFile } from '../slots.js';
-import type { ChaosEngineId, SlotFile } from '../types.js';
+import type { ChaosEngineId, HijackedEdgeOp, SlotFile } from '../types.js';
 import {
   combinatorSpineHash,
   encodeCombinatorSpine,
@@ -446,6 +446,7 @@ export function synthesizeChaosHopOrder(
   salt: number,
   seed: number,
   plan?: unknown,
+  hijackedOps?: readonly HijackedEdgeOp[],
 ): ChaosSynthesis {
   let prog: Uint8Array;
   if (engine === 0) {
@@ -457,7 +458,7 @@ export function synthesizeChaosHopOrder(
   } else if (engine === 3) {
     prog = encodeCombinatorSpine(slotCount, order, seed);
   } else if (engine === 4) {
-    prog = encodeInvertibleDag(slotCount, order, seed, plan);
+    prog = encodeInvertibleDag(slotCount, order, seed, plan, hijackedOps);
   } else {
     throw new RangeError(`chaos engine ${String(engine)} has no synthesizer`);
   }
@@ -476,6 +477,7 @@ export function synthesizeChaosHop(
   salt: number,
   seed: number,
   plan?: unknown,
+  hijackedOps?: readonly HijackedEdgeOp[],
 ): ChaosSynthesis {
   return synthesizeChaosHopOrder(
     engine,
@@ -485,5 +487,6 @@ export function synthesizeChaosHop(
     salt,
     seed,
     plan,
+    hijackedOps,
   );
 }

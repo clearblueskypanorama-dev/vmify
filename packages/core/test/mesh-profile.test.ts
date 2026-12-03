@@ -30,6 +30,8 @@ describe('MeshProfile defaults (M3.0)', () => {
       },
     });
     expect(MESH_PROFILES.hardened.chaos.maxHops).toBe(3);
+    expect(MESH_PROFILES.hardened.chaos.boundaryEntanglement).toBe(true);
+    expect(MESH_PROFILES.balanced.chaos.boundaryEntanglement).toBe(false);
   });
 
   it('merges nested chaos fields without dropping sibling defaults', () => {
@@ -59,6 +61,9 @@ describe('MeshProfile defaults (M3.0)', () => {
   it('records the resolved profile in metadata', () => {
     const output = obfuscate(SOURCE, { preset: 'balanced', profile: { pi: false }, seed: 1 });
     expect(output.metadata.profile).toEqual(resolveMeshProfile('balanced', { pi: false }));
+    const hardened = obfuscate(SOURCE, { preset: 'hardened', seed: 1 });
+    expect(hardened.metadata.profile).toEqual(resolveMeshProfile('hardened'));
+    expect(hardened.metadata.profile.chaos.boundaryEntanglement).toBe(true);
   });
 });
 
@@ -94,9 +99,24 @@ describe('MeshProfile validation (M3.0)', () => {
     expect(() =>
       obfuscate(SOURCE, { preset: 'balanced', profile: { dynamicSuperops: true } }),
     ).toThrow(/M3\.3/);
+  });
+
+  it('restricts boundary entanglement to hardened and the DAG engine', () => {
     expect(() =>
-      obfuscate(SOURCE, { preset: 'balanced', profile: { chaos: { boundaryEntanglement: true } } }),
-    ).toThrow(/M3\.2/);
+      obfuscate(SOURCE, {
+        preset: 'balanced',
+        profile: { chaos: { boundaryEntanglement: true } },
+      }),
+    ).toThrow(/preset "hardened"/);
+    expect(() =>
+      resolveMeshProfile('hardened', {
+        chaos: { boundaryEntanglement: true, engines: ['braid', 'map-queue'] },
+      }),
+    ).toThrow(/invertible-dag/);
+    expect(
+      resolveMeshProfile('hardened', { chaos: { boundaryEntanglement: true } }).chaos
+        .boundaryEntanglement,
+    ).toBe(true);
   });
 
   it('accepts the synthesized engines and rejects unknown names', () => {

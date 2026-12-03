@@ -1,5 +1,10 @@
 import type { FunctionIR, ModuleIR } from '../ir/types.js';
-import { applyChaosPatches, planChaosEdges } from '../mesh/chaos.js';
+import {
+  applyChaosPatches,
+  planChaosEdges,
+  type ChaosEdgeAssignment,
+} from '../mesh/chaos.js';
+import type { EntangleCandidate } from '../mesh/entangle.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { collectFixedSlots, makePermutation, permuteCode } from '../mesh/permute.js';
 import type { MeshNodeView } from '../mesh/types.js';
@@ -42,17 +47,30 @@ export interface MeshSynthesisOptions {
   chaosPlan?: readonly ChaosEngineId[];
   /** Per-engine chaos build plans (`M3.2b`); engine 4 requires one. */
   chaosPlans?: ReadonlyMap<number, unknown>;
+  /** Enable cold-boundary op hijacking (`M3.2c`, hardened only). */
+  boundaryEntanglement?: boolean;
+  /** Cold-boundary hijack candidates keyed by original block id (`M3.2c`). */
+  hijackCandidates?: ReadonlyMap<number, EntangleCandidate>;
+  /** Pass A engine sequences replayed by pass B, keyed by `edgeKey`. */
+  forcedEdgeEngines?: ReadonlyMap<string, readonly ChaosEngineId[]>;
+  /** Pass B reuses pass A's `π_k` so layouts cannot drift (`M3.2c`). */
+  forcedLayouts?: readonly (readonly number[] | undefined)[];
+  /** Pass B only: serialize hijacked ops into engine 4 `prog`. */
+  attachHijacks?: boolean;
+  /** Test hook: skip pass B and keep the atomic pass-A result. */
+  meshDisablePassB?: boolean;
   /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
   chaosBudgetBytes?: number;
   /** Normalized 32-bit seed for permutations and digests. */
   seed?: number;
 }
 
-/** One pass-A edge that Stage 3b must re-assemble (M3.2). */
+/** One pass-A edge that Stage 3b must re-assemble (M3.2c). */
 export interface MeshEdgeCommit {
   /** `(fnId, sourceNode, sourceBlockId)` identity carried across passes. */
   readonly edgeKey: string;
   readonly engine: ChaosEngineId;
+  readonly engines?: readonly ChaosEngineId[];
   readonly removeOps: readonly MeshRemovedOp[];
 }
 
@@ -62,15 +80,22 @@ export interface MeshRemovedOp {
   readonly op: HijackedEdgeOp['op'];
 }
 
+export interface MeshEdgeCapture {
+  readonly assignments: readonly ChaosEdgeAssignment[];
+  readonly commits: readonly MeshEdgeCommit[];
+  readonly layouts: readonly (readonly number[] | undefined)[];
+}
+
 /**
- * Stage 3b hook. M3.0 defines the contract and never produces commits; M3.2
- * fills it when an `InvertibleDag` edge removes IR ops.
+ * Stage 3b hook plus the pass-A capture used by `compileMeshModule`'s two-pass
+ * re-assembly (`M3.2c`). A capture is synchronous and never mutates nodes.
  */
 export interface MeshPipelineHooks {
   readonly reassemble?: (
     commits: readonly MeshEdgeCommit[],
     nodes: readonly VmNodeCode[],
   ) => readonly VmNodeCode[] | null;
+  readonly onEdgePlan?: (result: MeshEdgeCapture) => void;
 }
 
 interface PassA {
@@ -87,6 +112,7 @@ interface EdgeResult {
   readonly nodes: readonly VmNodeCode[];
   readonly chaos: readonly VmChaosEdge[] | undefined;
   readonly commits: readonly MeshEdgeCommit[];
+  readonly assignments: readonly ChaosEdgeAssignment[];
 }
 
 /**
@@ -114,7 +140,7 @@ export function compileMeshFunction(
   // Stage 2b: π_k slot permutation.
   const pi: PiResult =
     synthesis.pi === true
-      ? applyPiPass(passA.nodes, fn, synthesis.seed ?? 0)
+      ? applyPiPass(passA.nodes, fn, synthesis.seed ?? 0, synthesis.forcedLayouts)
       : { nodes: passA.nodes, layouts: passA.nodes.map(() => undefined) };
 
   // Stage 2c: archetype engine assignment.
@@ -124,7 +150,18 @@ export function compileMeshFunction(
       : pi.nodes;
 
   // Stage 3 (EdgePass).
-  const edge = applyEdgePass(withEngines, fn, synthesis, pi.layouts);
+  const edge = applyEdgePass(
+    withEngines,
+    fn,
+    synthesis,
+    pi.layouts,
+    views.map((view) => view.localToGlobal),
+  );
+  hooks?.onEdgePlan?.({
+    assignments: edge.assignments,
+    commits: edge.commits,
+    layouts: pi.layouts,
+  });
 
   // Stage 3b: re-assembly slot, only when EdgePass committed hijacked ops.
   let nodes = edge.nodes;
@@ -246,20 +283,33 @@ function applyPiPass(
   nodes: readonly VmNodeCode[],
   fn: FunctionIR,
   seed: number,
+  forcedLayouts?: readonly (readonly number[] | undefined)[],
 ): PiResult {
   const fixed = collectFixedSlots(
     nodes.map((node) => node.code),
     fn.localCount,
   );
-  const permutations = nodes.map((_, index) =>
-    makePermutation(
-      fn.localCount,
-      fixed,
-      deriveSubSeed(seed, `pi:${String(fn.id)}:${String(index)}`),
-    ),
-  );
+  const permutations: readonly (readonly number[] | undefined)[] =
+    forcedLayouts ??
+    nodes.map((_, index) =>
+      makePermutation(
+        fn.localCount,
+        fixed,
+        deriveSubSeed(seed, `pi:${String(fn.id)}:${String(index)}`),
+      ),
+    );
+  if (permutations.length !== nodes.length) {
+    throw new RangeError(
+      `mesh: function ${String(fn.id)} forced π has ${String(permutations.length)} entries for ${String(nodes.length)} nodes`,
+    );
+  }
   const permuted = nodes.map((node, index) => {
-    const permutation = permutations[index]!;
+    const permutation = permutations[index];
+    if (permutation === undefined) {
+      throw new RangeError(
+        `mesh: function ${String(fn.id)} forced π is missing node ${String(index)}`,
+      );
+    }
     return {
       ...node,
       code: permuteCode(node.code, permutation),
@@ -280,12 +330,13 @@ function applyEdgePass(
   fn: FunctionIR,
   synthesis: MeshSynthesisOptions,
   layouts: readonly (readonly number[] | undefined)[],
+  blockIds: readonly (readonly number[])[],
 ): EdgeResult {
   const crossCatch = nodes.some((node) =>
     node.handlers.some((handler) => handler.catchNode !== undefined),
   );
   if (synthesis.chaos !== true || crossCatch) {
-    return { nodes, chaos: undefined, commits: [] };
+    return { nodes, chaos: undefined, commits: [], assignments: [] };
   }
 
   const plan = planChaosEdges(nodes, {
@@ -294,16 +345,26 @@ function applyEdgePass(
     slotCount: fn.localCount,
     maxHops: synthesis.chaosMaxHops ?? 1,
     layouts,
+    blockIds,
     ...(synthesis.chaosEngines !== undefined
       ? { enabledEngines: synthesis.chaosEngines }
       : {}),
     ...(synthesis.chaosPlan !== undefined ? { forcedEngines: synthesis.chaosPlan } : {}),
+    ...(synthesis.hijackCandidates !== undefined
+      ? { hijackCandidates: synthesis.hijackCandidates }
+      : {}),
+    ...(synthesis.forcedEdgeEngines !== undefined
+      ? { forcedEdgeEngines: synthesis.forcedEdgeEngines }
+      : {}),
+    ...(synthesis.attachHijacks === true ? { attachHijacks: true } : {}),
     ...(synthesis.chaosPlans !== undefined ? { plans: synthesis.chaosPlans } : {}),
     ...(synthesis.chaosBudgetBytes !== undefined
       ? { budgetBytes: synthesis.chaosBudgetBytes }
       : {}),
   });
-  if (plan === null) return { nodes, chaos: undefined, commits: [] };
+  if (plan === null) {
+    return { nodes, chaos: undefined, commits: [], assignments: [] };
+  }
 
   const patched = applyChaosPatches(nodes, plan.patches);
   // Non-entry nodes never need their plaintext π at runtime: the final hop
@@ -313,7 +374,25 @@ function applyEdgePass(
     const { permutation: _omitted, ...rest } = node;
     return rest;
   });
-  return { nodes: stripped, chaos: plan.edges, commits: [] };
+  const commits: MeshEdgeCommit[] = plan.assignments
+    .filter(
+      (assignment) =>
+        assignment.removeOps !== undefined &&
+        assignment.hijackedOps !== undefined &&
+        assignment.engines[assignment.engines.length - 1] === 4,
+    )
+    .map((assignment) => ({
+      edgeKey: assignment.edgeKey,
+      engine: 4,
+      engines: assignment.engines,
+      removeOps: assignment.removeOps!,
+    }));
+  return {
+    nodes: stripped,
+    chaos: plan.edges,
+    commits,
+    assignments: plan.assignments,
+  };
 }
 
 function finalizeFunction(

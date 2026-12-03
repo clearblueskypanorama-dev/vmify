@@ -1,5 +1,6 @@
 import type { FunctionIR, ModuleIR } from '../ir/types.js';
 import { validateProgram } from '../isa/validate.js';
+import { findEntangleCandidates } from '../mesh/entangle.js';
 import { planMeshFunction } from '../mesh/partition.js';
 import { rewriteMeshFunction } from '../mesh/rewrite.js';
 import type { MeshPartitionOptions } from '../mesh/types.js';
@@ -7,7 +8,12 @@ import { Assembler } from '../runtime/encode.js';
 import type { VmFunction, VmProgram } from '../runtime/types.js';
 import { collectUsedOpcodes } from '../runtime/used.js';
 import { emitBlocks, emitTerminator, labelFor, UnsupportedIrError } from './emit-blocks.js';
-import { compileMeshFunction, type MeshSynthesisOptions } from './pipeline.js';
+import {
+  compileMeshFunction,
+  type MeshEdgeCapture,
+  type MeshEdgeCommit,
+  type MeshSynthesisOptions,
+} from './pipeline.js';
 import { countSlotReads, mineRegisterSuperoperators } from './superops.js';
 import type {
   BackendParadigm,
@@ -77,6 +83,12 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     ...(options.chaosEngines !== undefined ? { chaosEngines: options.chaosEngines } : {}),
     ...(options.chaosPlan !== undefined ? { chaosPlan: options.chaosPlan } : {}),
     ...(options.chaosPlans !== undefined ? { chaosPlans: options.chaosPlans } : {}),
+    ...(options.boundaryEntanglement !== undefined
+      ? { boundaryEntanglement: options.boundaryEntanglement }
+      : {}),
+    ...(options.meshDisablePassB !== undefined
+      ? { meshDisablePassB: options.meshDisablePassB }
+      : {}),
     ...(options.chaosBudgetBytes !== undefined
       ? { chaosBudgetBytes: options.chaosBudgetBytes }
       : {}),
@@ -94,18 +106,143 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
       if (synthesis.engines !== true) return compiled;
       return { ...compiled, engine: plan.nodeArchetypes?.[0] ?? 0 };
     }
-    const rewritten = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
-    return compileMeshFunction(
+    const candidates =
+      synthesis.boundaryEntanglement === true
+        ? findEntangleCandidates(fn, plan.assignments)
+        : undefined;
+    const passAViews = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
+    let captureA: MeshEdgeCapture | undefined;
+    const passA = compileMeshFunction(
       module,
       fn,
-      rewritten.nodes,
+      passAViews.nodes,
       enabled,
-      synthesis,
+      {
+        ...synthesis,
+        ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
+      },
       plan.nodeArchetypes,
+      {
+        onEdgePlan: (capture) => {
+          captureA = capture;
+        },
+      },
     );
+    if (
+      synthesis.meshDisablePassB !== true &&
+      captureA !== undefined &&
+      captureA.commits.length > 0
+    ) {
+      try {
+        const removeOps = removeOpsFromCommits(captureA.commits);
+        const passBViews = rewriteMeshFunction(
+          fn,
+          plan.assignments,
+          plan.nodeCount,
+          removeOps,
+        );
+        let captureB: MeshEdgeCapture | undefined;
+        const passB = compileMeshFunction(
+          module,
+          fn,
+          passBViews.nodes,
+          enabled,
+          {
+            ...synthesis,
+            ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
+            forcedEdgeEngines: new Map(
+              captureA.assignments.map((assignment) => [
+                assignment.edgeKey,
+                assignment.engines,
+              ]),
+            ),
+            forcedLayouts: captureA.layouts,
+            attachHijacks: true,
+          },
+          plan.nodeArchetypes,
+          {
+            onEdgePlan: (capture) => {
+              captureB = capture;
+            },
+          },
+        );
+        if (
+          captureB !== undefined &&
+          edgePlansReproduce(captureA, captureB) &&
+          validateProgram({ functions: [passB] }).length === 0
+        ) {
+          return passB;
+        }
+      } catch {
+        // Atomic fallback: pass A keeps the original ops and has no hijack tail.
+      }
+    }
+    return passA;
   });
   if (options.validate !== false) validateOrThrow(functions, 'mesh backend');
   return { functions };
+}
+
+function removeOpsFromCommits(
+  commits: readonly MeshEdgeCommit[],
+): Map<number, Set<number>> {
+  const byBlock = new Map<number, Set<number>>();
+  for (const commit of commits) {
+    for (const removed of commit.removeOps) {
+      let set = byBlock.get(removed.blockId);
+      if (set === undefined) {
+        set = new Set<number>();
+        byBlock.set(removed.blockId, set);
+      }
+      set.add(removed.opIndex);
+    }
+  }
+  return byBlock;
+}
+
+/** Pass B must reproduce every edge key, engine sequence and forced `π_k`. */
+function edgePlansReproduce(left: MeshEdgeCapture, right: MeshEdgeCapture): boolean {
+  if (left.layouts.length !== right.layouts.length) return false;
+  for (let index = 0; index < left.layouts.length; index++) {
+    const a = left.layouts[index];
+    const b = right.layouts[index];
+    if (a === undefined || b === undefined) {
+      if (a !== b) return false;
+      continue;
+    }
+    if (a.length !== b.length) return false;
+    for (let slot = 0; slot < a.length; slot++) {
+      if (a[slot] !== b[slot]) return false;
+    }
+  }
+  if (left.assignments.length !== right.assignments.length) return false;
+  const before = new Map(left.assignments.map((assignment) => [assignment.edgeKey, assignment]));
+  for (const next of right.assignments) {
+    const previous = before.get(next.edgeKey);
+    if (previous === undefined) return false;
+    if (previous.engines.length !== next.engines.length) return false;
+    for (let hop = 0; hop < previous.engines.length; hop++) {
+      if (previous.engines[hop] !== next.engines[hop]) return false;
+    }
+    if (previous.targetNode !== next.targetNode) return false;
+    const previousRemoved = previous.removeOps ?? [];
+    const nextRemoved = next.removeOps ?? [];
+    if (previousRemoved.length !== nextRemoved.length) return false;
+    for (let index = 0; index < previousRemoved.length; index++) {
+      const a = previousRemoved[index]!;
+      const b = nextRemoved[index]!;
+      if (a.blockId !== b.blockId || a.opIndex !== b.opIndex || a.op !== b.op) return false;
+    }
+    const previousOps = previous.hijackedOps ?? [];
+    const nextOps = next.hijackedOps ?? [];
+    if (previousOps.length !== nextOps.length) return false;
+    for (let index = 0; index < previousOps.length; index++) {
+      const a = previousOps[index]!;
+      const b = nextOps[index]!;
+      if (a.op !== b.op || a.dst !== b.dst || a.a !== b.a || a.b !== b.b) return false;
+    }
+  }
+  return true;
 }
 
 /**

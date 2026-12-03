@@ -44,7 +44,7 @@ const BALANCED_ENGINES: readonly ChaosEngineName[] = [
   'map-queue',
   'combinator-spine',
 ];
-// `boundaryEntanglement` joins in M3.2c.
+// Hardened pool; `invertible-dag` supplies cold-boundary entanglement.
 const HARDENED_ENGINES: readonly ChaosEngineName[] = [
   'braid',
   'map-queue',
@@ -104,7 +104,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       enabled: true,
       maxHops: 3,
       engines: HARDENED_ENGINES,
-      boundaryEntanglement: false,
+      boundaryEntanglement: true,
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
     dynamicSuperops: false,
@@ -143,7 +143,7 @@ export function resolveMeshProfile(
     return copyProfile(MESH_PROFILES.fast);
   }
   const profile = mergeProfile(MESH_PROFILES[preset], override);
-  validateProfile(profile);
+  validateProfile(profile, preset);
   return profile;
 }
 
@@ -185,7 +185,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
   };
 }
 
-function validateProfile(profile: MeshProfile): void {
+function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   for (const field of BOOLEAN_FIELDS) {
     if (typeof profile[field] !== 'boolean') {
       throw new RangeError(`profile.${field} must be a boolean`);
@@ -214,9 +214,16 @@ function validateProfile(profile: MeshProfile): void {
     throw new RangeError('profile.chaos.boundaryEntanglement must be a boolean');
   }
   if (chaos.boundaryEntanglement) {
-    throw new RangeError(
-      'profile.chaos.boundaryEntanglement: true is not implemented until M3.2',
-    );
+    if (preset !== 'hardened') {
+      throw new RangeError(
+        'profile.chaos.boundaryEntanglement: true requires preset "hardened"',
+      );
+    }
+    if (!chaos.engines.includes('invertible-dag')) {
+      throw new RangeError(
+        'profile.chaos.boundaryEntanglement: true requires the "invertible-dag" engine',
+      );
+    }
   }
   if (chaos.maxHops !== 1 && chaos.maxHops !== 3) {
     throw new RangeError('profile.chaos.maxHops must be 1 or 3');

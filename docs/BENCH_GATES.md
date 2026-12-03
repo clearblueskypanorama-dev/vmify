@@ -186,6 +186,24 @@ IR Bytecode → Compact Varint 직렬화
 3. **selective 스텁 크기 게이트**:
    - 기존 고정 픽스처 4종은 `mode: 'full'`이라 `buildStub`/`env` 변경을 측정하지 못한다. `"use vmify"` 타깃 1개 + 외부 캡처 4개 + `for (let)` 호출을 포함하는 **selective 픽스처**를 추가했다. 1차 실측 **raw 17,605 B / min 11,132 B / min+gzip 4,926 B** → 상한을 **min ≤ 16 KB, min+gzip ≤ 6 KB**로 확정한다. `fast` literal golden(전체 모드)은 불변이다.
 
+### 3.5 `G-2.5` StackBackend 이종 메쉬 게이트 (`D18`~`D23` 설계 확정 — 미구현)
+
+1. **시맨틱·이종성**:
+   - `hardened`에서 `stack: true`로 기존 차등 코퍼스(`preset-mesh`, `emitter-parity`, `mesh-runtime`, `env-bridge`)를 재실행해 **100% 동일 결과**를 확인한다.
+   - 데이터 노드와 compute/control 노드가 함께 있는 픽스처에서 **엔진 `4`(stack)와 레지스터 엔진(`0..3`)이 동시에 존재**하고, 스택 노드가 화이트리스트 스택 opcode를 최소 1개 사용해야 한다. G-2.5는 **자연 루프 밖 Cold Path 데이터 노드**만 후보로 하며, 핫 데이터 루프는 G-3 이후로 미룬다.
+   - 폴백은 시드 무관·결정적이어야 하며, 픽스처별 **스택 채택 노드/전체 후보 노드**와 폴백 사유를 보고한다. 채택률 0이면 게이트 실패다.
+2. **스택 불변식**:
+   - 모든 스택 노드의 기본 블록 경계·terminator 앞에서 **높이 0**임을 정적 검증한다. 최대 깊이 `64` 초과는 폴백이다.
+   - `AWAIT` 포함 노드·비동기 함수는 후보에서 제외한다. 화이트리스트 밖 데이터 op는 레지스터 형태로 혼합한다.
+   - `catch` 진입·`MESH_JUMP`/`CHAOS_JUMP`/교차 `catch`/`RET`에서 스택 리셋을 단정한다. 표현식 중간 예외 후 다음 핸들러가 정상 동작해야 한다.
+3. **런타임·직렬화**:
+   - `π_k`가 `PUSH`/`POP` 슬롯 피연산자에 적용되고, 스택 노드의 교차 전이·`CALL` 복귀가 슬롯만 리맵하는지 확인한다.
+   - sealed/packed/literal, `NodePool` LRU·Wipe·재스폰, `INV-C1` 체인에서 스택 노드가 레지스터 노드와 동일하게 동작해야 한다.
+4. **크기·속도**:
+   - 노드 단위 비용 모델(스택 예상 워드 수 < 레지스터)로 **노드 크기 비회귀**를 보장한다. 전역 상한은 `hardened` **min+gzip ≤ 20 KB**(기존), `balanced`/`fast` **바이트 불변**, `fast` literal golden **불변**이다.
+   - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
+   - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
+
 ---
 
 ## 4. Phase별 전체 통과 게이트 요약
@@ -195,7 +213,7 @@ IR Bytecode → Compact Varint 직렬화
 | **`G-0`** | Phase 0 종료 | `vitest` 파이프라인 동작 + **`G-0` 스파이크 완료(2026-12-01)**: `oxc-parser`는 스코프/심볼 메타데이터 미제공 → `CUSTOM_SCOPE_PASS_REQUIRED`([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`) | 벤치 러너 + gzip 측정기 동작 | — |
 | **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·스코프/TDZ/strict/`arguments` 기본 케이스·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크 + 비용 분해표 완료**, §2.3 절대·회귀 상한 통과 | 단일 시드 정상 컴파일 |
 | **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const`/`import`/strict `arguments`/`function-name`/`class` 내부 이름 `TypeError`, 외부 `arguments`/`this` 값 전달, 외부 TDZ/`typeof`, 인플레이스 `for(let)`, 예약어·`__vmify_run` 섀도잉 회피)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe(`nodeCount=8..12` CI 포함, 기본 설정은 미방문 노드 보장) + 혼돈 우회 오동작 증명 + `PreparedModule` schema v2 JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 기본 `K`(`3`/`4`) + `nodeCount` 상한(`D16`) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 + selective 스텁 크기 게이트 통과** + **프리셋 벤치 하네스(`bench:preset`) + `balanced` 무회귀 상한(`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`)** + **`synthesizeFromIR` `p50`/`p95` (`p95 ≤ 4 ms`)** | 구간별 2시드 해밍 거리(`(fnId, nodeIndex)` 실링 `node.code` ≥ 40%, 혼돈 `prog`/`ticket` 30%, `prog` 변이 100%), 동일 시드 결정성, 아키타입 핸들러 비중복률, 비진입 `y` 생략률 100%, **평문 프로퍼티 키 비회귀 스냅샷(`D17`, 블라인딩 구현은 `G-3`)** |
-| **`G-2.5`** | Phase 2.5 종료 | `StackBackend` Cold Path 편입 후 전체 시맨틱 스위트 100% 통과 | Register+Stack 이종 메쉬 크기/속도 회귀 없음 | 패러다임 이질성(레지스터 vs 스택 핸들러 구조 차이) 확인 |
+| **`G-2.5`** | Phase 2.5 종료 | `StackBackend` Cold Path 편입 후 전체 시맨틱 스위트 100% 통과. `hardened`에서 데이터 노드가 엔진 `4`(stack)로 컴파일되고 레지스터 엔진 노드와 공존하며, 블록 경계 스택 높이 0·`catch`/전이 리셋·`await` 제외를 정적 검증 | Register+Stack 이종 메쉬 크기/속도 회귀 없음(노드 단위 비용 모델, `hardened min+gzip ≤ 20KB`, `fast`/`balanced` 불변) | 패러다임 이질성(엔진 4 스택 팔 vs 레지스터 팔의 구조 차이), 스택 채택률·폴백 사유 보고, `π_k`/sealed/packed/`NodePool` 왕복 |
 | **`G-3`** | Phase 3 종료 | 5개 랜덤 시드 × 슈퍼오퍼·MBA(`ADD_I32` 한정) 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN` 포함) | 슈퍼오퍼로 핫 루프 속도 개선 실증 + 크기 예산 통과 | 2시드 간 AST 구조 유사도, 섀넌 엔트로피, 노출 평문 문자열 0건 + **Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |
 | **`G-5`** | Phase 5 종료 | 대표 실전 알고리즘(SHA-256, RC4/AES, JSON 파서 등) 브라우저(Playwright/CSP strict) 검증 | Vite/Rollup 번들 통합 실측 통과 | Tier 1 회귀 코퍼스 최종 통과 + (선택) 자동 LLM 디옵퍼스케이터 평가 하네스 기준선 수립 |

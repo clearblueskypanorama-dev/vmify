@@ -253,6 +253,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
   - `balanced`: `compute` + `data` + `control` + §4.7 superset 규칙 (`isAsync` 존재 시 최소 비동기 브릿지만 트리셰이킹).
   - `hardened`: 4종 (`async` 기본 포함, `isAsync` 부재 시 트리셰이킹) + §4.7 superset 규칙.
 - **`M2.2` 착수 조건 (커버리지 테스트)**: `packages/core/test/`에 `OPS`의 모든 키와 `IrTerminator['op']` 전건이 정확히 하나의 아키타입에 배정되었는지 검사하는 테스트를 둔다(누락·중복 시 빌드/테스트 실패). 여기에 더해, **각 노드 엔진이 배정된 블록이 실제 사용하는 opcode 핸들러를 전부 포함하는지**(§4.7 superset 의무)도 함께 검사한다 — 프리셋별로 엔진을 조립한 뒤 사용 opcode 집합과 핸들러 집합의 차집합이 비어 있어야 한다.
+- **`G-2.5` 확장 예고 (설계 확정, 미구현)**: §4.15의 스택 서브 ISA 9종(`PUSH`/`PUSHC`/`POP`/`GET_PROP_S`/`SET_PROP_S`/`DEL_PROP_S`/`ARR_PUSH_S`/`OBJ_SPREAD_S`/`IN_S`)이 추가되면 `OPS` **98**, 서로소 합계 **103**, `data` **22**가 된다. `fast`는 이 opcode를 사용하지 않으므로 현재 golden과 바이트가 같다.
 
 ### 4.9 `M2.0` 메쉬 배선 구현 계약
 
@@ -506,6 +507,44 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 > - `D17` 실측(seed 1 vs 2): `balanced`(`nodeCount=3`) 실링 50.3%(커버리지 100%)·`ticket` 47.7%·`prog` 4/4, `hardened`(`nodeCount=4`) 실링 50.0%(커버리지 100%)·`ticket` 51.2%·`prog` 8/8. 하한 40%/30%를 그대로 확정한다. 평문 프로퍼티 키 노출 기준선(`mode: 'full'` + `packaging: 'literal'`)은 `KEY_EXPOSURE_BASELINES`에 고정하고 `exposed ⊆ baseline` 단방향 가드로 단정한다.
 > - `synthesizeFromIR` 20시드 `p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`(이 개발 머신, 20회 워밍업 후).
 
+### 4.15 `G-2.5` StackBackend 노드 계약 (`D18`~`D23` 설계 확정, 미구현)
+
+> **상태**: 설계 확정 — **구현 미착수**. 상세 근거와 대안은 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)을 따른다. 이 절의 수치는 구현 커밋에서 `OPS`·아키타입 테이블과 함께 갱신한다.
+
+1. **백엔드 경계 (`D18`)**: `compileMeshFunction`은 노드별로 `VmBackend`를 선택하고, 백엔드가 반환한 노드 로컬 `FunctionIR`을 공유 `Assembler`로 조립한다. `RegisterBackend.rewriteNode`는 identity이고 `engineId(archetype)`는 아키타입 id(`0..3`)를 반환한다. `StackBackend`는 `engineId()`로 **`STACK_ENGINE_ID = 4`**를 반환한다. `mineSuperoperators`/`compileNode` 아티팩트 경로는 향후 자기 직렬화 백엔드용으로 유지하며 내장 메쉬 경로에서는 호출하지 않는다.
+
+2. **스택 서브 ISA (`D19`)**: `data` 노드는 프로퍼티·배열 연산만 스택 형태로 실행하는 하이브리드 노드다. `OPS` id `89..97`을 추가한다.
+
+   | id | opcode | operands | stack effect |
+   | :---: | :--- | :--- | :--- |
+   | 89 | `PUSH` | `R` | `… → …, v` |
+   | 90 | `PUSHC` | `C` | `… → …, k` |
+   | 91 | `POP` | `W` | `…, v → …` |
+   | 92 | `GET_PROP_S` | — | `…, obj, key → …, value` |
+   | 93 | `SET_PROP_S` | `I` | `…, obj, key, value → …` |
+   | 94 | `DEL_PROP_S` | `I` | `…, obj, key → …, boolean` |
+   | 95 | `ARR_PUSH_S` | — | `…, arr, value → …` |
+   | 96 | `OBJ_SPREAD_S` | — | `…, target, source → …` |
+   | 97 | `IN_S` | — | `…, obj, key → …, boolean` |
+
+   - `OPS`는 89개 → **98개**, §4.8 서로소 합계는 94개 → **103개**, `data`는 13개 → **22개**가 된다. 다른 아키타입 수는 변하지 않는다.
+   - `PUSH`/`POP`의 슬롯 피연산자는 `π_k` 치환과 `validateProgram` 범위 검사의 대상이다. 스택 opcode는 슬롯 피연산자가 없다.
+   - 스택 핸들러는 레지스터 핸들러와 **동일한 `Reflect` 순서·예외 타입·메시지**를 사용한다. `SET_PROP_S`/`DEL_PROP_S`의 strict 플래그는 즉시값으로 전달한다.
+   - `LEN`/`LOAD_IDX`(손 조립·참조 VM 전용)와 `OBJ_NEW`/`ARR_NEW`/`NEW_REGEXP`/`ARRAY_REST`/`OBJECT_REST`는 스택 형태를 추가하지 않고 레지스터 형태로 혼합한다.
+
+3. **스케줄러 (`D20`)**: 각 기본 블록에서 bottom→top 슬롯 id 배열 `S`를 유지한다. 화이트리스트 op(`GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`)는 필요한 피연산자를 `ensure`(top이면 no-op, 아래에 있으면 위 항목을 역순 `POP`, 없으면 `PUSH`)한 뒤 스택 형태로 방출한다. 결과는 top에 남기고 `dst`를 `S`에 추가한다. 레지스터 op 전에는 읽는 슬롯을 `POP`하고 쓰는 슬롯을 `S`에서 제거한다.
+   - **모든 terminator 앞에서 `S`를 역순 `POP`해 높이 0을 만든다.** 따라서 블록·노드·핸들러·`await` 경계에서 스택 상태를 전달하지 않는다.
+   - 동일 `(IR, seed)`는 동일 바이트를 낸다(`S`/`POP` 순서는 슬롯 id 규칙).
+   - 최대 깊이 `64` 초과 또는 스택 형태 예상 워드 수가 레지스터 형태 이상이면 해당 노드를 폴백한다.
+
+4. **런타임 (`D21`)**: `CallFrame.stack`은 스택 op의 첫 실행에서 `[]`로 지연 생성한다. `catch` 진입, `MESH_JUMP`/`CHAOS_JUMP`/교차 `catch`, `AWAIT`, `RET`/`THROW`에서 `stack.length = 0`으로 리셋한다(정상 경로에서는 이미 높이 0). underflow/overflow는 신뢰된 빌드 산출물 전제로 런타임 검사하지 않고, `StackBackend`의 정적 높이 검증이 보장한다. `NodePool`/에폭 Wipe는 스택을 대상으로 하지 않는다.
+
+5. **선택·폴백 (`D22`)**: 내부 `MeshCompileOptions.stack?: boolean`은 **`hardened`만 기본 `true`**, `balanced`/`fast`는 `false`다. 후보는 `nodeArchetypes[i] === data`, 비동기 아님, `AWAIT` 없음, **모든 블록이 자연 루프 밖(Cold Path)**, 화이트리스트 op 1개 이상, 높이·비용 검증 성공이다. 실패 시 `RegisterBackend`로 결정적으로 폴백한다. `VmNodeCode.engine = 4`가 스택 노드를 표시하며 `archetypeName(4)`는 호출하지 않는다. 핫 데이터 루프의 스택화는 G-3 이후로 미룬다.
+
+6. **출력·직렬화 (`D23`)**: `fast`는 스택 노드가 없어 literal golden과 packed 바이트가 불변이다. `hasStack` 기능 플래그가 `_mf.stack`, 지연 생성 헬퍼, catch/전이 리셋, 엔진 4 팔을 조건부 방출한다. 와이어 포맷은 `version = 4`를 유지하고 `engine` varint로 `4`를 기록한다. `INV-C1`은 `H(engine, code, π, prev)`에 엔진 id `4`를 포함한다. `collectEngineCases`는 엔진 4에 스택 팔 + 해당 노드가 사용하는 레지스터 팔을 합친다.
+
+7. **`G-2.5` 게이트**: 시맨틱 100%, 엔진 4·레지스터 엔진 동시 존재(이종성), 블록 경계 높이 0·catch 리셋·`await` 제외, `π_k`/sealed/packed/`NodePool` 왕복, `hardened` 크기·속도 예산, `fast`/`balanced` 불변을 [BENCH_GATES.md](./BENCH_GATES.md) §3.5에서 판정한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약
@@ -558,6 +597,14 @@ export interface NodeAssignment {
   decoyHandlerRatio: number;
 }
 
+/** `G-2.5` 노드 백엔드 선택 문맥. */
+export interface NodeRewriteContext {
+  readonly fnId: number;
+  readonly nodeIndex: number;
+  readonly archetype: number;
+  readonly variantSeed: number;
+}
+
 export interface CompiledNodeArtifact {
   nodeId: number;
   paradigm: BackendParadigm;
@@ -571,6 +618,15 @@ export interface CompiledNodeArtifact {
 export interface VmBackend {
   readonly paradigm: BackendParadigm;
 
+  /** 이 백엔드가 소유한 노드의 런타임 엔진 id (`G-2.5`). */
+  engineId(archetype: number): number;
+
+  /** false면 해당 노드를 RegisterBackend로 폴백한다 (`G-2.5`). */
+  supports(module: ModuleIR, view: MeshNodeView, context: NodeRewriteContext): boolean;
+
+  /** 노드 로컬 IR 리라이트. Register는 `view.fn`을 그대로 반환한다 (`G-2.5`). */
+  rewriteNode(module: ModuleIR, view: MeshNodeView, context: NodeRewriteContext): FunctionIR;
+
   /** 배정된 블록에서 노드 전용 슈퍼오퍼레이터 후보를 탐색·융합한다. */
   mineSuperoperators(assignment: NodeAssignment): SuperopPlan;
 
@@ -583,3 +639,6 @@ export interface VmBackend {
   ): CompiledNodeArtifact;
 }
 ```
+
+- **`G-2.5` 배선 (`D18`)**: 내장 메쉬 경로(`compileMeshModule` → `compileMeshFunction`)는 `engineId`/`supports`/`rewriteNode`를 사용해 노드 IR을 백엔드에 위임하고, 반환된 `FunctionIR`을 공유 `Assembler`로 조립한다. `RegisterBackend`는 identity 리라이트·아키타입 엔진 id를, `StackBackend`는 `STACK_ENGINE_ID = 4`·스택 리라이트를 제공한다. `mineSuperoperators`/`compileNode`는 자기 직렬화 백엔드용 아티팩트 경로로 남기며 내장 메쉬 경로에서는 호출하지 않는다.
+- `NodeRewriteContext`는 `{ fnId, nodeIndex, archetype, variantSeed }`이며, `MeshNodeView`는 `mesh/types.ts`의 노드 로컬 뷰다. 상세 계약은 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)과 §4.15를 따른다.

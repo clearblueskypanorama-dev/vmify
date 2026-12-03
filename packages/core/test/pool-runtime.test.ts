@@ -203,6 +203,48 @@ describe('NodePool runtime', () => {
     expect(stats.totalPins).toBe(0);
   });
 
+  it('transfers a cross-node catch through the pool', () => {
+    const thrown = 'cross-node';
+    const entryCode = new Uint16Array([Op.CONST, 0, 0, Op.THROW, 0]);
+    const catchCode = new Uint16Array([Op.RET, 0]);
+    const entry: VmNodeCode = {
+      nodeId: 0,
+      code: entryCode,
+      consts: [thrown],
+      blocks: [{ id: 0, offset: 0 }],
+      handlers: [
+        { tryStart: 0, tryEnd: 0, catchOffset: 0, catchSlot: 0, catchNode: 1 },
+      ],
+    };
+    const catcher: VmNodeCode = {
+      nodeId: 1,
+      code: catchCode,
+      consts: [],
+      blocks: [{ id: 0, offset: 0 }],
+      handlers: [],
+    };
+    const program: VmProgram = {
+      functions: [
+        {
+          code: entryCode,
+          consts: [thrown],
+          slotCount: 1,
+          paramCount: 0,
+          capturedSlots: [],
+          nodes: [entry, catcher],
+        },
+      ],
+    };
+    const sealed = sealProgramNodes(program);
+    const stats = meshStats();
+    const pool = new NodePool(sealed, 2, stats);
+    expect(runVm(sealed, 0, [], { globals: {}, pool })).toBe(thrown);
+    expect(stats.totalPins).toBe(0);
+
+    const emitted = emittedRunner(sealed)(0, [], undefined, {});
+    expect(emitted).toBe(thrown);
+  });
+
   it('keeps pins balanced across parallel async suspensions', async () => {
     const sealed = sealProgramNodes(compile(ASYNC_SOURCE, 6));
     const stats = meshStats();
@@ -369,3 +411,4 @@ describe('NodePool runtime', () => {
     expect(third.out).toBe(52);
   });
 });
+

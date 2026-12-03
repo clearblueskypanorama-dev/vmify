@@ -1,4 +1,5 @@
 import type { RuntimeFeatures } from '../features.js';
+import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {
   readonly id: number;
@@ -93,16 +94,12 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
         lines.push(
           '          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);',
         );
-        const remap =
-          needsSlotRemap
-            ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
-            : '';
-        const engine = hasEngines ? 'f.en = nn.e | 0;' : '';
-        const transfer = hasNodePool
-          ? `if (nd !== f.nd) { const _pv = f.nd; ${remap} const _nc = _na(f.fid, nd); f.nd = nd; ${engine} f.c = _nc; f.k = nn.k; c = _nc; k = nn.k; _nr(f.fid, _pv); }`
-          : `${remap} f.nd = nd; ${engine} f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k;`;
+        const transfer = emitNodeTransition(features, {
+          before: slotRemapStatement(features),
+          setEngine: hasEngines,
+        });
         lines.push(
-          `          if (h !== void 0) { if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; ${transfer} } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
+          `          if (h !== void 0) { if (h[4] !== void 0) { const _nd = h[4], _nn = f.fn.n[_nd]; ${transfer} } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
         );
       } else {
         lines.push(

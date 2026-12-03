@@ -1,5 +1,6 @@
 import { Op } from '../../isa/spec.js';
 import type { RuntimeFeatures } from '../features.js';
+import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 /** Appends one `case` arm when the opcode is reachable in this program. */
 type Add = (opcode: number, body: string) => void;
@@ -35,58 +36,25 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
   if (features.hasMesh) {
-    const remap = features.needsSlotRemap
-      ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
-      : '';
-    if (features.hasNodePool) {
-      add(
-        Op.MESH_JUMP,
-        `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd], _pv = f.nd;
-         ${remap}
-         const _nc = nd !== _pv ? _na(f.fid, nd) : c;
-         f.nd = nd; f.en = nn.e | 0; f.c = _nc; f.k = nn.k; c = _nc; k = nn.k;
-         if (nd !== _pv) _nr(f.fid, _pv);
-         pc = np;`,
-      );
-    } else {
-      add(
-        Op.MESH_JUMP,
-        `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd];
-         ${remap}
-         f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
-      );
-    }
+    const remap = slotRemapStatement(features);
+    add(
+      Op.MESH_JUMP,
+      `const _nd = c[pc+1], np = c[pc+2], _nn = f.fn.n[_nd];
+       ${emitNodeTransition(features, { before: remap, tail: 'pc = np;' })}`,
+    );
   }
   if (features.hasChaos) {
-    if (features.hasNodePool) {
-      add(
-        Op.CHAOS_JUMP,
-        `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
-         let _cs = s, _cr = _csa;
-         for (let _ci = 0; _ci < _ce.length; _ci++) {
-           const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
-           _cs = _cres.s; _cr = _cres.o;
-         }
-         const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn], _pv = f.nd;
-         const _cc = _cn !== _pv ? _na(f.fid, _cn) : c;
-         f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _cc; f.k = _ct.k; c = _cc; k = _ct.k;
-         if (_cn !== _pv) _nr(f.fid, _pv);
-         pc = (_cr & 65535) % _cc.length;`,
-      );
-    } else {
-      add(
-        Op.CHAOS_JUMP,
-        `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
-         let _cs = s, _cr = _csa;
-         for (let _ci = 0; _ci < _ce.length; _ci++) {
-           const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
-           _cs = _cres.s; _cr = _cres.o;
-         }
-         const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn];
-         f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _ct.c; f.k = _ct.k; c = _ct.c; k = _ct.k;
-         pc = (_cr & 65535) % _ct.c.length;`,
-      );
-    }
+    add(
+      Op.CHAOS_JUMP,
+      `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
+       let _cs = s, _cr = _csa;
+       for (let _ci = 0; _ci < _ce.length; _ci++) {
+         const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
+         _cs = _cres.s; _cr = _cres.o;
+       }
+       const _nd = (_cr >>> 16) % f.fn.n.length, _nn = f.fn.n[_nd];
+       ${emitNodeTransition(features, { before: 'f.sl = _cs; s = _cs;', tail: 'pc = (_cr & 65535) % c.length;' })}`,
+    );
   }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JGT, 'pc = s[c[pc+1]] > s[c[pc+2]] ? pc + 4 : c[pc+3];');

@@ -33,24 +33,24 @@ function chaosProgram(): VmProgram {
   });
 }
 
-describe('packed wire v4', () => {
-  it('always writes version 4', () => {
+describe('packed wire v5', () => {
+  it('always writes version 5', () => {
     const program = compileModule(moduleOf(SOURCE), { fuse: true });
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(4);
+    expect(bytes[0]).toBe(5);
     expect(deserializeProgram(bytes)).toEqual(program);
   });
 
-  it('round-trips the chaos edge table at v4', () => {
+  it('round-trips the chaos edge table at v5', () => {
     const program = chaosProgram();
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(4);
+    expect(bytes[0]).toBe(5);
     const restored = deserializeProgram(bytes);
     expect(restored).toEqual(program);
     expect(restored.functions.some((fn) => fn.chaos !== undefined)).toBe(true);
   });
 
-  it('round-trips sealed nodes at v4', () => {
+  it('round-trips sealed nodes at v5', () => {
     const program = sealProgramNodes(chaosProgram());
     const bytes = serializeProgram(program);
     const restored = deserializeProgram(bytes);
@@ -60,9 +60,9 @@ describe('packed wire v4', () => {
     );
   });
 
-  it('rejects pre-1.0 v2 and v3 payloads', () => {
+  it('rejects pre-v5 payloads', () => {
     const bytes = serializeProgram(chaosProgram());
-    for (const version of [2, 3]) {
+    for (const version of [2, 3, 4]) {
       const legacy = bytes.slice();
       legacy[0] = version;
       expect(() => deserializeProgram(legacy)).toThrow(RangeError);
@@ -71,7 +71,7 @@ describe('packed wire v4', () => {
 
   it('rejects an unknown version', () => {
     const bytes = serializeProgram(chaosProgram());
-    bytes[0] = 5;
+    bytes[0] = 6;
     expect(() => deserializeProgram(bytes)).toThrow(RangeError);
   });
 

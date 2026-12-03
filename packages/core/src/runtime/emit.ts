@@ -1,7 +1,11 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
 import type { PackedProgram } from '../pack/index.js';
+import type { EngineMaps } from '../isa/maps.js';
+import { deriveSubSeed } from '../mutation/seed.js';
+import { createSeededPrng } from '../mutation/prng.js';
+import type { ProgramAnalysis } from './analysis.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
-import { buildOpcodeArmMap, buildOpcodeCases } from './emit/cases.js';
+import { buildOpcodeArmMap, buildOpcodeCases, formatOpcodeArm } from './emit/cases.js';
 import { emitChaosSupport } from './emit/chaos.js';
 import {
   emitAsyncSupport,
@@ -35,6 +39,12 @@ export interface EmitRuntimeOptions {
    * Phase 1/full-mode runtime bytes stay unchanged.
    */
   envBridge?: boolean;
+  /** Logical opcode view captured before `remapProgramOpcodes` (`M3.1`). */
+  analysis?: ProgramAnalysis;
+  /** Per-engine physical opcode tables (`M3.1`). */
+  maps?: readonly EngineMaps[];
+  /** Normalized seed for arm-order shuffling (`M3.1`). */
+  seed?: number;
 }
 
 /**
@@ -53,9 +63,25 @@ export function emitStandaloneRuntime(
 ): string {
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
-  const used = collectUsedOpcodes(program);
+  if (
+    program.functions.some((fn) => fn.physical === true) &&
+    (options.analysis === undefined || options.maps === undefined)
+  ) {
+    throw new RangeError(
+      'emitStandaloneRuntime requires analysis and maps for a program with physical opcodes',
+    );
+  }
+  const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
+  // Structural flags must come from the final (possibly sealed) program; only
+  // the opcode sets are carried over from the pre-remap analysis.
   const features = detectRuntimeFeatures(program, used);
-  const engines = collectEngineCases(program, features);
+  const engines = collectEngineCases(
+    program,
+    features,
+    options.analysis,
+    options.maps,
+    options.seed ?? 0,
+  );
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
@@ -95,11 +121,44 @@ export function emitStandaloneRuntime(
 /**
  * Groups reachable opcodes by archetype engine. Single-node functions (small
  * helpers and fallbacks) feed engine 0 so their handlers stay reachable.
+ *
+ * With `maps`, `case` labels are the engine's physical ids and the arm order is
+ * a seeded shuffle; without maps (fast/non-preset) the logical ISA order is
+ * kept so existing output stays byte-identical.
  */
 function collectEngineCases(
   program: VmProgram,
   features: RuntimeFeatures,
-): EngineCases[] | undefined {  if (!features.hasEngines) return undefined;
+  analysis: ProgramAnalysis | undefined,
+  maps: readonly EngineMaps[] | undefined,
+  seed: number,
+): EngineCases[] | undefined {
+  if (!features.hasEngines) return undefined;
+  const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program);
+  const bodies = buildOpcodeArmMap(features);
+  return [...sets.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([id, opcodes]) => {
+      const map = maps?.[id];
+      if (maps !== undefined && map === undefined) {
+        throw new RangeError(`No ISA map for engine ${String(id)}`);
+      }
+      const ordered = [...bodies.keys()].filter((opcode) => opcodes.has(opcode));
+      if (map !== undefined) shuffle(ordered, deriveSubSeed(seed, `arm-order:${String(id)}`));
+      return {
+        id,
+        arms: ordered.map((opcode) => {
+          const physical = map === undefined ? opcode : map.enc[opcode];
+          if (physical === undefined) {
+            throw new RangeError(`No physical opcode for logical ${String(opcode)}`);
+          }
+          return formatOpcodeArm(physical, bodies.get(opcode)!);
+        }),
+      };
+    });
+}
+
+function scanEngineOpcodes(program: VmProgram): Map<number, Set<number>> {
   const sets = new Map<number, Set<number>>();
   const add = (engine: number, code: Uint16Array): void => {
     let set = sets.get(engine);
@@ -117,15 +176,17 @@ function collectEngineCases(
       add(fn.engine ?? 0, fn.code);
     }
   }
-  const arms = buildOpcodeArmMap(features);
-  return [...sets.entries()]
-    .sort((left, right) => left[0] - right[0])
-    .map(([id, opcodes]) => ({
-      id,
-      arms: [...arms.entries()]
-        .filter(([opcode]) => opcodes.has(opcode))
-        .map(([, arm]) => arm),
-    }));
+  return sets;
+}
+
+function shuffle<T>(values: T[], seed: number): void {
+  const prng = createSeededPrng(seed);
+  for (let index = values.length - 1; index > 0; index--) {
+    const swap = prng.nextInt(index + 1);
+    const value = values[index]!;
+    values[index] = values[swap]!;
+    values[swap] = value;
+  }
 }
 
 /** Chaos engines actually referenced by the program, sorted for stable output. */

@@ -143,6 +143,12 @@ export function runVm(
   args: readonly unknown[] = [],
   options: VmRunOptions = {},
 ): unknown {
+  if (
+    options.engineMaps === undefined &&
+    program.functions.some((fn) => fn.physical === true)
+  ) {
+    throw new RangeError('runVm requires engineMaps for a program with physical opcodes');
+  }
   verifyProgramIntegrity(program);
   const pool =
     options.pool ??
@@ -156,6 +162,7 @@ export function runVm(
     globalLexical: options.globalLexical ?? new Map<string, GlobalCell>(),
     slotKind: options.slotKind ?? 'general',
     ...(pool === undefined ? {} : { pool }),
+    ...(options.engineMaps === undefined ? {} : { engineMaps: options.engineMaps }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -269,11 +276,15 @@ function drive(
   let slots = frame.slots;
   let thisVal = frame.thisVal;
   let pc = frame.pc;
+  const engineOf = (target: Frame): number =>
+    target.fn.nodes?.[target.nodeIndex]?.engine ?? target.fn.engine ?? 0;
+  let currentEngine = engineOf(frame);
 
   /** Rebinds the cached code/consts to `target`'s active mesh node. */
   const load = (target: Frame): void => {
     code = target.code;
     consts = target.consts;
+    currentEngine = engineOf(target);
   };
 
   /** Switches `target` to another mesh node and re-binds the frame cursor. */
@@ -298,6 +309,7 @@ function drive(
     target.consts = node.consts;
     code = nextCode;
     consts = node.consts;
+    currentEngine = engineOf(target);
     if (pool !== undefined) pool.release(target.fnId, previousIndex);
   };
 
@@ -309,7 +321,12 @@ function drive(
         throw thrown;
       }
       for (;;) {
-        const op = code[pc]! as Opcode;
+        const rawOp = code[pc]!;
+        const op = (
+          context.engineMaps === undefined
+            ? rawOp
+            : (context.engineMaps[currentEngine]?.[rawOp] ?? rawOp)
+        ) as Opcode;
         if (counters !== undefined) {
           counters[op] = (counters[op] ?? 0) + 1;
         }
@@ -907,6 +924,7 @@ function drive(
             frame.consts = target.consts;
             code = nextCode;
             consts = target.consts;
+            currentEngine = engineOf(frame);
             if (pool !== undefined && crossNode) pool.release(frame.fnId, previousIndex);
             pc = (route & 0xffff) % target.code.length;
             break;

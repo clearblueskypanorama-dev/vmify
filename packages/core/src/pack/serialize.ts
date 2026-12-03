@@ -12,6 +12,7 @@ import {
   FLAG_ASYNC,
   FLAG_CHAOS,
   FLAG_ENGINE,
+  FLAG_ISA,
   FLAG_NODES,
   NODE_FLAG_DIGEST,
   NODE_FLAG_ENGINE,
@@ -256,6 +257,7 @@ function writeFunction(writer: ByteWriter, fn: VmFunction): void {
   if (hasNodes) flags |= FLAG_NODES;
   if (fn.engine !== undefined) flags |= FLAG_ENGINE;
   if (hasChaos) flags |= FLAG_CHAOS;
+  if (fn.physical === true) flags |= FLAG_ISA;
   writer.u8(flags);
   if (fn.engine !== undefined) writer.varint(fn.engine);
 
@@ -287,6 +289,7 @@ function readFunction(reader: ByteReader): VmFunction {
     isAsync: (flags & FLAG_ASYNC) !== 0,
     isArrow: (flags & FLAG_ARROW) !== 0,
     ...((flags & FLAG_ENGINE) !== 0 ? { engine: reader.varint() } : {}),
+    ...((flags & FLAG_ISA) !== 0 ? { physical: true } : {}),
   };
 
   if ((flags & FLAG_NODES) !== 0) {

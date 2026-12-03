@@ -60,6 +60,11 @@ export function validateProgram(
   program: VmProgram,
   options: ValidateOptions = {},
 ): ValidationIssue[] {
+  if (program.functions.some((fn) => fn.physical === true)) {
+    throw new RangeError(
+      'validateProgram requires logical opcodes; validate before remapProgramOpcodes',
+    );
+  }
   const issues: ValidationIssue[] = [];
   program.functions.forEach((fn, fnId) => {
     checkFunctionShape(fn, fnId, issues);

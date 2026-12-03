@@ -63,7 +63,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     pi: true,
     integrity: true,
     seal: true,
-    isaPermutation: false,
+    isaPermutation: true,
     keyBlinding: false,
     chaos: {
       enabled: true,
@@ -81,7 +81,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     pi: true,
     integrity: true,
     seal: true,
-    isaPermutation: false,
+    isaPermutation: true,
     keyBlinding: false,
     chaos: {
       enabled: true,
@@ -110,7 +110,6 @@ const BOOLEAN_FIELDS = [
 
 /** Knobs that exist in the profile contract but land in a later milestone. */
 const MILESTONE_FIELDS: readonly (readonly [keyof MeshProfile, string])[] = [
-  ['isaPermutation', 'M3.1'],
   ['keyBlinding', 'M3.1'],
   ['dynamicSuperops', 'M3.3'],
   ['handlerMba', 'M3.3'],
@@ -177,6 +176,9 @@ function validateProfile(profile: MeshProfile): void {
   }
   if (profile.seal && !profile.integrity) {
     throw new RangeError('profile.seal: true requires profile.integrity: true');
+  }
+  if (profile.isaPermutation && !profile.engines) {
+    throw new RangeError('profile.isaPermutation: true requires profile.engines: true');
   }
   for (const [field, milestone] of MILESTONE_FIELDS) {
     if (profile[field] === true) {

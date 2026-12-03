@@ -101,6 +101,8 @@ export interface VmFunction {
   isAsync?: boolean;
   /** True for arrow functions, which use the `this` captured at creation. */
   isArrow?: boolean;
+  /** True when `code` stores physical opcode ids (`M3.1`). */
+  physical?: boolean;
 }
 
 export interface VmProgram {
@@ -143,6 +145,11 @@ export interface VmRunOptions {
    * call when the program has sealed nodes.
    */
   pool?: NodePool;
+  /**
+   * Per-engine inverse ISA tables (`M3.1`): `engineMaps[e][physical] = logical`.
+   * Required when the program carries physical opcode ids.
+   */
+  engineMaps?: readonly (readonly number[] | undefined)[];
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -240,6 +247,8 @@ export interface RuntimeContext {
   slotKind: SlotKind;
   /** Present only when the program carries sealed mesh nodes or a pool was injected. */
   pool?: NodePool;
+  /** Per-engine physical→logical opcode tables (`M3.1`). */
+  engineMaps?: readonly (readonly number[] | undefined)[];
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

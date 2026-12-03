@@ -11,6 +11,8 @@ import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
 import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
 import { Op, instructionSize } from './isa/spec.js';
+import { buildEngineMaps, type EngineMaps } from './isa/maps.js';
+import { remapProgramOpcodes } from './isa/remap.js';
 import { validateProgram } from './isa/validate.js';
 import { normalizeSeed } from './mutation/seed.js';
 import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
@@ -25,6 +27,7 @@ import {
 } from './options.js';
 import { packProgram } from './pack/index.js';
 import { chaosEngineIdFor } from './runtime/chaos/registry.js';
+import { analyzeProgram, type ProgramAnalysis } from './runtime/analysis.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
 import { computeDigestChain } from './runtime/integrity.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
@@ -428,6 +431,8 @@ function emitRuntime(
   packaging: Packaging,
   profile: MeshProfile,
   envBridge: boolean,
+  analysis?: ProgramAnalysis,
+  maps?: readonly EngineMaps[],
 ): string {
   const sealed = profile.seal ? sealProgramNodes(program) : program;
   const packed = packaging === 'packed' ? packProgram(sealed, { seed }) : undefined;
@@ -437,7 +442,28 @@ function emitRuntime(
     ...(packed ? { packed } : {}),
     ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
     ...(envBridge ? { envBridge: true } : {}),
+    ...(analysis === undefined ? {} : { analysis }),
+    ...(maps === undefined ? {} : { maps }),
+    seed,
   });
+}
+
+interface EmissionProgram {
+  readonly program: VmProgram;
+  readonly analysis?: ProgramAnalysis;
+  readonly maps?: readonly EngineMaps[];
+}
+
+/**
+ * Stage 4 order (`docs/IR.md` §4.16): analyze the logical program, remap
+ * opcodes, then seal/pack/emit. `fast` keeps the logical path so its bytes and
+ * literal golden stay unchanged.
+ */
+function remapForEmission(program: VmProgram, seed: number, profile: MeshProfile): EmissionProgram {
+  if (!profile.isaPermutation) return { program };
+  const analysis = analyzeProgram(program);
+  const maps = buildEngineMaps(seed);
+  return { program: remapProgramOpcodes(program, maps), analysis, maps };
 }
 
 /**
@@ -524,14 +550,17 @@ export function synthesizeFromIR(
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
     const program = compileForPreset(module, preset, seed, options.nodeCount, profile);
+    const emission = remapForEmission(program, seed, profile);
     const runtimeCode = emitRuntime(
-      program,
+      emission.program,
       runtimeFnName,
       prepared.maxCallDepth,
       seed,
       packaging,
       profile,
       false,
+      emission.analysis,
+      emission.maps,
     );
     return {
       code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -571,14 +600,17 @@ export function synthesizeFromIR(
       `selective merge produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
     );
   }
+  const emission = remapForEmission(program, seed, profile);
   const runtimeCode = emitRuntime(
-    program,
+    emission.program,
     runtimeFnName,
     prepared.maxCallDepth,
     seed,
     packaging,
     profile,
     envBridge,
+    emission.analysis,
+    emission.maps,
   );
 
   const edits = prepared.targets

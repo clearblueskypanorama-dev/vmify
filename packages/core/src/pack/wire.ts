@@ -6,13 +6,15 @@
  * cannot drift. The emitted decoder interpolates them back into numeric
  * literals, keeping its output identical to the previous hard-coded form.
  */
-export const WIRE_VERSION = 4;
+export const WIRE_VERSION = 5;
 
 export const FLAG_ASYNC = 1;
 export const FLAG_ARROW = 2;
 export const FLAG_NODES = 4;
 export const FLAG_ENGINE = 8;
 export const FLAG_CHAOS = 16;
+/** Function code stores physical opcode ids (`M3.1`). */
+export const FLAG_ISA = 32;
 
 export const NODE_FLAG_ENGINE = 1;
 export const NODE_FLAG_PERMUTATION = 2;

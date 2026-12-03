@@ -2,7 +2,7 @@ import { Op } from '../../isa/spec.js';
 import type { RuntimeFeatures } from '../features.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
-/** Appends one `case` arm when the opcode is reachable in this program. */
+/** Records one handler body; the caller chooses the physical `case` label. */
 type Add = (opcode: number, body: string) => void;
 
 /**
@@ -310,11 +310,11 @@ function emitAnyValues(add: Add, features: RuntimeFeatures): void {
   add(Op.IN, 's[c[pc+1]] = Reflect.has(s[c[pc+3]], s[c[pc+2]]); pc += 4;');
 }
 
-/** Builds every arm in ISA order; callers filter by reachability. */
+/** Builds every handler body in ISA order; callers filter and label it. */
 export function buildOpcodeArmMap(features: RuntimeFeatures): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
-    if (!arms.has(opcode)) arms.set(opcode, `case ${String(opcode)}: { ${body} break; }`);
+    if (!arms.has(opcode)) arms.set(opcode, body);
   };
   emitArithmetic(add);
   emitControlFlow(add, features);
@@ -326,14 +326,19 @@ export function buildOpcodeArmMap(features: RuntimeFeatures): Map<number, string
   return arms;
 }
 
+/** Wraps one handler body into a labelled `case` arm. */
+export function formatOpcodeArm(opcode: number, body: string): string {
+  return `case ${String(opcode)}: { ${body} break; }`;
+}
+
 /** Builds only the arms this program needs (handler tree-shaking). */
 export function buildOpcodeCases(
   used: ReadonlySet<number>,
   features: RuntimeFeatures,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, arm] of buildOpcodeArmMap(features)) {
-    if (used.has(opcode)) arms.push(arm);
+  for (const [opcode, body] of buildOpcodeArmMap(features)) {
+    if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;
 }

@@ -1,5 +1,5 @@
 import { parseSync } from 'oxc-parser';
-import { compileModule } from './backends/register.js';
+import { compileMeshModule, compileModule } from './backends/register.js';
 import { selectVmifyTargets } from './frontend/selector.js';
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
@@ -18,6 +18,7 @@ import {
 } from './options.js';
 import { packProgram } from './pack/index.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
+import { computeDigestChain } from './runtime/integrity.js';
 import type { VmFunction, VmProgram } from './runtime/types.js';
 
 export interface PrepareOptions {
@@ -31,6 +32,8 @@ export interface SynthesizeOptions {
   seed?: number | string;
   packaging?: Packaging;
   preserveMetadata?: boolean;
+  /** Logical mesh node cap; see `ObfuscateOptions.nodeCount`. */
+  nodeCount?: number;
 }
 
 /** JSON-safe constant; numbers are strings so NaN/Infinity/-0 survive. */
@@ -234,7 +237,16 @@ function relocateCode(code: Uint16Array, delta: number): Uint16Array {
 function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
   if (delta === 0) return fn;
   if (fn.nodes !== undefined && fn.nodes.length > 0) {
-    const nodes = fn.nodes.map((node) => ({ ...node, code: relocateCode(node.code, delta) }));
+    const relocated = fn.nodes.map((node) => ({ ...node, code: relocateCode(node.code, delta) }));
+    // Relocation rewrites call/closure ids, so an emitted digest chain no
+    // longer describes the bytes. Recompute it instead of shipping a stale one.
+    const digests = relocated.some((node) => node.digest !== undefined)
+      ? computeDigestChain(relocated)
+      : undefined;
+    const nodes =
+      digests === undefined
+        ? relocated
+        : relocated.map((node, index) => ({ ...node, digest: digests[index]! }));
     return { ...fn, code: nodes[0]!.code, nodes };
   }
   return { ...fn, code: relocateCode(fn.code, delta) };
@@ -317,6 +329,53 @@ function emitRuntime(
   });
 }
 
+/**
+ * `fast` keeps the Phase 1 unified engine so its bytes and speed stay stable.
+ * `balanced`/`hardened` enable the M2.2 mesh: archetype nodes, per-node
+ * engines, `π_k` and the `INV-C1` digest chain.
+ */
+function compileForPreset(
+  module: ModuleIR,
+  preset: ObfuscatePreset,
+  seed: number,
+  nodeCount: number | undefined,
+): VmProgram {
+  if (preset === 'fast') {
+    assertNodeCount(preset, nodeCount);
+    return compileModule(module, { fuse: true });
+  }
+  return compileMeshModule(module, {
+    fuse: true,
+    archetypes: true,
+    nodeCount: resolveNodeCount(preset, nodeCount),
+    engines: true,
+    pi: true,
+    integrity: true,
+    seed,
+  });
+}
+
+function maxNodeCount(preset: ObfuscatePreset): number {
+  if (preset === 'fast') return 2;
+  if (preset === 'balanced') return 16;
+  return 32;
+}
+
+function assertNodeCount(preset: ObfuscatePreset, nodeCount: number | undefined): void {
+  if (nodeCount === undefined) return;
+  if (!Number.isInteger(nodeCount) || nodeCount < 1 || nodeCount > maxNodeCount(preset)) {
+    throw new RangeError(
+      `nodeCount must be an integer in 1..${String(maxNodeCount(preset))} for preset "${preset}", got ${String(nodeCount)}`,
+    );
+  }
+}
+
+function resolveNodeCount(preset: ObfuscatePreset, nodeCount: number | undefined): number {
+  assertNodeCount(preset, nodeCount);
+  if (nodeCount !== undefined) return nodeCount;
+  return preset === 'balanced' ? 3 : 4;
+}
+
 /** Recompiles a prepared module with synthesis-owned options. */
 export function synthesizeFromIR(
   prepared: PreparedModule,
@@ -329,6 +388,7 @@ export function synthesizeFromIR(
   }
   assertSupportedOptions(options as ObfuscateOptions);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
+  assertNodeCount(preset, options.nodeCount);
   const seed = normalizeSeed(options.seed);
   const packaging: Packaging =
     options.packaging ?? (preset === 'fast' ? 'literal' : 'packed');
@@ -337,7 +397,7 @@ export function synthesizeFromIR(
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
-    const program = compileModule(module, { fuse: true });
+    const program = compileForPreset(module, preset, seed, options.nodeCount);
     const runtimeCode = emitRuntime(
       program,
       runtimeFnName,
@@ -371,7 +431,7 @@ export function synthesizeFromIR(
   }
 
   const subPrograms = prepared.targets.map((target) =>
-    compileModule(restoreModuleIR(target.module), { fuse: true }),
+    compileForPreset(restoreModuleIR(target.module), preset, seed, options.nodeCount),
   );
   const { program, entries } = mergeSelectivePrograms(subPrograms);
   const runtimeCode = emitRuntime(program, runtimeFnName, prepared.maxCallDepth, seed, packaging);

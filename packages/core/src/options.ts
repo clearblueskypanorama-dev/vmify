@@ -9,10 +9,10 @@ export interface ObfuscateOptions {
   /**
    * Compilation preset. Default: 'balanced'.
    *
-   * Until Phase 2 wires presets to engines, every preset compiles the same
-   * single-node runtime. `fast` embeds literal bytecode, `balanced` and
-   * `hardened` pack it; `hardened` additionally defaults `preserveMetadata`
-   * to `false`.
+   * `fast` keeps the Phase 1 unified register engine and literal bytecode.
+   * `balanced`/`hardened` compile the M2.2 mesh: archetype nodes, per-node
+   * engines, `π_k` slot permutations and the `INV-C1` digest chain. `hardened`
+   * additionally defaults `preserveMetadata` to `false` and allows more nodes.
    */
   preset?: ObfuscatePreset;
   /** Compilation scope: 'selective' ("use vmify" / selector) or 'full' file. Default: 'selective'. */
@@ -29,6 +29,11 @@ export interface ObfuscateOptions {
   packaging?: Packaging;
   /** Maximum virtual call stack depth (>= measured native recursion limit; default: 12000). */
   maxCallDepth?: number;
+  /**
+   * Upper bound on logical mesh nodes. `fast` allows 1..2 (and stays on the
+   * unified engine), `balanced` 1..16 (default 3), `hardened` 1..32 (default 4).
+   */
+  nodeCount?: number;
   /** Preserve fn.name and fn.length on native stubs. */
   preserveMetadata?: boolean;
   /** Not implemented yet; passing `true` throws. */

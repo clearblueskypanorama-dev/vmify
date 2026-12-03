@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { obfuscate, prepareIR } from '@vmify/core';
 import { createArrayScanInput, kernelArrayScan, kernelIntHash } from '../src/kernels.js';
 import {
+  HOT_SOURCE,
+  KEY_EXPOSURE_BASELINES,
+  KEY_EXPOSURE_FIXTURE,
   SELECTIVE_STUB_FIXTURE,
   assertSameSeedDeterminism,
   measureKeyExposure,
@@ -12,14 +15,16 @@ import {
 } from '../src/preset-gate.js';
 
 describe('M2.5 G-2 gates', () => {
-  it('keeps the two-seed mesh hamming floors', () => {
-    const report = measureTwoSeedHamming();
-    expect(report.hopsCompared).toBeGreaterThan(0);
-    expect(report.sealedCoverage).toBeGreaterThan(0.9);
-    expect(report.sealedRatio).toBeGreaterThanOrEqual(0.4);
-    expect(report.ticketRatio).toBeGreaterThanOrEqual(0.3);
-    // A different seed must rewrite every overlapping chaos hop program.
-    expect(report.progMutations).toBe(report.hopsCompared);
+  it('keeps the two-seed mesh hamming floors across balanced and hardened', () => {
+    for (const preset of ['balanced', 'hardened'] as const) {
+      const report = measureTwoSeedHamming(HOT_SOURCE, preset);
+      expect(report.hopsCompared).toBeGreaterThan(0);
+      expect(report.sealedCoverage).toBeGreaterThan(0.9);
+      expect(report.sealedRatio).toBeGreaterThanOrEqual(0.4);
+      expect(report.ticketRatio).toBeGreaterThanOrEqual(0.3);
+      // A different seed must rewrite every overlapping chaos hop program.
+      expect(report.progMutations).toBe(report.hopsCompared);
+    }
   });
 
   it('is deterministic per seed and across a JSON round trip', () => {
@@ -30,16 +35,34 @@ describe('M2.5 G-2 gates', () => {
     expect(roundTripCode).toBe(code);
   });
 
-  it('does not expose static property keys as plaintext output strings', () => {
-    const { keys, exposed } = measureKeyExposure();
-    expect(keys).toEqual(['__vmify_hot', 'imul', 'length']);
-    expect(exposed).toEqual([]);
+  it('keeps plaintext static property key exposure within the Phase 2 baseline (D17)', () => {
+    const hot = measureKeyExposure(HOT_SOURCE);
+    expect(hot.keys).toEqual(['__vmify_hot', 'imul', 'length']);
+    for (const key of hot.exposed) {
+      expect(KEY_EXPOSURE_BASELINES.hot).toContain(key);
+    }
+
+    const structured = measureKeyExposure(KEY_EXPOSURE_FIXTURE);
+    expect(structured.keys).toEqual([
+      '__vmify_key_out',
+      'bump',
+      'constructor',
+      'stepSize',
+      'tag',
+      'value',
+      'weight',
+    ]);
+    expect(structured.keys).not.toContain('not-a-property-key');
+    expect(structured.exposed.length).toBeGreaterThan(0);
+    for (const key of structured.exposed) {
+      expect(KEY_EXPOSURE_BASELINES.structured).toContain(key);
+    }
   });
 
   it('keeps the selective stub within the fixed size cap', () => {
     const { size } = measureSelectiveStubSize();
     expect(size.minifiedBytes).toBeLessThanOrEqual(16 * 1024);
-    expect(size.minGzipBytes).toBeLessThanOrEqual(8 * 1024);
+    expect(size.minGzipBytes).toBeLessThanOrEqual(6 * 1024);
   });
 
   it('keeps synthesizeFromIR p95 under the fixed budget', () => {

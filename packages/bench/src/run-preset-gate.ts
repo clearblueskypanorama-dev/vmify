@@ -1,5 +1,7 @@
 import { prepareIR } from '@vmify/core';
 import {
+  HOT_SOURCE,
+  KEY_EXPOSURE_FIXTURE,
   SELECTIVE_STUB_FIXTURE,
   assertSameSeedDeterminism,
   measureKeyExposure,
@@ -40,8 +42,14 @@ if (spec !== undefined) {
     JSON.stringify(
       {
         node: process.version,
-        hamming: measureTwoSeedHamming(),
-        keyExposure: measureKeyExposure(),
+        hamming: {
+          balanced: measureTwoSeedHamming(HOT_SOURCE, 'balanced'),
+          hardened: measureTwoSeedHamming(HOT_SOURCE, 'hardened'),
+        },
+        keyExposure: {
+          hot: measureKeyExposure(HOT_SOURCE),
+          structured: measureKeyExposure(KEY_EXPOSURE_FIXTURE),
+        },
         selectiveStub: measureSelectiveStubSize().size,
         synthesisLatency: { p50: latency.p50, p95: latency.p95 },
         determinism: {

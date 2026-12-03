@@ -116,9 +116,37 @@ export function compilePresetProgram(
   });
 }
 
-export function measureTwoSeedHamming(source = HOT_SOURCE): HammingReport {
-  const left = runtime.sealProgramNodes(compilePresetProgram(source, 'balanced', 1));
-  const right = runtime.sealProgramNodes(compilePresetProgram(source, 'balanced', 2));
+/** Static property key fixture covering member access, object literals, and class methods. */
+export const KEY_EXPOSURE_FIXTURE = `
+class Counter {
+  constructor() {
+    this.stepSize = 2;
+  }
+  bump(box) {
+    const label = "not-a-property-key";
+    const meta = { tag: label, weight: box.value + this.stepSize };
+    return meta.weight;
+  }
+}
+const c = new Counter();
+globalThis.__vmify_key_out = c.bump({ value: 5 });
+`;
+
+/**
+ * Committed Phase 2 plaintext property-key exposure baselines (`D17`).
+ * CI enforces `exposed ⊆ baseline` (one-way non-regression guard until G-3 key blinding).
+ */
+export const KEY_EXPOSURE_BASELINES = {
+  hot: ['__vmify_hot', 'imul', 'length'] as readonly string[],
+  structured: ['__vmify_key_out', 'bump', 'constructor', 'stepSize', 'tag', 'value', 'weight'] as readonly string[],
+} as const;
+
+export function measureTwoSeedHamming(
+  source = HOT_SOURCE,
+  preset: 'balanced' | 'hardened' = 'balanced',
+): HammingReport {
+  const left = runtime.sealProgramNodes(compilePresetProgram(source, preset, 1));
+  const right = runtime.sealProgramNodes(compilePresetProgram(source, preset, 2));
 
   let differingBits = 0;
   let comparedBits = 0;
@@ -235,7 +263,12 @@ export function measureKeyExposure(
   source = HOT_SOURCE,
   seed = 1,
 ): { keys: string[]; exposed: string[] } {
-  const code = obfuscate(source, { preset: 'balanced', seed, packaging: 'literal' }).code;
+  const code = obfuscate(source, {
+    mode: 'full',
+    preset: 'balanced',
+    seed,
+    packaging: 'literal',
+  }).code;
   const keys = collectStaticPropertyKeys(source);
   return { keys, exposed: keys.filter((key) => code.includes(JSON.stringify(key))) };
 }

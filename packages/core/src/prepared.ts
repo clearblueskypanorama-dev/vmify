@@ -348,10 +348,10 @@ function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {
  * The object is rebuilt on every stub call so `export`ed and hoisted
  * declarations keep observing the same native bindings.
  */
-function buildEnv(target: StubTarget): string {
+function buildEnv(target: StubTarget, taken: Set<string>): string {
   if (target.capturedOuter.length === 0) return 'void 0';
-  const capturedNames = target.capturedOuter.map((binding) => binding.name);
-  const valueName = pickFreshIdentifier(STUB_SETTER_VALUE, capturedNames);
+  const valueName = pickFreshIdentifier(STUB_SETTER_VALUE, taken);
+  taken.add(valueName);
   const entries = target.capturedOuter.map(({ name, assignable }) => {
     const setter = assignable ? `, set: (${valueName}) => { ${name} = ${valueName}; }` : '';
     return `${JSON.stringify(name)}: { get: () => ${name}${setter}, enumerable: true, configurable: false }`;
@@ -360,15 +360,19 @@ function buildEnv(target: StubTarget): string {
 }
 
 /**
- * Metadata parameters must not shadow captured names, otherwise the env
- * getters would read the stub's own parameters instead of the outer bindings.
+ * Metadata parameters must not shadow captured names or other stub-local
+ * identifiers, otherwise env getters would read stub params instead of outer
+ * bindings.
  */
-function buildParams(target: StubTarget, preserveMetadata: boolean): string {
+function buildParams(target: StubTarget, preserveMetadata: boolean, taken: Set<string>): string {
   if (!preserveMetadata) return '';
-  const capturedNames = target.capturedOuter.map((binding) => binding.name);
+  const reserved = new Set<string>([...taken, ...STUB_LOCAL_RESERVED]);
   const params: string[] = [];
   for (let index = 0; index < target.paramCount; index++) {
-    params.push(pickFreshIdentifier(`_${String(index)}`, capturedNames));
+    const param = pickFreshIdentifier(`_${String(index)}`, reserved);
+    reserved.add(param);
+    taken.add(param);
+    params.push(param);
   }
   return params.join(', ');
 }
@@ -379,14 +383,23 @@ function buildStub(
   runtimeFnName: string,
   preserveMetadata: boolean,
 ): string {
-  const envArg = buildEnv(target);
+  const taken = new Set<string>([
+    runtimeFnName,
+    ...target.capturedOuter.map((binding) => binding.name),
+  ]);
+  const params = buildParams(target, preserveMetadata, taken);
+  const restName =
+    target.kind === 'arrow'
+      ? pickFreshIdentifier(STUB_REST_NAME, new Set<string>([...taken, STUB_SETTER_VALUE]))
+      : undefined;
+  if (restName !== undefined) taken.add(restName);
+  const envArg = buildEnv(target, taken);
   const callExpr = (argsExpr: string): string =>
     entry.viaFactory
       ? `${runtimeFnName}(${String(entry.fnId)}, [], this, ${envArg}).apply(this, ${argsExpr})`
       : target.capturedOuter.length === 0
         ? `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this)`
         : `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this, ${envArg})`;
-  const params = buildParams(target, preserveMetadata);
 
   if (target.kind === 'declaration') {
     const fnName = target.name ? ` ${target.name}` : '';
@@ -396,12 +409,7 @@ function buildStub(
     const fnName = preserveMetadata && target.name ? ` ${target.name}` : '';
     return `function${fnName}(${params}) { return ${callExpr('arguments')}; }`;
   }
-  // The rest name must not shadow a captured binding either.
-  const restName = pickFreshIdentifier(
-    STUB_REST_NAME,
-    target.capturedOuter.map((binding) => binding.name),
-  );
-  const arrow = `((...${restName}) => ${callExpr(restName)})`;
+  const arrow = `((...${restName!}) => ${callExpr(restName!)})`;
   if (preserveMetadata && target.paramCount > 0) {
     return `Object.defineProperty(${arrow}, "length", { value: ${String(target.paramCount)}, configurable: true })`;
   }

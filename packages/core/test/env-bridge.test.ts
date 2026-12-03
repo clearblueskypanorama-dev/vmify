@@ -119,9 +119,52 @@ describe('M2.5 selective env bridge', () => {
           return arguments.callee;
         })(a);
       }
+      export const obj = {
+        tag: 100,
+        both(x, y) {
+          const arrow = () => {
+            "use vmify";
+            const inner = () => arguments[0] + arguments[1] + arguments.length;
+            return this.tag + inner();
+          };
+          return arrow();
+        },
+      };
     `);
     expect((mod.outer as (a: number, b: number, c: number) => number)(1, 2, 3)).toBe(4);
     expect(() => (mod.callee as (a: number) => unknown)(1)).toThrowError(TypeError);
+    expect((mod.obj as { both(x: number, y: number): number }).both(7, 8)).toBe(117);
+  });
+
+  it('keeps outer function-name scope bindings immutable', async () => {
+    const mod = await compileSelective(`
+      export const run = function self() {
+        const inner = () => {
+          "use vmify";
+          self = 1;
+        };
+        return inner();
+      };
+    `);
+    expectTypeError(() => (mod.run as () => void)(), /Assignment to constant variable/);
+  });
+
+  it('keeps returned VM closures live for outer writes after the target returns', async () => {
+    const mod = await compileSelective(`
+      export let count = 0;
+      export function makeAdder(step) {
+        "use vmify";
+        return () => {
+          count += step;
+          return count;
+        };
+      }
+    `);
+    const add = (mod.makeAdder as (step: number) => () => number)(3);
+    expect(add()).toBe(3);
+    expect(mod.count).toBe(3);
+    expect(add()).toBe(6);
+    expect(mod.count).toBe(6);
   });
 
   it('leaves module-level arguments unresolved', async () => {
@@ -153,6 +196,21 @@ describe('M2.5 selective env bridge', () => {
     const mod = await importEsm(code);
     expect((mod.read as (x: number) => number)(1)).toBe(66);
     expect((mod.arrow as () => number)()).toBe(30);
+
+    // Enclosing function-scope shadowing of `__vmify_run` (not at module top level).
+    const nestedSource = `
+      export function wrap(__vmify_run) {
+        const inner = () => {
+          "use vmify";
+          return __vmify_run + 1;
+        };
+        return inner();
+      }
+    `;
+    const nestedCode = obfuscate(nestedSource, { preset: 'balanced', seed: 5 }).code;
+    expect(nestedCode).toMatch(/\b__vmify_run_1\b/);
+    const nestedMod = await importEsm(nestedCode);
+    expect((nestedMod.wrap as (v: number) => number)(41)).toBe(42);
   });
 
   it('preserves outer TDZ reads and typeof semantics', async () => {
@@ -160,6 +218,15 @@ describe('M2.5 selective env bridge', () => {
       importEsm(
         obfuscate(`
           export const early = (() => { "use vmify"; return x; })();
+          let x = 5;
+        `).code,
+      ),
+    ).rejects.toThrowError(ReferenceError);
+
+    await expect(
+      importEsm(
+        obfuscate(`
+          export const earlyTypeof = (() => { "use vmify"; return typeof x; })();
           let x = 5;
         `).code,
       ),

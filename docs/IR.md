@@ -503,7 +503,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 > - `env` 접근자는 전부 화살표(`get: () => x`, `set: (__v) => { x = __v; }`)로 방출한다. 스텁 메타데이터 파라미터(`_0..`)·rest(`__a`)·setter 값(`__v`)이 캡처 이름과 겹치면 결정적 접미사로 회피하고, `runtimeFnName`도 `prepareIR`에서 1회 확정한다.
 > - `_sg`의 env 저장 경로는 **선택적 타깃이 외부 바인딩을 캡처할 때만** 방출한다. `fast` 전체 모드 literal 바이트와 기존 G-1 golden을 보존하기 위해서다.
 > - 외부 바인딩의 `++`/`--`는 `LOAD_GLOBAL`/`STORE_GLOBAL`로 lowering한다(`lowerUpdate`).
-> - `D17` 1차 실측(`balanced`, seed 1 vs 2, `nodeCount=3`): 실링 51.0%(커버리지 100%), 혼돈 `ticket` 53.9%, 홉 `prog` 변이 4/4. 하한 40%/30%는 그대로 확정한다.
+> - `D17` 실측(seed 1 vs 2): `balanced`(`nodeCount=3`) 실링 50.3%(커버리지 100%)·`ticket` 47.7%·`prog` 4/4, `hardened`(`nodeCount=4`) 실링 50.0%(커버리지 100%)·`ticket` 51.2%·`prog` 8/8. 하한 40%/30%를 그대로 확정한다. 평문 프로퍼티 키 노출 기준선(`mode: 'full'` + `packaging: 'literal'`)은 `KEY_EXPOSURE_BASELINES`에 고정하고 `exposed ⊆ baseline` 단방향 가드로 단정한다.
 > - `synthesizeFromIR` 20시드 `p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`(이 개발 머신, 20회 워밍업 후).
 
 ---

@@ -5,7 +5,12 @@ import { lowerProgram } from '../src/ir/lower.js';
 import { Op } from '../src/isa/spec.js';
 import { packProgram } from '../src/pack/index.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
-import { NodePool, sealProgramNodes, type NodePoolStats } from '../src/runtime/pool.js';
+import {
+  DEFAULT_MAX_RESIDENT_NODES,
+  NodePool,
+  sealProgramNodes,
+  type NodePoolStats,
+} from '../src/runtime/pool.js';
 import type { VmNodeCode, VmProgram } from '../src/runtime/types.js';
 import { runVm } from '../src/runtime/vm.js';
 
@@ -409,6 +414,58 @@ describe('NodePool runtime', () => {
     expect(first.out).toBe(52);
     expect(second.out).toBe(52);
     expect(third.out).toBe(52);
+  });
+
+  it('evicts, wipes, and respawns under default maxResidentNodes=4 when nodeCount is 8..12 (D16)', () => {
+    const source = `
+      function stageA(x) {
+        const box = { v: x + 1, k: 3 };
+        let acc = 0;
+        for (let i = 0; i < 4; i++) acc = (acc + box.v + i) | 0;
+        if (x % 2 === 0) return acc + box.k;
+        return acc - box.k;
+      }
+      function stageB(x) {
+        const pair = { p: x * 2, q: 7 };
+        let sum = 0;
+        for (let i = 0; i < 3; i++) sum = (sum + pair.p - i) | 0;
+        if (sum > 10) return sum ^ pair.q;
+        return sum + pair.q;
+      }
+      function stageC(x) {
+        const meta = { m: x + 5, n: 11 };
+        let acc = meta.m;
+        for (let i = 0; i < 3; i++) acc = (acc + meta.n + i) | 0;
+        return acc;
+      }
+      let total = 0;
+      for (let round = 0; round < 3; round++) {
+        total += stageA(round) + stageB(round) + stageC(round);
+      }
+      out = total;
+    `;
+    const sealed = sealProgramNodes(compile(source, 10));
+    const totalNodes = sealed.functions.reduce((sum, fn) => sum + (fn.nodes?.length ?? 0), 0);
+    expect(totalNodes).toBeGreaterThanOrEqual(8);
+
+    const stats = meshStats();
+    const pool = new NodePool(sealed, DEFAULT_MAX_RESIDENT_NODES, stats);
+    const direct = makeSandbox();
+    runVm(sealed, 0, [], { globals: direct, pool });
+    expect(stats.spawns).toBeGreaterThan(DEFAULT_MAX_RESIDENT_NODES);
+    expect(stats.evictions).toBeGreaterThan(0);
+    expect(stats.wipes).toBe(stats.evictions);
+    expect(stats.activeNodes).toBeLessThanOrEqual(DEFAULT_MAX_RESIDENT_NODES);
+    expect(stats.totalPins).toBe(0);
+
+    const standalone = makeSandbox();
+    emittedRunner(sealed, { packed: true, maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES })(
+      0,
+      [],
+      undefined,
+      standalone,
+    );
+    expect(standalone.out).toBe(direct.out);
   });
 });
 

@@ -113,6 +113,7 @@ export const OP_ARCHETYPE: Readonly<Record<string, Archetype>> = {
   REST_ARGS: 'control',
   GET_ARGS: 'control',
   REQUIRE_OBJECT: 'control',
+  CHAOS_JUMP: 'control',
 };
 
 /** `IrOp` variants that have not been lowered to an `OPS` entry yet. */

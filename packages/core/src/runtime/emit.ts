@@ -2,6 +2,7 @@ import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
 import type { PackedProgram } from '../pack/index.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
 import { buildOpcodeArmMap, buildOpcodeCases } from './emit/cases.js';
+import { emitChaosSupport } from './emit/chaos.js';
 import {
   emitAsyncSupport,
   emitEntryPoint,
@@ -11,7 +12,7 @@ import {
 import { emitPrelude } from './emit/prelude.js';
 import { serializeFunction } from './emit/serialize.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
-import type { VmProgram } from './types.js';
+import type { ChaosEngineId, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
@@ -49,7 +50,7 @@ export function emitStandaloneRuntime(
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
   if (options.packed !== undefined) {
-    lines.push(...emitUnpackDecoder(options.packed.compressed));
+    lines.push(...emitUnpackDecoder(options.packed.compressed, features.hasChaos));
     lines.push(
       `  const _P = _u(${JSON.stringify(options.packed.payload)}, ${String(options.packed.key)});`,
     );
@@ -57,10 +58,31 @@ export function emitStandaloneRuntime(
     lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
   }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
+  const chaosEngines = collectChaosEngines(program);
+  if (chaosEngines.length > 0) lines.push(...emitChaosSupport(chaosEngines));
   if (features.hasIntegrity) {
     lines.push('  const _V = new Uint8Array(_P.length);');
     lines.push('  const _vf = (id) => {');
     lines.push('    const n = _P[id].n; let h = 2166136261;');
+    if (features.hasChaos) {
+      lines.push('    const x = _P[id].x;');
+      lines.push('    if (x !== void 0) {');
+      lines.push('      h = Math.imul((h ^ x.length) >>> 0, 16777619) >>> 0;');
+      lines.push('      for (let e = 0; e < x.length; e++) {');
+      lines.push('        const ed = x[e];');
+      lines.push('        h = Math.imul((h ^ ed.length) >>> 0, 16777619) >>> 0;');
+      lines.push('        for (let j = 0; j < ed.length; j++) {');
+      lines.push('          const hp = ed[j];');
+      lines.push('          h = Math.imul((h ^ hp[0]) >>> 0, 16777619) >>> 0;');
+      lines.push('          h = Math.imul((h ^ hp[1]) >>> 0, 16777619) >>> 0;');
+      lines.push('          h = Math.imul((h ^ hp[2].length) >>> 0, 16777619) >>> 0;');
+      lines.push(
+        '          for (let b = 0; b < hp[2].length; b++) h = Math.imul((h ^ hp[2][b]) >>> 0, 16777619) >>> 0;',
+      );
+      lines.push('        }');
+      lines.push('      }');
+      lines.push('    }');
+    }
     lines.push('    for (let k = 0; k < n.length; k++) {');
     lines.push('      const nd = n[k];');
     lines.push('      h = Math.imul((h ^ (nd.e | 0)) >>> 0, 16777619) >>> 0;');
@@ -105,8 +127,7 @@ export function emitStandaloneRuntime(
 function collectEngineCases(
   program: VmProgram,
   features: RuntimeFeatures,
-): EngineCases[] | undefined {
-  if (!features.hasEngines) return undefined;
+): EngineCases[] | undefined {  if (!features.hasEngines) return undefined;
   const sets = new Map<number, Set<number>>();
   const add = (engine: number, code: Uint16Array): void => {
     let set = sets.get(engine);
@@ -132,4 +153,15 @@ function collectEngineCases(
         .filter(([opcode]) => opcodes.has(opcode))
         .map(([, arm]) => arm),
     }));
+}
+
+/** Chaos engines actually referenced by the program, sorted for stable output. */
+function collectChaosEngines(program: VmProgram): ChaosEngineId[] {
+  const engines = new Set<ChaosEngineId>();
+  for (const fn of program.functions) {
+    for (const edge of fn.chaos ?? []) {
+      for (const hop of edge.hops) engines.add(hop.engine);
+    }
+  }
+  return [...engines].sort((left, right) => left - right);
 }

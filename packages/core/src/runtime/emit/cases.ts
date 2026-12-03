@@ -42,6 +42,20 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
        f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
     );
   }
+  if (features.hasChaos) {
+    add(
+      Op.CHAOS_JUMP,
+      `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
+       let _cs = s, _cr = _csa;
+       for (let _ci = 0; _ci < _ce.length; _ci++) {
+         const _chp = _ce[_ci], _cres = _ch(_chp[0], _cs, _chp[1], _cr, _chp[2]);
+         _cs = _cres.s; _cr = _cres.o;
+       }
+       const _cn = (_cr >>> 16) % f.fn.n.length, _ct = f.fn.n[_cn];
+       f.sl = _cs; s = _cs; f.nd = _cn; f.en = _ct.e | 0; f.c = _ct.c; f.k = _ct.k; c = _ct.c; k = _ct.k;
+       pc = (_cr & 65535) % _ct.c.length;`,
+    );
+  }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JGT, 'pc = s[c[pc+1]] > s[c[pc+2]] ? pc + 4 : c[pc+3];');
   add(Op.JSEQ, 'pc = s[c[pc+1]] === s[c[pc+2]] ? pc + 4 : c[pc+3];');

@@ -74,6 +74,21 @@ export function serializeFunction(fn: VmFunction): string {
     fields.push(serializeBlocks(fn.blocks));
     fields.push(serializeHandlers(fn.handlers));
   }
+  if (fn.chaos !== undefined && fn.chaos.length > 0) {
+    fields.push(
+      `x:[${fn.chaos
+        .map(
+          (edge) =>
+            `[${edge.hops
+              .map(
+                (hop) =>
+                  `[${String(hop.engine)},${String(hop.ticket)},new Uint8Array([${Array.from(hop.prog).join(',')}])]`,
+              )
+              .join(',')}]`,
+        )
+        .join(',')}]`,
+    );
+  }
   if (fn.isAsync === true) fields.push('a:1');
   if (fn.isArrow === true) fields.push('w:1');
   if (fn.engine !== undefined) fields.push(`e:${String(fn.engine)}`);

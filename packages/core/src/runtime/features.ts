@@ -11,6 +11,7 @@ export interface RuntimeFeatures {
   readonly hasMesh: boolean;
   readonly hasHandlers: boolean;
   readonly hasEngines: boolean;
+  readonly hasChaos: boolean;
   readonly hasPermutation: boolean;
   readonly hasIntegrity: boolean;
   readonly needsClass: boolean;
@@ -43,6 +44,9 @@ export function detectRuntimeFeatures(
     program.functions.flatMap((fn) => (fn.nodes === undefined ? [] : [...fn.nodes]));
   const hasEngines = program.functions.some(
     (fn) => fn.engine !== undefined || (fn.nodes?.some((node) => node.engine !== undefined) ?? false),
+  );
+  const hasChaos = program.functions.some(
+    (fn) => fn.chaos !== undefined && fn.chaos.length > 0,
   );
   const hasPermutation = nodesOf().some(
     (node) => node.permutation !== undefined && node.permutation.length > 0,
@@ -82,6 +86,7 @@ export function detectRuntimeFeatures(
     hasMesh,
     hasHandlers,
     hasEngines,
+    hasChaos,
     hasPermutation,
     hasIntegrity,
     needsClass,

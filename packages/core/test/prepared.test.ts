@@ -19,6 +19,20 @@ function add(x) {
 export const result = add(3);
 `;
 
+const CHAOS_SELECTIVE = `
+let outer = 2;
+function add(x) {
+  "use vmify";
+  let s = 0;
+  for (let i = 0; i < x; i++) {
+    if (i % 3 === 0) s += outer + i;
+    else s -= i;
+  }
+  return s;
+}
+globalThis.__prepared_chaos_out = add(9);
+`;
+
 function roundTrip(prepared: PreparedModule): PreparedModule {
   return JSON.parse(JSON.stringify(prepared)) as PreparedModule;
 }
@@ -43,8 +57,19 @@ describe('PreparedModule (M2.1c)', () => {
     expect(synthesized.code).toBe(obfuscate(SELECTIVE, options).code);
   });
 
-  it('matches obfuscate() for every preset in full mode', () => {
-    const prepared = prepareIR(FULL, { mode: 'full' });
+  it('keeps chaos digests valid after selective id relocation', () => {
+    const prepared = prepareIR(CHAOS_SELECTIVE, { mode: 'selective' });
+    const copy = roundTrip(prepared);
+    const options = { preset: 'balanced' as const, seed: 11 };
+    const synthesized = synthesizeFromIR(copy, options);
+    expect(synthesized.code).toBe(synthesizeFromIR(prepared, options).code);
+    expect(synthesized.code).toContain('_ch');
+    (globalThis as Record<string, unknown>).__prepared_chaos_out = undefined;
+    new Function(synthesized.code)();
+    expect((globalThis as Record<string, unknown>).__prepared_chaos_out).toBe(-12);
+  });
+
+  it('matches obfuscate() for every preset in full mode', () => {    const prepared = prepareIR(FULL, { mode: 'full' });
     for (const preset of ['fast', 'balanced', 'hardened'] as const) {
       const options = { mode: 'full' as const, preset, seed: 3 };
       expect(synthesizeFromIR(prepared, options).code).toBe(obfuscate(FULL, options).code);

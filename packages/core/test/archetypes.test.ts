@@ -57,9 +57,9 @@ describe('archetype partition (M2.2 / IR.md §4.8)', () => {
     }
   });
 
-  it('keeps the documented 93-way disjoint split', () => {
+  it('keeps the documented 94-way disjoint split', () => {
     const opCounts = countByArchetype(OP_ARCHETYPE);
-    expect(opCounts).toEqual({ compute: 44, data: 11, control: 27, async: 0 });
+    expect(opCounts).toEqual({ compute: 44, data: 11, control: 28, async: 0 });
 
     const irOnlyCounts = countByArchetype(IR_ONLY_ARCHETYPE);
     expect(irOnlyCounts).toEqual({ compute: 1, data: 2, control: 1, async: 0 });
@@ -71,7 +71,7 @@ describe('archetype partition (M2.2 / IR.md §4.8)', () => {
       Object.keys(OP_ARCHETYPE).length +
       Object.keys(IR_ONLY_ARCHETYPE).length +
       Object.keys(TERMINATOR_ARCHETYPE).length;
-    expect(total).toBe(93);
+    expect(total).toBe(94);
   });
 
   it('only uses declared archetypes', () => {

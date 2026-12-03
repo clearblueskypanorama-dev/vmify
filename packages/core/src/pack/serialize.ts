@@ -1,5 +1,6 @@
 import type {
   VmBlockStart,
+  VmChaosEdge,
   VmFunction,
   VmHandler,
   VmNodeCode,
@@ -7,7 +8,8 @@ import type {
 } from '../runtime/types.js';
 import { ByteReader, ByteWriter } from './bytes.js';
 
-const FORMAT_VERSION = 2;
+const LEGACY_VERSION = 2;
+const CHAOS_VERSION = 3;
 
 const NODE_FLAG_ENGINE = 1;
 const NODE_FLAG_PERMUTATION = 2;
@@ -26,6 +28,7 @@ const FLAG_ASYNC = 1;
 const FLAG_ARROW = 2;
 const FLAG_NODES = 4;
 const FLAG_ENGINE = 8;
+const FLAG_CHAOS = 16;
 
 function writeCode(writer: ByteWriter, code: Uint16Array): void {
   writer.varint(code.length);
@@ -203,6 +206,42 @@ function readNode(reader: ByteReader): VmNodeCode {
   };
 }
 
+function writeChaos(writer: ByteWriter, chaos: readonly VmChaosEdge[]): void {
+  writer.varint(chaos.length);
+  for (const edge of chaos) {
+    writer.varint(edge.hops.length);
+    for (const hop of edge.hops) {
+      writer.u8(hop.engine);
+      writer.varint(hop.ticket);
+      writer.varint(hop.prog.length);
+      for (const byte of hop.prog) writer.u8(byte);
+    }
+  }
+}
+
+function readChaos(reader: ByteReader): VmChaosEdge[] {
+  const edgeCount = reader.varint();
+  if (edgeCount > reader.remaining) throw new RangeError('packed chaos table is truncated');
+  const edges: VmChaosEdge[] = [];
+  for (let i = 0; i < edgeCount; i++) {
+    const hopCount = reader.varint();
+    if (hopCount > reader.remaining) throw new RangeError('packed chaos edge is truncated');
+    const hops = [];
+    for (let j = 0; j < hopCount; j++) {
+      const engine = reader.u8();
+      if (engine > 2) throw new RangeError(`packed chaos engine ${String(engine)} is not supported`);
+      const ticket = reader.varint();
+      const length = reader.varint();
+      if (length > reader.remaining) throw new RangeError('packed chaos program is truncated');
+      const prog = new Uint8Array(length);
+      for (let k = 0; k < length; k++) prog[k] = reader.u8();
+      hops.push({ engine: engine as 0 | 1 | 2, ticket, prog });
+    }
+    edges.push({ hops });
+  }
+  return edges;
+}
+
 function writeFunction(writer: ByteWriter, fn: VmFunction): void {
   writer.varint(fn.slotCount);
   writer.varint(fn.paramCount);
@@ -210,11 +249,13 @@ function writeFunction(writer: ByteWriter, fn: VmFunction): void {
   for (const slot of fn.capturedSlots) writer.varint(slot);
 
   const hasNodes = fn.nodes !== undefined && fn.nodes.length > 0;
+  const hasChaos = fn.chaos !== undefined && fn.chaos.length > 0;
   let flags = 0;
   if (fn.isAsync === true) flags |= FLAG_ASYNC;
   if (fn.isArrow === true) flags |= FLAG_ARROW;
   if (hasNodes) flags |= FLAG_NODES;
   if (fn.engine !== undefined) flags |= FLAG_ENGINE;
+  if (hasChaos) flags |= FLAG_CHAOS;
   writer.u8(flags);
   if (fn.engine !== undefined) writer.varint(fn.engine);
 
@@ -227,9 +268,10 @@ function writeFunction(writer: ByteWriter, fn: VmFunction): void {
     writeBlocks(writer, fn.blocks);
     writeHandlers(writer, fn.handlers);
   }
+  if (hasChaos) writeChaos(writer, fn.chaos!);
 }
 
-function readFunction(reader: ByteReader): VmFunction {
+function readFunction(reader: ByteReader, version: number): VmFunction {
   const slotCount = reader.varint();
   const paramCount = reader.varint();
   const capturedCount = reader.varint();
@@ -253,6 +295,7 @@ function readFunction(reader: ByteReader): VmFunction {
     const nodes: VmNodeCode[] = [];
     for (let i = 0; i < count; i++) nodes.push({ ...readNode(reader), nodeId: i });
     const entry = nodes[0]!;
+    const chaos = version === CHAOS_VERSION && (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
     return {
       ...shared,
       code: entry.code,
@@ -260,6 +303,7 @@ function readFunction(reader: ByteReader): VmFunction {
       blocks: entry.blocks,
       handlers: entry.handlers,
       nodes,
+      ...(chaos === undefined ? {} : { chaos }),
     };
   }
 
@@ -267,12 +311,17 @@ function readFunction(reader: ByteReader): VmFunction {
   const consts = readConsts(reader);
   const blocks = readBlocks(reader) ?? [];
   const handlers = readHandlers(reader) ?? [];
-  return { ...shared, code, consts, blocks, handlers };
+  const chaos =
+    version === CHAOS_VERSION && (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
+  return { ...shared, code, consts, blocks, handlers, ...(chaos === undefined ? {} : { chaos }) };
 }
 
 export function serializeProgram(program: VmProgram): Uint8Array {
   const writer = new ByteWriter();
-  writer.u8(FORMAT_VERSION);
+  const version = program.functions.some((fn) => fn.chaos !== undefined && fn.chaos.length > 0)
+    ? CHAOS_VERSION
+    : LEGACY_VERSION;
+  writer.u8(version);
   writer.varint(program.functions.length);
   for (const fn of program.functions) writeFunction(writer, fn);
   return writer.finish();
@@ -281,13 +330,13 @@ export function serializeProgram(program: VmProgram): Uint8Array {
 export function deserializeProgram(bytes: Uint8Array): VmProgram {
   const reader = new ByteReader(bytes);
   const version = reader.u8();
-  if (version !== FORMAT_VERSION) {
+  if (version !== LEGACY_VERSION && version !== CHAOS_VERSION) {
     throw new RangeError(`packed format version ${String(version)} is not supported`);
   }
   const count = reader.varint();
   if (count > reader.remaining) throw new RangeError('packed function table is truncated');
   const functions: VmFunction[] = [];
-  for (let i = 0; i < count; i++) functions.push(readFunction(reader));
+  for (let i = 0; i < count; i++) functions.push(readFunction(reader, version));
   if (reader.remaining !== 0) throw new RangeError('packed payload has trailing bytes');
   return { functions };
 }

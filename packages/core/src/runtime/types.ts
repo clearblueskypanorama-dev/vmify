@@ -12,7 +12,26 @@ export interface VmHandler {
   readonly catchNode?: number;
 }
 
-/** Code and lookup tables owned by one physical mesh node of a function. */
+/** Execution engine for one chaos hop (`docs/IR.md` §4.12). */
+export type ChaosEngineId = 0 | 1 | 2;
+
+/** One physical engine pass inside a chaos edge. */
+export interface VmChaosHop {
+  readonly engine: ChaosEngineId;
+  /** Forward state seed, reverse-solved from the target route. */
+  readonly ticket: number;
+  /** Engine-specific micro program. */
+  readonly prog: Uint8Array;
+}
+
+/** Hops crossed for one `CHAOS_JUMP` site, in execution order. */
+export interface VmChaosEdge {
+  readonly hops: readonly VmChaosHop[];
+}
+
+/**
+ * Code and lookup tables owned by one physical mesh node of a function.
+ */
 export interface VmNodeCode {
   readonly nodeId: number;
   readonly code: Uint16Array;
@@ -52,6 +71,11 @@ export interface VmFunction {
   nodes?: readonly VmNodeCode[];
   /** Archetype engine id for a single-node function (mesh nodes carry their own). */
   engine?: number;
+  /**
+   * Per-cross-edge chaos hops (`M2.3`). Present only when the preset enables
+   * Chaos Canopy; each entry is addressed by `CHAOS_JUMP(edgeId, salt16)`.
+   */
+  chaos?: readonly VmChaosEdge[];
   /** True when calls run on a resumable async execution. */
   isAsync?: boolean;
   /** True for arrow functions, which use the `this` captured at creation. */

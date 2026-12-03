@@ -21,7 +21,8 @@ export type ValidationCode =
   | 'call_target_out_of_range'
   | 'bad_function_shape'
   | 'slot_read_before_write'
-  | 'bad_mesh_target';
+  | 'bad_mesh_target'
+  | 'chaos_contract';
 
 export interface ValidationIssue {
   fnId: number;
@@ -94,8 +95,106 @@ export function validateProgram(
         checkDefiniteAssignment(fn, fnId, view.code, decoded, issues);
       }
     }
+    checkChaosShape(fn, fnId, views, issues);
   });
   return issues;
+}
+
+/**
+ * Chaos functions are all-or-nothing: a function either crosses nodes through
+ * `CHAOS_JUMP` edges or through plain `MESH_JUMP`, never both. The check also
+ * keeps the runtime `% nodes.length`/`% code.length` masks away from zero and
+ * rejects edge ids the trampoline could not resolve.
+ */
+function checkChaosShape(
+  fn: VmFunction,
+  fnId: number,
+  views: readonly CodeView[],
+  issues: ValidationIssue[],
+): void {
+  const chaos = fn.chaos;
+  const hasChaos = chaos !== undefined && chaos.length > 0;
+  if (hasChaos) {
+    if (fn.nodes === undefined || fn.nodes.length === 0) {
+      issues.push({
+        fnId,
+        pc: 0,
+        code: 'chaos_contract',
+        message: 'function has chaos edges but no mesh nodes',
+      });
+    }
+    for (const node of fn.nodes ?? []) {
+      if (node.code.length === 0) {
+        issues.push({
+          fnId,
+          pc: 0,
+          code: 'chaos_contract',
+          message: `chaos node ${String(node.nodeId)} has no instructions`,
+        });
+      }
+    }
+    chaos.forEach((edge, edgeId) => {
+      if (edge.hops.length === 0) {
+        issues.push({
+          fnId,
+          pc: 0,
+          code: 'chaos_contract',
+          message: `chaos edge ${String(edgeId)} has no hops`,
+        });
+      }
+      for (const hop of edge.hops) {
+        if (hop.engine !== 0 && hop.engine !== 1 && hop.engine !== 2) {
+          issues.push({
+            fnId,
+            pc: 0,
+            code: 'chaos_contract',
+            message: `chaos edge ${String(edgeId)} uses engine ${String(hop.engine)}`,
+          });
+        }
+      }
+    });
+  }
+
+  let meshJumps = 0;
+  let chaosJumps = 0;
+  for (const view of views) {
+    const code = view.code;
+    let pc = 0;
+    while (pc < code.length) {
+      const op = code[pc]!;
+      if (definitionOf(op) === undefined) return;
+      if (op === Op.MESH_JUMP) meshJumps++;
+      if (op === Op.CHAOS_JUMP) {
+        chaosJumps++;
+        const edgeId = code[pc + 1]!;
+        if (!hasChaos || edgeId >= (chaos?.length ?? 0)) {
+          issues.push({
+            fnId,
+            pc,
+            code: 'chaos_contract',
+            message: `CHAOS_JUMP edge ${String(edgeId)} has no chaos entry`,
+          });
+        }
+      }
+      pc += instructionSize(op);
+    }
+  }
+  if (hasChaos && meshJumps > 0) {
+    issues.push({
+      fnId,
+      pc: 0,
+      code: 'chaos_contract',
+      message: `chaos function also emits ${String(meshJumps)} MESH_JUMP`,
+    });
+  }
+  if (!hasChaos && chaosJumps > 0) {
+    issues.push({
+      fnId,
+      pc: 0,
+      code: 'chaos_contract',
+      message: `function emits ${String(chaosJumps)} CHAOS_JUMP without a chaos table`,
+    });
+  }
 }
 
 interface CodeView {

@@ -2,11 +2,12 @@ import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { collectUsedOpcodes, compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
-import { OPS, type Opcode } from '../src/isa/spec.js';
+import { OPS, Op, type Opcode } from '../src/isa/spec.js';
 import { packProgram } from '../src/pack/index.js';
+import { synthesizeChaosHop } from '../src/runtime/chaos/index.js';
 import { Assembler, type BinaryOp, type UnaryOp } from '../src/runtime/encode.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
-import type { VmProgram } from '../src/runtime/types.js';
+import type { VmNodeCode, VmProgram } from '../src/runtime/types.js';
 import { runVm } from '../src/runtime/vm.js';
 
 /**
@@ -678,7 +679,59 @@ const FIXTURES: readonly Fixture[] = [
     })(),
     expected: { value: 42 },
   },
+  ...([0, 1, 2] as const).map((engine) => ({
+    name: `CHAOS_JUMP engine ${String(engine)}`,
+    program: chaosProgram(engine),
+    expected: { value: 'done' },
+  })),
 ];
+
+/**
+ * Minimal chaos function: node 0 jumps through one hop to node 1, which
+ * returns its own constant. It keeps the trampoline independent of the mesh
+ * compiler so the emitter arm is exercised directly.
+ */
+function chaosProgram(engine: 0 | 1 | 2): VmProgram {
+  const salt16 = 0x1234;
+  const hop = synthesizeChaosHop(
+    engine,
+    1,
+    undefined,
+    undefined,
+    (1 << 16) | 0,
+    salt16,
+    0x51ed,
+  );
+  const entry: VmNodeCode = {
+    nodeId: 0,
+    code: new Uint16Array([Op.CONST, 0, 0, Op.CHAOS_JUMP, 0, salt16, Op.RET, 0]),
+    consts: ['entry'],
+    blocks: [],
+    handlers: [],
+  };
+  const target: VmNodeCode = {
+    nodeId: 1,
+    code: new Uint16Array([Op.CONST, 0, 0, Op.RET, 0]),
+    consts: ['done'],
+    blocks: [],
+    handlers: [],
+  };
+  return {
+    functions: [
+      {
+        code: entry.code,
+        consts: entry.consts,
+        slotCount: 1,
+        paramCount: 0,
+        capturedSlots: [],
+        blocks: [],
+        handlers: [],
+        nodes: [entry, target],
+        chaos: [{ hops: [{ engine, ticket: hop.ticket, prog: hop.prog }] }],
+      },
+    ],
+  };
+}
 
 describe('emitter parity: assembled opcode fixtures', () => {
   for (const fixture of FIXTURES) {

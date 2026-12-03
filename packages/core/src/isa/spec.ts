@@ -125,6 +125,13 @@ export const OPS = {
    * node's code. The source node is unaware of the target's physical layout.
    */
   MESH_JUMP: { id: 87, operands: ['I', 'I'], flow: 'jump' },
+  /**
+   * Cross-node transfer through a Chaos Canopy edge: `edgeId` indexes
+   * `VmFunction.chaos` and `salt16` seeds the first hop. The instruction
+   * carries no destination; the trampoline derives it from the final hop's
+   * `out32`.
+   */
+  CHAOS_JUMP: { id: 88, operands: ['I', 'I'], flow: 'jump' },
 } as const satisfies Record<string, OpDefinition>;
 
 export type OpName = keyof typeof OPS;

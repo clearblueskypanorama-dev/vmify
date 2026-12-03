@@ -1,4 +1,4 @@
-import type { VmNodeCode, VmProgram } from './types.js';
+import type { VmChaosEdge, VmNodeCode, VmProgram } from './types.js';
 
 /**
  * Static digest chain over physical mesh nodes (`INV-C1`).
@@ -27,9 +27,34 @@ export function digestNode(node: VmNodeCode, previous: number): number {
   return hash >>> 0;
 }
 
-export function computeDigestChain(nodes: readonly VmNodeCode[]): number[] {
+/**
+ * Mixes the chaos edge table into the chain seed. The compiler calls this
+ * before node 0, so a single `prog` byte change fails on first activation.
+ */
+export function digestChaos(
+  chaos: readonly VmChaosEdge[],
+  seed: number = DIGEST_SEED,
+): number {
+  let hash = seed >>> 0;
+  hash = digestMix(hash, chaos.length);
+  for (const edge of chaos) {
+    hash = digestMix(hash, edge.hops.length);
+    for (const hop of edge.hops) {
+      hash = digestMix(hash, hop.engine);
+      hash = digestMix(hash, hop.ticket);
+      hash = digestMix(hash, hop.prog.length);
+      for (const byte of hop.prog) hash = digestMix(hash, byte);
+    }
+  }
+  return hash >>> 0;
+}
+
+export function computeDigestChain(
+  nodes: readonly VmNodeCode[],
+  chaos?: readonly VmChaosEdge[],
+): number[] {
   const digests: number[] = [];
-  let hash = DIGEST_SEED;
+  let hash = chaos === undefined || chaos.length === 0 ? DIGEST_SEED : digestChaos(chaos);
   for (const node of nodes) {
     hash = digestNode(node, hash);
     digests.push(hash);
@@ -46,7 +71,10 @@ export function verifyProgramIntegrity(program: VmProgram): void {
     const nodes = fn.nodes;
     if (nodes === undefined || nodes.length === 0) continue;
     if (!nodes.some((node) => node.digest !== undefined)) continue;
-    let hash = DIGEST_SEED;
+    let hash =
+      fn.chaos === undefined || fn.chaos.length === 0
+        ? DIGEST_SEED
+        : digestChaos(fn.chaos, DIGEST_SEED);
     for (const node of nodes) {
       hash = digestNode(node, hash);
       if (node.digest !== undefined && node.digest !== hash) {

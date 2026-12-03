@@ -12,6 +12,7 @@ import {
   toNumeric,
 } from './coerce.js';
 import { assertNever, blockIdAt, handlerAt, totalInstructions } from './handlers.js';
+import { runChaosHop } from './chaos/index.js';
 import { verifyProgramIntegrity } from './integrity.js';
 import { Op, type Opcode } from './isa.js';
 import { remapSlots } from './slots.js';
@@ -841,6 +842,36 @@ function drive(
             const targetPc = code[pc + 2]!;
             switchNode(frame, targetNode);
             pc = targetPc;
+            break;
+          }
+          case Op.CHAOS_JUMP: {
+            const edge = frame.fn.chaos?.[code[pc + 1]!];
+            const nodes = frame.fn.nodes;
+            if (edge === undefined || nodes === undefined || nodes.length === 0) {
+              throw new RangeError(`Unknown chaos edge ${String(code[pc + 1])}`);
+            }
+            let moved = frame.slots;
+            let route = code[pc + 2]! >>> 0;
+            for (const hop of edge.hops) {
+              const result = runChaosHop(hop.engine, moved, hop.ticket, route, hop.prog);
+              moved = result.slots;
+              route = result.out32;
+            }
+            const targetIndex = (route >>> 16) % nodes.length;
+            const target = nodes[targetIndex]!;
+            if (target.code.length === 0) {
+              throw new RangeError(`Empty chaos target node ${String(targetIndex)}`);
+            }
+            // The final hop already left slots in the target node's layout, so
+            // this transfer deliberately skips `switchNode`'s remap.
+            frame.slots = moved;
+            slots = moved;
+            frame.nodeIndex = targetIndex;
+            frame.code = target.code;
+            frame.consts = target.consts;
+            code = target.code;
+            consts = target.consts;
+            pc = (route & 0xffff) % target.code.length;
             break;
           }
           case Op.JMP_IF_FALSE: {

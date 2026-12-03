@@ -241,7 +241,7 @@ function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
     // Relocation rewrites call/closure ids, so an emitted digest chain no
     // longer describes the bytes. Recompute it instead of shipping a stale one.
     const digests = relocated.some((node) => node.digest !== undefined)
-      ? computeDigestChain(relocated)
+      ? computeDigestChain(relocated, fn.chaos)
       : undefined;
     const nodes =
       digests === undefined
@@ -351,6 +351,8 @@ function compileForPreset(
     engines: true,
     pi: true,
     integrity: true,
+    chaos: true,
+    chaosMaxHops: preset === 'balanced' ? 1 : 3,
     seed,
   });
 }

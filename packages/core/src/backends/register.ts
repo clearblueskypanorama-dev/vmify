@@ -1,13 +1,21 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
 import { validateProgram } from '../isa/validate.js';
 import { deriveSubSeed } from '../mutation/seed.js';
+import { applyChaosPatches, planChaosEdges } from '../mesh/chaos.js';
 import { planMeshFunction } from '../mesh/partition.js';
 import { collectFixedSlots, makePermutation, permuteCode } from '../mesh/permute.js';
 import { rewriteMeshFunction } from '../mesh/rewrite.js';
 import type { MeshNodeView, MeshPartitionOptions } from '../mesh/types.js';
 import { Assembler } from '../runtime/encode.js';
 import { computeDigestChain } from '../runtime/integrity.js';
-import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../runtime/types.js';
+import type {
+  ChaosEngineId,
+  VmChaosEdge,
+  VmFunction,
+  VmHandler,
+  VmNodeCode,
+  VmProgram,
+} from '../runtime/types.js';
 import { collectUsedOpcodes } from '../runtime/used.js';
 import { countSlotReads, emitBlockWithSuperops, mineRegisterSuperoperators } from './superops.js';
 import type {
@@ -80,6 +88,14 @@ export interface MeshSynthesisOptions {
   pi?: boolean;
   /** Emit the `INV-C1` digest chain. */
   integrity?: boolean;
+  /** Replace cross-node `MESH_JUMP` sites with `CHAOS_JUMP` edges (`M2.3`). */
+  chaos?: boolean;
+  /** Maximum hops per chaos edge: 1 for `balanced`, 3 for `hardened`. */
+  chaosMaxHops?: 1 | 3;
+  /** Test hook: force an exact engine sequence instead of the seeded policy. */
+  chaosPlan?: readonly ChaosEngineId[];
+  /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
+  chaosBudgetBytes?: number;
   /** Normalized 32-bit seed for permutations and digests. */
   seed?: number;
 }
@@ -96,6 +112,12 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     ...(options.engines !== undefined ? { engines: options.engines } : {}),
     ...(options.pi !== undefined ? { pi: options.pi } : {}),
     ...(options.integrity !== undefined ? { integrity: options.integrity } : {}),
+    ...(options.chaos !== undefined ? { chaos: options.chaos } : {}),
+    ...(options.chaosMaxHops !== undefined ? { chaosMaxHops: options.chaosMaxHops } : {}),
+    ...(options.chaosPlan !== undefined ? { chaosPlan: options.chaosPlan } : {}),
+    ...(options.chaosBudgetBytes !== undefined
+      ? { chaosBudgetBytes: options.chaosBudgetBytes }
+      : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
   };
   const functions = module.functions.map((fn) => {
@@ -383,6 +405,7 @@ function compileMeshFunction(
     handlers: handlersByNode[nodeIndex]!,
   }));
 
+  let layouts: (readonly number[] | undefined)[] = nodeCodes.map(() => undefined);
   if (synthesis.pi === true) {
     const fixed = collectFixedSlots(
       nodeCodes.map((node) => node.code),
@@ -391,6 +414,7 @@ function compileMeshFunction(
     const permutations = nodeCodes.map((_, index) =>
       makePermutation(fn.localCount, fixed, deriveSubSeed(synthesis.seed ?? 0, `pi:${String(fn.id)}:${String(index)}`)),
     );
+    layouts = permutations;
     nodeCodes = nodeCodes.map((node, index) => {
       const permutation = permutations[index]!;
       return {
@@ -415,8 +439,37 @@ function compileMeshFunction(
     }));
   }
 
+  let chaos: readonly VmChaosEdge[] | undefined;
+  const crossCatch = handlersByNode.some((list) =>
+    list.some((handler) => handler.catchNode !== undefined),
+  );
+  if (synthesis.chaos === true && !crossCatch) {
+    const plan = planChaosEdges(nodeCodes, {
+      seed: synthesis.seed ?? 0,
+      functionId: fn.id,
+      slotCount: fn.localCount,
+      maxHops: synthesis.chaosMaxHops ?? 1,
+      layouts,
+      ...(synthesis.chaosPlan !== undefined ? { forcedEngines: synthesis.chaosPlan } : {}),
+      ...(synthesis.chaosBudgetBytes !== undefined
+        ? { budgetBytes: synthesis.chaosBudgetBytes }
+        : {}),
+    });
+    if (plan !== null) {
+      chaos = plan.edges;
+      nodeCodes = applyChaosPatches(nodeCodes, plan.patches);
+      // Non-entry nodes never need their plaintext π at runtime: the final
+      // hop leaves slots in the target layout already.
+      nodeCodes = nodeCodes.map((node, index) => {
+        if (index === 0 || node.permutation === undefined) return node;
+        const { permutation: _omitted, ...rest } = node;
+        return rest;
+      });
+    }
+  }
+
   if (synthesis.integrity === true) {
-    const digests = computeDigestChain(nodeCodes);
+    const digests = computeDigestChain(nodeCodes, chaos);
     nodeCodes = nodeCodes.map((node, index) => ({ ...node, digest: digests[index]! }));
   }
 
@@ -430,6 +483,7 @@ function compileMeshFunction(
     nodes: nodeCodes,
     isAsync: fn.isAsync,
     isArrow: fn.isArrow,
+    ...(chaos === undefined ? {} : { chaos }),
   };
 }
 

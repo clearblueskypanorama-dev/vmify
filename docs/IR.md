@@ -289,6 +289,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **`handlers`**: `varint count` + `(tryStart, tryEnd, catchOffset, catchSlot+1, catchNode+1)`. `catchSlot+1 == 0`은 `null`, `catchNode+1 == 0`은 필드 없음.
 - **`consts`**: 태그(`undefined`/`null`/`false`/`true`/`number`/`string`/`bigint`/`regexp`) + 값. 숫자는 IEEE754 little-endian 8바이트로 `NaN`/`Infinity`/`-0`을 보존하고, 문자열은 UTF-16 코드 단위 `varint` 배열로 lone surrogate까지 보존한다.
 - **M2.2 확장**: version 2는 함수/노드 `engine`, 노드 `π`, `INV-C1` digest를 선택 필드로 추가한다. 필드가 없으면 M2.1과 동일한 바이트 해석을 유지한다.
+- **Pre-1.0 단일 버전 정책 (`M2.4` 확정)**: 프로덕션 1.0 이전에는 패커 와이어 포맷의 구버전 하위 호환을 유지하지 않는다. `M2.4`부터 라이터·리더 모두 **단일 현행 버전(`version = 4`)**만 쓰며(`version !== 4` → `RangeError`), 구버전(v2/v3) 분기는 제거한다. 단, standalone 디코더 `_u`의 선택 필드 헬퍼(`rq`, `l:1` 등)는 `fast` 크기 보존을 위해 기능 플래그별로 계속 트리셰이킹한다.
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.
 
@@ -389,6 +390,52 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    3. **핫 루프 진입 0건 (정적 + 동적 이중 검증)**: 정적으로 `loopDepth >= 1` 블록 내 `Op.CHAOS_JUMP` 0개 + 동적 런타임 카운터 `0`.
    4. **패커 v2/v3 + `INV-C1` + 선택 모드 재배치 + 결정성 + 다양성 (`P2-23`, `P2-26`)**: v2 페이로드 하위 호환 리더 테스트, literal/packed 패리티, 선택 모드 + chaos + 함수 id 재배치 후 첫 활성화 통과 + `chaos` `prog` 1바이트 변조 시 `RangeError`, `PreparedModule` JSON 왕복 바이트 동일성, 2시드 혼돈 프로그램 변이 확인.
    5. **크기 게이트 & `fast` Golden Hash (`P2-20`, `P2-26`)**: `fast` 픽스처 3종의 출력 **golden SHA-256 해시 고정**(회귀 차단), `balanced ≤ 10 KB`, `hardened ≤ 20 KB` (min+gzip, [BENCH_GATES.md](./BENCH_GATES.md) §3.3의 교차 엣지 다수 worst-case 픽스처 포함).
+
+### 4.13 `M2.4` `NodePool` 지연 스폰·실링·Pin LRU Wipe 설계 계약 (`P2-2`, `D12`~`D14` 확정)
+
+> **상태**: 설계 확정 — **미구현(`M2.4` 착수 시 반영)**.
+> - **범위 확정 (`D12` = (a))**: `M2.4`는 `NodePool`(0→지연 스폰, `INV-C1` 체인 기반 **`code-only` 노드 실링/1회 복호화**, `pins === 0` LRU `fill(0)` Wipe, soft-cap, `ensureNode`)에 집중한다. 노드별 ISA opcode 치환 LUT·`data` 키 블라인딩·`control` 핸들러 컴포저는 별도 후속 단계로 분리한다.
+> - **프리셋 기본값 (`D13` = (a), `D14` = (a))**: `maxResidentNodes`는 public 옵션이 아니라 프리셋 유도 내부 기본값으로 두며, 기본 메쉬에서 상시 스래싱을 막기 위해 `max(2, 기본 K)` 이상으로 잡는다 — **`fast`: 비활성**, **`balanced`: `4`**(기본 `K=3`), **`hardened`: `4`**(기본 `K=4`). 기본 `K`는 아키타입 수(`3`/`4`)를 유지하고(`D14`), LRU 압박·soft-cap 검증은 내부 테스트 훅(`VmRunOptions.maxResidentNodes` / `EmitRuntimeOptions.maxResidentNodes` + `nodeCount = 6..12`)으로 수행한다.
+
+1. **실링 범위 (`code-only`) 및 `INV-C1` 체인 키 공식**:
+   - **실링 범위 한정**: `M2.4`가 실링하는 대상은 분할 함수(`fn.nodes`)의 **`node.code`(`Uint16Array`) 전용**이다(`VmNodeCode.sealed?: boolean`). `node.consts`(문자열·숫자·정규식)와 `node.permutation`(`nodes[0].y` 및 비혼돈 `y`)은 `_P`에 평문으로 남는다. 따라서 `M2.4`의 메모리 보호 범위는 **"미방문/퇴거된 Cold 노드의 바이트코드(`node.code`) 평문 미상주"**로 한정한다.
+   - **경로 비의존 DAG 체인 키 (`INV-C1`, `O(1)` 지연 스폰)**:
+     - 함수 `fnId`의 노드 `k`(`0..K-1`)에 대해 선행 다이제스트 `prevDigest(k)`는:
+       - `k === 0`: `fn.chaos !== undefined && fn.chaos.length > 0 ? digestChaos(fn.chaos, DIGEST_SEED) : DIGEST_SEED`
+       - `k > 0`: `fn.nodes[k - 1].digest` (**실링된 `node[k - 1].code` 위에서 계산된 최종 다이제스트**)
+     - 워드 스트림 시드: `key(fnId, k) = digestMix(digestMix(prevDigest(k), fnId), k) || 0x6d2b79f5`
+     - 실링·복호화(동일 자기역원): `st`를 `key(fnId, k)`로 초기화하고 각 워드 `i = 0..code.length - 1`에 대해 `st = xorshift32(st)`, `out[i] = code[i] ^ (st & 0xffff)`.
+   - **암호문 다이제스트 & 비파괴 복호화**:
+     - `digestNode` / `verifyProgramIntegrity` / standalone `_vf`는 **저장된 실링 암호문 `node.code`**를 해시한다.
+     - `sealProgramNodes(program)`는 각 노드 `k = 0..K-1`을 순서대로 ① `prevDigest(k)`로 `key(fnId, k)` 유도 → ② 새 `Uint16Array`에 `sealed_k` 생성 → ③ `digest_k = digestNode({ ...node, code: sealed_k }, prevDigest(k))` 계산으로 `node.code`와 `node.digest`를 원자적으로 확정한다.
+     - `NodePool.acquire(fnId, k)`는 **절대 `_P[fnId].n[k].c`를 제자리에서 복호화하지 않고 항상 새 `Uint16Array`를 할당·반환**한다. 덕분에 `_vf` 재검증과 `fill(0)` Wipe 이후의 결정적 재스폰이 깨지지 않는다.
+
+2. **컴파일 파이프라인 순서 및 단일 TS 소스 (`D7` 패턴)**:
+   - **파이프라인 순서 고정**:
+     `compileMeshModule (평문, chaos 적용) → [selective: mergeSelectivePrograms + relocateFunctionIds (평문)] → validateProgram (평문) → sealProgramNodes (code 실링 + 최종 암호문 INV-C1 다이제스트 확정) → packProgram / emitStandaloneRuntime`
+   - **분석·검증의 암호문 오독 방지**: `packages/core/src/runtime/pool.ts`에 `unsealNodeCode(node, fnId, nodeIndex, prevDigest)`와 `NodePool` 단일 TS 소스를 둔다. `emitStandaloneRuntime` 내부의 `collectUsedOpcodes`·`collectEngineCases`·`detectRuntimeFeatures`와 `validateProgram`은 `node.sealed === true`인 노드를 만나면 반드시 `unsealNodeCode`로 복호화한 뷰를 스캔한다. 따라서 이미 실링·역직렬화된 `VmProgram`을 `emitStandaloneRuntime`이나 `validateProgram`에 직접 넘겨도 암호문을 opcode로 오독하지 않는다.
+
+3. **`NodePool` 자료구조, `pins` 수명, 원자적 전이 및 비동기 회수 (`P2-2`)**:
+   - **키와 엔트리**: `Frame`에 `fnId: number`를 추가한다. 풀 키는 `fnId * 65536 + nodeIndex`, 엔트리는 `{ code: Uint16Array, pins: number }`이며 JS `Map`(standalone에서는 IIFE 초기화 시 캡처한 `Map` 메서드 `.call` 사용)의 삽입 순서로 LRU를 관리한다.
+   - **원자적 노드 전이 및 자기 점프 규칙**:
+     - **자기 점프 (`targetIndex === currentIndex`)**: `MESH_JUMP`, `CHAOS_JUMP`, `catch`에서 목적지가 현재 노드와 같으면 **`acquire`와 `release`를 모두 생략**하고 기존 `pins`와 복호화된 `frame.code`를 그대로 유지한다(자기 퇴거 방지).
+     - **타 노드 전이 (`targetIndex !== currentIndex`)**: ① 슬롯 리맵·혼돈 홉 실행을 먼저 완료 → ② `const nextCode = pool.acquire(fnId, targetIndex)` → ③ 비예외 프레임 커서 교체(`frame.nodeIndex`, `frame.code`, `frame.consts`, `frame.en`) → ④ `pool.release(fnId, prevIndex)`. ②와 ④ 사이에 예외가 발생할 수 있는 경로가 생기면 `pool.release(fnId, targetIndex)`로 롤백한다.
+   - **프레임 종료 및 비동기 폐기 회수**:
+     - `RET`와 예외 언와인드의 매 `frames.pop()`마다 `pool.release(popped.fnId, popped.nodeIndex)`를 호출하고, 복귀 `caller`에 방어적 `pool.ensureNode(caller.fnId, caller.nodeIndex)`를 확인한다.
+     - `AWAIT` 정지 중에는 현재 프레임과 호출 스택 하위 프레임의 `pins`를 유지하며, 재개(`resumeAsync`/`_ra`) 시 `pool.ensureNode(frame.fnId, frame.nodeIndex)`로 상주·커서 재바인딩을 확인한다.
+     - **비동기/치명적 중단 일괄 회수 (`releaseExecution`)**: `drive`/`startAsync`/`resumeAsync`(standalone `_dr`/`_sa`/`_ra`)에서 reject·내부 `RangeError` 등으로 `Execution`이 종료·폐기될 때 `frames`에 잔여 프레임이 남아 있으면 `releaseExecution(frames)`가 모든 잔여 프레임의 `pins`를 빠짐없이 해제한다. *(영원히 settle되지 않는 pending `Promise`는 `RUNTIME_CONTRACT.md §2.3`과 동일하게 soft-cap 하에서 핀을 유지한다.)*
+   - **LRU 퇴거 & `fill(0)` Wipe**: `acquire`와 `release` 모두 완료 시점에 `evict()`를 호출한다. `pool.size > maxResidentNodes`인 동안 가장 오래된 **`pins === 0`** 엔트리만 찾아 `entry.code.fill(0)`으로 제로화한 뒤 `delete`한다. 모든 상주 노드가 `pins > 0`이면 **soft-cap 일시 초과**를 허용하고 즉시 반환한다.
+
+4. **직렬화·와이어 포맷 v4 (Pre-1.0 단일 버전)**:
+   - **Literal 출력 (`emit/serialize.ts`)**: `node.sealed === true`일 때만 노드에 `l:1` 필드를 방출한다.
+   - **Packed 와이어 포맷 v4 (`pack/serialize.ts` + `emit/unpack.ts`)**: Pre-1.0 단일 버전 정책(§4.10)에 따라 헤더 버전을 **`u8 version = 4`**로 올리고 기존 `v2`/`v3` 호환 분기를 제거한다. `nodeFlags`(`u8`)의 bit 3 **`NODE_FLAG_SEALED = 8`**로 실링 여부를 기록하며, 리더(`deserializeProgram` 및 standalone `_u`)는 `version !== 4`를 즉시 `RangeError`로 거부한다.
+   - **디코더 트리셰이킹 & `fast` 기준선**: standalone `_u`는 `hasChaos`/`hasNodePool`에 따라 `rq`와 `if (f & 8) o.l = 1;`을 조건부 방출한다. `fast` literal 출력은 바이트 단위 불변이며, `fast` packed golden SHA-256은 `version = 4` 헤더 1바이트 변경분만 `M2.4` 착수 시 재고정한다.
+
+5. **`M2.4` 4축 검증 게이트**:
+   1. **0→지연 스폰**: 호출 전 `activeNodes === 0`, 미방문 Cold 노드 `spawns === 0`, `unsealNodeCode` 공유로 `collectUsedOpcodes`/`validateProgram`이 실링된 프로그램에서도 정상 동작.
+   2. **LRU `fill(0)` Wipe & 재스폰**: `maxResidentNodes = 1~2` + `nodeCount = 6..12`에서 퇴거된 `Uint16Array` 참조가 전부 `0`으로 덮임을 단정 + 재진입 시 재스폰·네이티브 동등성 확인 + 자기 점프(`target === prev`) 무퇴거 확인.
+   3. **Soft-Cap & 비동기/예외 Pin 무누수**: `Promise.all` 다중 `await` 정지(`> maxResidentNodes` 노드 동시 핀)에서 `softCapOverflows > 0`, 핀된 노드 퇴거 `0`, 전체 정산(resolve 및 reject 경로 모두) 후 `totalPins === 0`; 재귀·예외 언와인드·네이티브 콜백 재진입·`releaseExecution` 중단 경로 후 `totalPins === 0`.
+   4. **패리티·무결성·크기**: `runVm`↔standalone(literal+packed) 패리티(단일 `NodePool` + `Map.prototype` 패치 내성 포함), 실링 암호문 1비트 변조 시 `_vf` `RangeError`, v4 리더의 구버전(`v2`/`v3`) 거부, `fast` literal golden SHA-256 불변(`fast` packed golden은 `v4` 1바이트 헤더 갱신 후 재고정), `balanced ≤ 10 KB` / `hardened ≤ 20 KB`.
 
 ---
 

@@ -98,18 +98,29 @@ interface CallFrame {
   - **정지 프레임 보호**: `await`로 정지한 프레임도 `refCount`에 포함되므로, settle되지 않는 Promise에 걸린 프레임은 회수를 보류시킨다.
   - **관측 규칙**: 정지 프레임은 네이티브 `async` 함수가 대기 중일 때와 동일하게 스코프를 유지하므로 메모리 잔류 자체는 시맨틱상 정상이다. 다만 Wipe가 무기한 보류될 수 있으므로 에폭별 잔류 카운터를 유지하고, 개발 모드에서 2세대 이상 잔류 시 경고를 남긴다. 정지 프레임의 재개를 깨뜨리는 강제 제로화는 금지한다.
 
-### 2.4 동적 노드 풀 수명 및 노드 Pin 규약 (`NodePool`, `P2-2`)
-§2.3의 `epoch.refCount`는 **에폭 캐시**의 수명을 보호하며, Phase 2의 `NodePool` LRU 퇴거는 **논리 노드**라는 별도 축의 수명을 다룬다. `await` 정지 프레임이나 활성 호출 스택이 참조 중인 노드가 `fill(0)` Wipe되어 복호화되지 않은 버퍼를 실행하거나 스래싱하는 것을 막기 위해 **노드 단위 Pin 정책**을 강제한다:
+### 2.4 동적 노드 풀 수명 및 노드 Pin 규약 (`NodePool`, `P2-2`, `M2.4` 설계 — 미구현)
+§2.3의 `epoch.refCount`는 **에폭 캐시**의 수명을 보호하며, Phase 2(`M2.4`)의 `NodePool` LRU 퇴거는 **논리 노드**라는 별도 축의 수명을 다룬다. 상세 실링 공식·파이프라인 순서·단일 와이어 포맷(`version = 4`, `NODE_FLAG_SEALED = 8`, 구버전 v2/v3 제거)은 [IR.md](./IR.md) §4.13이 정본이다. `await` 정지 프레임이나 활성 호출 스택이 참조 중인 노드가 `fill(0)` Wipe되어 복호화되지 않은 버퍼를 실행하거나 스래싱하는 것을 막기 위해 **노드 단위 Pin 정책**을 강제한다:
 
-1. **노드 `pins` 카운터**: `NodePool`의 각 논리 노드 엔트리는 `pins: number`를 유지한다.
-   - `CALL` / 함수 진입 시 진입 노드 `pins++`, `MESH_JUMP` 전환 시 `targetNode.pins++` 후 `prevNode.pins--`.
-   - 정상 반환 및 예외 언와인드로 프레임이 pop될 때 해당 프레임이 보유한 노드 `pins--`.
-   - `await`로 정지한 프레임은 정지 기간 동안 현재 `(nodeId, pc)`의 노드 `pins`를 **유지**한다.
-2. **퇴거 조건 및 Soft-Cap 초과 허용**:
-   - `NodePool`의 LRU 퇴거 및 `fill(0)` Wipe는 **`pins === 0`인 노드**만 대상으로 한다(에폭 전체 폐기는 §2.3의 `epoch.refCount === 0` 조건을 병행 준수).
-   - `liveNodes.size >= maxResidentNodes` 상태에서 모든 상주 노드가 `pins > 0`인 경우(예: 다수 동시 `await`가 서로 다른 노드에 정지)에는 강제 퇴거로 스래싱을 일으키는 대신 **`maxResidentNodes`를 일시적 soft-cap으로 초과 허용**하고, 이후 `pins === 0`이 된 노드부터 우선 회수한다.
-3. **방어적 재개 확인**: `CALL` 복귀 및 `await` 재개 경로는 항상 `ensureNode(frame.nodeId)` 불변식을 확인한다.
-4. **`perCallDecode`와의 독립성**: `hardened`의 `perCallDecode` 호출 단위 키는 `CallFrame.perCallKey`에만 저장되므로 `NodePool` 퇴거·재스폰과 무관하다.
+1. **실링 범위 (`code-only`) 및 비파괴 복호화**:
+   - `M2.4`의 실링은 분할 함수의 **`node.code`(`Uint16Array`) 전용**이며(`consts`·`permutation`은 평문 유지), `INV-C1` 다이제스트(`_vf` / `verifyProgramIntegrity`)는 **저장된 실링 암호문**을 해시한다.
+   - `NodePool.acquire(fnId, nodeIndex)`는 저장된 `_P[fnId].n[nodeIndex].c`를 제자리에서 덮어쓰지 않고 **항상 새 `Uint16Array`로 복호화해 캐시**하므로 재검증과 Wipe 이후 재스폰이 깨지지 않는다.
+2. **노드 `pins` 카운터, 자기 점프, 원자적 전이**:
+   - `NodePool`의 각 논리 노드 엔트리(키: `fnId * 65536 + nodeIndex`)는 `pins: number`를 유지한다.
+   - `CALL` / 함수 진입 시 진입 노드 `acquire(fnId, 0)`(`pins++`).
+   - **자기 점프 (`targetIndex === prevIndex`)**: `MESH_JUMP`·`CHAOS_JUMP`·`catch`가 동일 노드로 돌아오는 경우 **`acquire`와 `release`를 모두 생략**해 `pins`가 `0`으로 떨어져 자기 퇴거되는 것을 막는다.
+   - **타 노드 전이 (`targetIndex !== prevIndex`)**: 슬롯 리맵·혼돈 홉 실행을 마친 뒤 **`acquire(fnId, target)` → 비예외 프레임 커서 교체 → `release(fnId, prev)`** 순서로 원자적 전이하며, 중간 실패 시 `target` 핀을 롤백한다.
+   - 정상 반환(`RET`) 및 예외 언와인드로 프레임이 pop될 때마다 해당 프레임이 보유한 노드 `release(f.fnId, f.nodeIndex)`(`pins--`).
+3. **`await` 정지·재개 및 비동기 폐기 일괄 회수 (`releaseExecution`)**:
+   - `await`로 정지한 프레임(및 그 호출 스택의 하위 프레임)은 정지 기간 동안 현재 `(fnId, nodeIndex)`의 노드 `pins`를 **유지**한다.
+   - `drive`/`startAsync`/`resumeAsync`(standalone `_dr`/`_sa`/`_ra`)에서 rejection·내부 `RangeError` 등으로 `Execution`이 폐기·종료될 때 `frames`에 잔여 프레임이 있으면 **`releaseExecution(frames)`**가 모든 잔여 프레임의 `pins`를 일괄 회수한다. *(영원히 settle되지 않는 pending `Promise`는 §2.3과 동일하게 soft-cap 하에서 핀을 유지한다.)*
+4. **퇴거 조건, 프리셋 기본값(`D13`), Soft-Cap 초과 허용**:
+   - `maxResidentNodes`는 프리셋 유도 내부 기본값(`fast` 비활성, `balanced` `4`, `hardened` `4` — `max(2, 기본 K)` 이상으로 상시 스래싱 방지)을 쓰며, 테스트 훅(`VmRunOptions`/`EmitRuntimeOptions`)으로 재정의할 수 있다.
+   - `acquire`와 `release` 양쪽에서 `pool.size > maxResidentNodes`를 검사해 가장 오래된 **`pins === 0`인 노드만** `entry.code.fill(0)` Wipe 후 LRU 퇴거한다(에폭 전체 폐기는 §2.3의 `epoch.refCount === 0` 조건을 병행 준수).
+   - 모든 상주 노드가 `pins > 0`인 경우(예: 다수 동시 `await`가 서로 다른 노드에 정지)에는 강제 퇴거로 스래싱을 일으키는 대신 **`maxResidentNodes`를 일시적 soft-cap으로 초과 허용**하고, 이후 `release`로 `pins === 0`이 된 노드부터 즉시 회수한다.
+5. **방어적 재개 확인 및 재진입 공유**:
+   - `CALL` 복귀, 예외 복귀, `await` 재개 경로는 항상 `ensureNode(frame.fnId, frame.nodeIndex)` 불변식을 확인하고 커서를 재바인딩한다.
+   - 네이티브 콜백 재진입과 `Promise.all` 병렬 비동기 호출은 런타임당 단일 `NodePool`을 공유한다.
+6. **`perCallDecode`와의 독립성**: `hardened`의 `perCallDecode` 호출 단위 키는 `CallFrame.perCallKey`에만 저장되므로 `NodePool` 퇴거·재스폰과 무관하다.
 
 ### 2.5 두 런타임 구현의 동등성 (`runVm` ↔ standalone emitter)
 
@@ -152,7 +163,7 @@ interface CallFrame {
    - `runtimeSynthesis: false`(기본값)일 때 생성되는 모든 런타임 코드는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, `import()` 동적 문자열을 **절대 포함하지 않는다.**
    - 엄격한 CSP(`script-src 'self'` / `'strict-dynamic'`, `unsafe-eval` 미허용) 환경에서 무오류 동작해야 한다.
 2. **비침습적 네이티브 참조 캡처**:
-   - 런타임 초기화 시점(standalone IIFE 시작 및 `runVm`의 `packages/core/src/runtime/chaos/` 모듈 로드)에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`, 그리고 `MapQueue-VM` 포함 시 `Map` 및 `Map.prototype.{forEach,delete,set}`)를 지역 클로저 변수에 1회 캡처한다.
+   - 런타임 초기화 시점(standalone IIFE 시작 및 `runVm`의 `packages/core/src/runtime/{chaos,pool}` 모듈 로드)에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`, 그리고 `MapQueue-VM` 또는 `M2.4` `NodePool` 포함 시 `Map` 및 `Map.prototype.{forEach,delete,set,get,has}`)를 지역 클로저 변수에 1회 캡처한다.
    - 이후 페이지 스크립트나 분석 에이전트가 전역 객체나 프로토타입을 몽키패칭하더라도 런타임 내부 동작의 안정성을 유지한다.
 
 ---
@@ -160,7 +171,7 @@ interface CallFrame {
 ## 5. 동기 패커 계약 (`M2.1a`)
 
 1. **동기 초기화**: `emitStandaloneRuntime(..., { packed })`의 디코더는 `eval`/`new Function`/비동기 API 없이 실행 전에 `_P`를 완성한다(`INV-T1`).
-2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10이 정본이다. 참조 디코더(`unpackProgram`)는 버전 불일치·truncation·잘못된 back-distance를 `RangeError`로 즉시 실패시키며, 에미트된 런타임 `_u`는 최소 크기 유지를 위해 버전 검사만 수행한다.
+2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10·§4.13이 정본이다. Pre-1.0 단계에서는 단일 현행 버전(`M2.4`부터 `version = 4`)만 유지하며 구버전 하위 호환 분기를 두지 않는다. 참조 디코더(`unpackProgram`)는 버전 불일치·truncation·잘못된 back-distance를 `RangeError`로 즉시 실패시키며, 에미트된 런타임 `_u`는 최소 크기 유지를 위해 버전 검사만 수행한다.
 3. **키의 성격**: `key = deriveSubSeed(seed, 'pack')`은 번들에 포함된다. 이는 정적 분석 비용을 올리는 난독화이지 기밀성이 아니다.
 4. **등가성**: `packProgram`은 압축 결과가 원본보다 작을 때만 LZSS를 사용하고, literal 경로와 동일한 `VmProgram` 의미를 보존해야 한다. `emitter-parity`가 모든 opcode 픽스처를 literal/packed 두 경로로 실행해 이를 검증한다.
 5. **결정성**: 같은 seed·같은 `VmProgram`은 같은 payload를 만들고, 다른 seed는 다른 payload를 만든다. 패스별 키는 `deriveSubSeed`로 분리한다.

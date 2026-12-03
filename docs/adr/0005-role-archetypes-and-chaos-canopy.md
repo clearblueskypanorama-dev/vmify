@@ -91,11 +91,13 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
 - **물리 템플릿과 논리 노드의 분리 (`P2-4`)**:
   - 번들에 포함되는 물리 엔진 코드(전문화 아키타입 + 혼돈 마이크로 엔진)는 소수로 유지한다. **동일 아키타입 내 논리 노드 간 코드 차이는 금지하고, 차이는 데이터(`π_k`, opcode 치환표, 암호화 슬라이스)로 한정한다.** 이 규칙이 `switch` 복제로 인한 20~40KB 팽창을 막는 실질적 가드레일이다.
   - 논리 메쉬 노드 수 `K`는 프리셋별 범위(`fast`: **1~2**, `balanced`: `4~16`, `hardened`: `8~32+`)를 따른다. **`nodeCount` 상한 옵션을 먼저 노출**하고, 코드 크기 비례 자동 결정식은 M2 실측 근거와 함께 확정한다.
-- **스폰 시점 1회 복호화·역치환**: 각 논리 노드 `n`은 고유한 암호화 슬라이스·opcode 치환표·`INV-C1` 키 `H(n, epoch)`를 가지며, 지연 스폰 시 1회 복호화·역치환 후 실행하므로 `compute` 핫 루프에 명령당 LUT 오버헤드가 없다.
+- **스폰 시점 1회 복호화 (`M2.4` 설계 확정, `D12`~`D14` = `(a)`)**:
+  - `M2.4`는 **`code-only` 노드 실링**(`node.code` 워드 스트림 XOR, 선행 `INV-C1` 다이제스트 체인 키 기반 `O(1)` 지연 스폰)과 **`NodePool` 수명 관리**에 집중한다. `consts`·`permutation`은 평문으로 남으며, 노드별 ISA opcode 치환 LUT·`data` 키 블라인딩·`control` 핸들러 컴포저는 `D12` 결정에 따라 별도 후속 단계로 분리한다.
+  - `INV-C1` 다이제스트(`_vf`)는 실링된 암호문 `node.code` 위에서 계산하며, `NodePool.acquire`는 항상 새 `Uint16Array`로 비파괴 복호화하므로 핫 루프 명령당 오버헤드 `0`과 재검증·재스폰 안정성을 동시에 유지한다([IR.md](../IR.md) §4.13).
 - **런타임 동적 활성 노드 수 변화 (`NodePool`) 및 노드 Pin (`P2-2`)**:
-  - 모듈 기동 시 활성 노드 수 = `0`. 실행 경로가 해당 노드에 진입할 때만 수요 기반 지연 스폰한다.
-  - 에폭 수명(`epoch.refCount`)과 별개로 `NodePool` 엔트리는 **노드 단위 `pins: number`**를 유지한다(프레임/`MESH_JUMP` 진입 시 `pins++`, 반환·예외·`MESH_JUMP` 이탈 시 `pins--`, `await` 정지 중 유지).
-  - `maxResidentNodes` 도달 시 **`pins === 0`인 유휴 노드만** `fill(0)` Wipe 후 LRU 퇴거한다(모든 상주 노드가 `pins > 0`이면 `maxResidentNodes`를 일시적 soft-cap으로 초과 허용해 스래싱 방지). `perCallDecode` 호출 키는 `CallFrame`에만 저장되므로 노드 퇴거와 무관하다([RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §2.4).
+  - 모듈 기동 시 활성 노드 수 = `0`. 실행 경로가 해당 노드에 진입할 때만 수요 기반 지연 스폰하므로, 미방문/퇴거된 Cold 노드의 바이트코드(`node.code`) 평문은 RAM에 상주하지 않는다.
+  - 에폭 수명(`epoch.refCount`)과 별개로 `NodePool` 엔트리는 **노드 단위 `pins: number`**를 유지한다(진입 시 `pins++`, 타 노드 전이 시 `acquire(target) → 커서 교체 → release(prev)` 원자적 실행, 자기 점프 `target === prev` 시 `acquire`/`release` 생략, 반환·예외·비동기 폐기 `releaseExecution` 시 일괄 `pins--`, `await` 정지 중 유지).
+  - `maxResidentNodes`는 상시 스래싱을 막기 위해 `max(2, 기본 K)` 이상(`fast` 비활성 / `balanced` `4` / `hardened` `4`, `D13`)으로 두며, 기본 `K`는 아키타입 수(`3`/`4`, `D14`)를 유지한다. 상한 초과 시 **`pins === 0`인 유휴 노드만** `fill(0)` Wipe 후 LRU 퇴거한다(모든 상주 노드가 `pins > 0`이면 soft-cap 일시 초과 허용). `perCallDecode` 호출 키는 `CallFrame`에만 저장되므로 노드 퇴거와 무관하다([RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §2.4).
 
 ---
 

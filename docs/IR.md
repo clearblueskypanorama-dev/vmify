@@ -173,7 +173,7 @@ export interface ExceptionEntry {
      - 본문 변이 + `continue`: `const a = []; for (let i = 0; i < 4; i++) { a.push(() => i); if (i === 1) { i = 2; continue; } } a.map(f => f())` → `[0, 2, 3]`
 4. **네이티브 ↔ VM 클로저 경계 단계적 지원 (`P2-9`, `M2.5` 확정)**:
    - **Phase 1**: VM 내부 중첩 클로저(읽기/쓰기) + 외부 네이티브 변수의 **읽기 전용 캡처**(또는 `mode: 'full'` 전체 파일 가상화).
-   - **Phase 2 (`M2.5`, 상세: §4.14)**: 선택적 가상화(`"use vmify"`)에서 외부 네이티브 `let`/`var`를 읽고 쓸 때 바깥 코드를 AST 리라이트하는 대신 스텁이 **`Object.defineProperties(Object.create(null), { x: { get() { return x; }, set(__v) { x = __v; }, enumerable: true, configurable: false } })`** 라이브 브릿지를 `env`로 전달한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5):
+   - **Phase 2 (`M2.5`, 상세: §4.14)**: 선택적 가상화(`"use vmify"`)에서 외부 네이티브 `let`/`var`를 읽고 쓸 때 바깥 코드를 AST 리라이트하는 대신 스텁이 **`Object.defineProperties(Object.create(null), { x: { get: () => x, set: (__v) => { x = __v; }, enumerable: true, configurable: false } })`** 라이브 브릿지를 `env`로 전달한다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5):
      - **`ScopeGraph` 확정 바인딩 전용**: `env`는 스코프 분석(`ir/scope.ts`)이 **외부 렉시컬 바인딩으로 확정한 이름에만** 사용한다. 미해결 식별자는 `env`를 거치지 않고 기존 전역/샌드박스 경로(`LOAD_GLOBAL`/`TYPEOF_GLOBAL`/`STORE_GLOBAL`)로 보내 `ReferenceError` 및 `typeof undeclared === "undefined"` 시맨틱을 보존한다.
      - **불변 바인딩 쓰기 보호 (`A6`)**: `const`, `import`, strict `arguments`, `function-name` 스코프의 명명 함수식 이름, `class` 스코프의 클래스 본문 내부 이름은 **`assignable: false`**(getter 전용, `configurable: false, enumerable: true`)로 전달해 쓰기 시 `TypeError("Assignment to constant variable.")`를 유지한다. 외부 `class Foo {}` 선언 자체(`scope.kind !== 'class'`)는 `let`-like로 `assignable: true`다.
      - **불투명 값 전달 (`arguments` / `this`, `A1`)**: ESM은 항상 strict이므로 외부 함수의 `arguments`(화살표 타깃이 캡처하는 경우)는 비앨리어싱 객체이며 `arguments.callee`는 네이티브도 `TypeError`다. 거부하지 않고 **읽기 전용 불투명 값**(`assignable: false`)으로 전달한다. 외부 `arguments`를 캡처하는 화살표 타깃은 `function __vmify_factory()` 대신 `const __vmify_factory = () => (${stripped});` 형태로 lowering해 `fn1`/`fn2` 인덱스를 보존한다(외부 `this`는 `isArrow` creation-time `thisVal` 경유로 동일).
@@ -473,27 +473,27 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **명시적 거부 (`UnsupportedSyntaxError`)**: `with`는 `ScopeDiagnostic`에 `end`를 추가해 **타깃 범위를 감싸는 `WithStatement`만** 거부한다(모듈 다른 위치의 `with`로 과잉 거부하지 않는다). 직접 `eval(...)` 호출(`callee.type === 'Identifier' && callee.name === 'eval'`)은 타깃 서브트리에서만 거부한다. 동일 스코프 내 중복 `var` 재선언 충돌은 기존 Phase 1 규칙을 유지한다.
 
 2. **`env` 접근자 서술자, 이름 충돌 단일 소스, 인플레이스 생성 (`A2`, `A3`, `A4`)**:
-   - **접근자 서술자 (`A2`)**: 스텁이 생성하는 `env` 객체는 반드시 `Object.defineProperties(Object.create(null), { ... })`로 생성하며 모든 항목에 **`enumerable: true, configurable: false`**를 부여한다(`delete env.x`가 strict에서 `TypeError`를 던지도록 보장하고 `Object.prototype` 충돌을 차단). `assignable: true`면 `get() { return x; }, set(__v) { x = __v; }`, `assignable: false`면 `get() { return x; }`만 정의한다. **`writable`은 접근자 서술자 필드가 아니므로 방출하지 않는다**(`assignable`은 스키마 플래그 이름일 뿐이다).
+   - **접근자 서술자 (`A2`)**: 스텁이 생성하는 `env` 객체는 반드시 `Object.defineProperties(Object.create(null), { ... })`로 생성하며 모든 항목에 **`enumerable: true, configurable: false`**를 부여한다(`delete env.x`가 strict에서 `TypeError`를 던지도록 보장하고 `Object.prototype` 충돌을 차단). `assignable: true`면 **`get: () => x, set: (__v) => { x = __v; }`**, `assignable: false`면 **`get: () => x`**만 정의한다. **화살표 접근자를 강제**한다 — 메서드 단축 문법(`get() { return arguments; }`)은 게터 자신의 빈 `arguments`를 바인딩해 외부 `arguments` 캡처(`A1`)를 깨뜨리기 때문이다. **`writable`은 접근자 서술자 필드가 아니므로 방출하지 않는다**(`assignable`은 스키마 플래그 이름일 뿐이다).
    - **불변 쓰기 실패 (`A6`)**: `_sg`와 `storeGlobalValue`는 `env`/`globalLexical`의 불변 바인딩 쓰기에 대해 strict 여부와 무관하게 `TypeError("Assignment to constant variable.")`를 던진다(sloppy에서도 네이티브가 던진다). 현재 `_sg`의 `&& st` 게이트와 `"Cannot assign to read only property"` 메시지는 교체 대상이다.
    - **env 생성 시점 결정**: env 객체는 **스텁 호출마다** 생성한다. 선언 타깃은 `export`/호이스팅/인플레이스 치환을 보존해야 해서 IIFE로 감쌀 수 없고, 표현식·화살표만 호이스팅하면 코드 형태가 둘로 갈라져 크기·검증 비용이 늘어난다. getter는 라이브이므로 정확성은 동일하고 비용은 캡처를 가진 타깃에만 국한된다. 후속 최적화는 `A4` 불변식을 깨지 않는 범위에서 별도 결정한다.
    - **이름 충돌 단일 소스 (`A3`)**: 예약 집합을 두 개로 분리한다.
      - `STUB_LOCAL_RESERVED = { "__a", "__v" }` + `_0.._n` 파라미터 패턴: 스텁 본문에서 실제로 캡처 이름을 가릴 수 있는 이름이다. `buildStub`은 파라미터명·화살표 rest명·setter 인자명을 생성할 때 **`capturedOuter` 이름 집합과 이 집합의 합집합을 피한다.**
-     - `TOP_LEVEL_RUNTIME_BINDINGS = { "__vmify_run" }`: 삽입되는 런타임의 최상위 바인딩이다. `synthesizeFromIR`는 모듈 최상위 바인딩과 충돌하면 결정적 접미사(`__vmify_run_1` 등)로 이름을 유도해 스텁과 런타임에 동일하게 사용한다.
+     - `TOP_LEVEL_RUNTIME_BINDINGS = { "__vmify_run" }`: 삽입되는 런타임의 최상위 바인딩이다. `ScopeGraph`를 보유한 **`prepareIR`가** 모듈 최상위 바인딩과 타깃을 감싸는 모든 외부 스코프 바인딩을 피하는 결정적 이름(`__vmify_run`, 충돌 시 `__vmify_run_1` 등)을 1회 계산해 `PreparedModule.runtimeFnName`에 저장하고, `synthesizeFromIR`는 재파싱 없이 이를 스텁과 런타임에 동일하게 사용한다(full 모드는 타깃이 없으므로 모듈 최상위 바인딩만 회피).
      - 런타임 IIFE 내부 식별자(`_P`, `_u`, `_mf` 등)는 스텁과 다른 스코프이므로 예약 집합에서 제외한다(목록 비대화·드리프트 방지).
    - **인플레이스 스텁 생성 (`A4`)**: `buildStub`은 `"use vmify"` 타깃을 **원본 소스의 렉시컬 캡처 지점(예: `for (let)` 루프 본문)에서 인플레이스로 치환**하며, 스텁이나 `env` 객체를 상위 함수 프롤로그로 호이스팅하지 않는다. 현재 구현을 회귀 테스트로 고정하며, `for (let)` 반복별 바인딩 신선도를 보장한다.
 
 3. **`PreparedModule` 스키마 v2 (`D15` = (a), Pre-1.0 단일 스키마)**:
-   - `PreparedTarget`의 `capturedOuterNames: string[]`를 **`capturedOuter: { name: string; assignable: boolean }[]`**로 교체한다(`kind` 등 예약 필드는 넣지 않는다). `name` 오름차순으로 정렬해 JSON 왕복 결정성을 유지한다.
+   - `PreparedTarget`의 `capturedOuterNames: string[]`를 **`capturedOuter: { name: string; assignable: boolean }[]`**로 교체하고(`kind` 등 예약 필드는 넣지 않는다, `name` 오름차순 정렬로 JSON 왕복 결정성 유지), `PreparedModule`에 **`runtimeFnName: string`**을 추가한다(`A3`).
    - `PreparedModule.schemaVersion`을 **`2`**로 올리고, `synthesizeFromIR`는 `schemaVersion !== 2`(구 `schemaVersion: 1` 포함) 입력을 즉시 `RangeError`로 거부한다(Pre-1.0 단일 버전 정책).
 
 4. **`G-2` 3축 최종 종결 계약 (`D16` = (a), `D17` = (a), [BENCH_GATES.md](./BENCH_GATES.md) §3.4·§4)**:
    - **기본 `K` 확정 (`D16`)**: 기본 `K`는 아키타입 수(`balanced` `3`, `hardened` `4`)를 유지하고 `nodeCount` 상한(`16`/`32`)으로 옵트인 확장한다. 기본 설정(`K=3/4 ≤ maxResidentNodes 4`)에서는 퇴거가 발생하지 않으므로, 기본 프리셋의 "Cold 노드 평문 비상주" 보장은 **미방문 노드에 한정**된다([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §5). LRU 경로는 **`nodeCount = 8..12` LRU 퇴거·Wipe·재스폰 테스트를 CI 필수 게이트로 고정**한다.
-   - **축 ① 시맨틱 (`A5` 포함)**: 양방향 `let`/`var`/복합할당/구조분해 대입/`export let` live binding/네이티브 `for (let)`/반환 클로저·`async` 후속 쓰기/`const`·`import`·`class` 내부 이름·`function-name` 쓰기 `TypeError`(strict 기준)/화살표 외부 `arguments`·`this` 값 전달/**외부 바인딩 TDZ 읽기·`typeof TDZ` `ReferenceError` 및 미해결 전역 `ReferenceError`·`typeof undeclared === "undefined"`(`A5`)**/섀도잉 충돌(`_0`, `v`, `__a`)/`__vmify_run` 최상위 충돌 회피/`with`·직접 `eval` 거부 + 메쉬 `for (let)` 캡처 회귀.
+   - **축 ① 시맨틱 (`A5` 포함)**: 양방향 `let`/`var`/복합할당/구조분해 대입/`export let` live binding/네이티브 `for (let)`/반환 클로저·`async` 후속 쓰기/`const`·`import`·`class` 내부 이름·`function-name` 쓰기 `TypeError`(strict 기준)/화살표 외부 `arguments`·`this` 값 전달/**외부 바인딩 TDZ 읽기·`typeof TDZ` `ReferenceError` 및 미해결 전역 `ReferenceError`·`typeof undeclared === "undefined"`(`A5`)**/섀도잉 충돌(`_0`, `v`, `__a`)/`__vmify_run` 최상위·감싸는 스코프 충돌 회피/`with`·직접 `eval` 거부 + 메쉬 `for (let)` 캡처 회귀.
    - **축 ② 성능·크기**: [BENCH_GATES.md](./BENCH_GATES.md) §3.4의 `k-int-hash`/`k-array-scan` 회귀 임계값, `synthesizeFromIR` 20-시드 `p50`/`p95`, selective 스텁 크기 픽스처, 4픽스처 크기 게이트 및 팽창 배수. 현재 `packages/bench`에 프리셋 측정 경로가 없으므로 **측정 하네스 추가를 M2.5 산출물로 포함**하고, 임계값은 1차 실측 후 고정한다(§3.4의 `balanced`/`p95` 값은 잠정치).
    - **축 ③ 정적 저항성 (`D17`)**:
-     1. **정렬된 2시드 해밍 거리**(`seed: 1` vs `2`): 시드가 바뀌면 `π_k`·노드 파티션·혼돈 엣지가 함께 바뀌므로, 비교 전 **노드별 `π_k` 역적용으로 슬롯 피연산자를 논리 공간에 정렬**하고 노드를 논리 인덱스로 대응시킨 뒤 같은 구간끼리 비교한다.
-        - 실링 `node.code` 암호문: 정렬된 암호문 워드의 **전체 비트 가중 해밍 비율**(함수별 단순 평균 금지).
-        - 혼돈 `prog` + `ticket`: 엣지/홉을 `(functionName, edgeId, hopIndex)`로 대응하고, `ticket`은 엣지별 XOR popcount 합 / 전체 비트로 집계한다.
+     1. **구간별 2시드 해밍 거리**(`seed: 1` vs `2`): 원시 번들 전체 비교는 헤더·런타임 구조에 지배되므로 실링 암호문 구간과 혼돈 데이터 구간으로 분해해 대응시킨다. `mesh/partition.ts`는 시드에 무관하므로 `(fnId, nodeIndex)`가 논리 노드와 1:1 대응한다.
+        - 실링 `node.code` 암호문: `(fnId, nodeIndex)`로 대응시킨 실링 `Uint16Array` 워드끼리 직접 비트 XOR하여 **전체 비트 가중 해밍 비율**(함수별 단순 평균 금지)을 집계한다(`π_k` 역적용은 암호문에 불가능하고 복호화 후 역적용하면 시드 무관 평문이 되므로 적용하지 않는다; 비혼돈 함수의 `node 0`은 `prevDigest = DIGEST_SEED` 고정이라 `π_0` 차이만 반영되고, 혼돈 활성 함수와 `k ≥ 1` 노드는 `prevDigest` 자체가 시드별로 분기한다). 혼돈 활성 함수는 시드별 홉 삽입으로 **노드 코드 길이가 달라질 수 있으므로**, 실링 게이트는 **길이가 같은 노드만 비교하고 커버리지(비교 워드/최대 워드)를 함께 보고**한다(비혼돈 함수는 항상 길이가 같다). 길이가 다른 노드의 구조 변이는 `prog`/`ticket` 축에서 평가한다.
+        - 혼돈 `prog` + `ticket`: 엣지/홉을 `(functionName, edgeId, hopIndex)`로 대응하고, `ticket`은 겹치는 홉의 XOR popcount 합 / 전체 비트로 집계한다.
         - 하한(실링 40%, `ticket` 30%)은 **구현 후 2시드 실측으로 고정**하며, 그 전에는 보고값만 기록한다.
      2. **동일 시드 결정성**: 반복 호출 및 `prepareIR → JSON 왕복 → synthesizeFromIR`의 바이트 동일성 강제.
      3. **아키타입 핸들러 비중복률 & 비진입 `y` 생략률(`100%`)** 보고.

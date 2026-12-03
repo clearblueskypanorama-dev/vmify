@@ -235,8 +235,15 @@ export interface ChaosEnginePlugin {
 
 ### D29. `M3.2` Chaos Canopy v2 — `CombinatorSpine` · `InvertibleDag` · Kerckhoffs Judo ABI
 
+> **구현 단위 (2026-12-04 확정)**: `M3.2a` `CombinatorSpine` → `M3.2b` `InvertibleDag` → `M3.2c` Kerckhoffs Judo 2-pass. 각 단위는 독립 커밋이며, 엔진 3·4는 아래 프로토타입 게이트를 통과한 뒤 엔진 풀에 편입한다. 와이어는 `version = 5`를 유지하고 `hop.engine`의 `u8` 값만 `0..4`로 확장한다.
+
+- **엔진 선택·프로필 기본값**: enabled 풀에서 시드 기반 균등 선택. `balanced` = `[braid, map-queue, combinator-spine]`(1-hop), `hardened` = 5종(1~3-hop). `boundaryEntanglement`는 `hardened`에서 기본 `true`다.
+- **커밋 단위**: `M3.2a` 엔진 3 + 엔진 id/와이어 리더 확장 + 프로토타입 테스트, `M3.2b` 엔진 4 + Atom/T-함수 역산 + `chaosPlans`, `M3.2c` 후보 태깅 + 2-pass 재어셈블 + 우회 불가 테스트. 각 단위는 `tsc`, 영향 테스트, 전체 스위트 배치 실행을 통과한 뒤 커밋한다.
+
 1. **Engine `3: CombinatorSpine`** (`SKI+C`/`B` 무변수 그래프 축약 — [idea-note](../idea-note/vmify_chaos_vm_paradigm_shift_archive.md) §3.1·§5A):
    - 고정 `Int32Array` 힙 위에서 `S`/`K`/`I`/`B`/`C` 축약 + 말단 델타 콤비네이터(슬롯 스왑·해시)를 제로 할당으로 실행(`maxSlots = 256`, `allowFirstHop = true`, `allowMultiHop = true`, `MAX_REDUCTION_STEPS` 정적 종료 보장, ~300 B min+gzip).
+   - `prog` = `[stepCount, (tag, operand)*]`. `synthesize`는 `perm`을 인접 전치의 합성으로 인코딩하고 말단 델타로 `out32`를 맞춘 뒤 `ticket`을 역산한다.
+   - **프로토타입 게이트**: `synthesize → run`이 `Array`/`Int32Array`/`Float64Array`에서 레이아웃·`out32`를 재현하고 `MAX_REDUCTION_STEPS`를 넘지 않으며 힙 할당이 `0`임을 먼저 고정한다. 실패하면 엔진 3을 풀에서 제외하고 결과를 보고한다.
 
 2. **Engine `4: Constructive Invertible DAG`** (시드 합성형 다형성 러너 — [idea-note](../idea-note/vmify_chaos_vm_paradigm_shift_archive.md) §4.1):
    - **원시 가역 Atom 풀** (`Int32` 닫힘, 구조적 전단사 증명 보유):
@@ -244,6 +251,7 @@ export interface ChaosEnginePlugin {
      - 이항: $SL(2, \mathbb{Z})$ 전단(`a = (a + b) | 0`), ARX Feistel 혼합(`a = (a + b) | 0; b = rotl(b, r) ^ a`), 콴들 스텝($\gcd(3, 256)=1$).
    - **빌드 타임 합성 & Boundary Melting**:
      - `createBuildPlan(buildSeed)`가 깊이 `D = 3..5`의 `DagPlan`을 조립하고, 인접 Atom 2~3개를 단일 JS 수식으로 인라인 퓨전해 `emitArm(ctx)`로 **시드마다 구조가 다른 JS AST**를 방출한다.
+     - **플랜 sidecar**: `createBuildPlan` 결과는 와이어에 싣지 않고 `EmitRuntimeOptions.chaosPlans`/`VmRunOptions.chaosPlans`(`ReadonlyMap<engineId, unknown>`)로 주입한다. `CHAOS_JUMP`는 `hop.engine`의 플랜을 선택하고 standalone `_ch`는 방출 시 플랜을 클로저로 캡처한다.
      - `run(slots, s0, prog, plan)`은 동일 `DagPlan`을 TS로 실행한다. Atom별 구조적 전단사 증명 + 경계값(`0`, `1`, `-1`, `0x7fffffff`, `-0x80000000`, `0x55555555`) 및 10,000-벡터 왕복 테스트(`inv(fwd(x)) === x` && `fwd(inv(y)) === y`)로 정확성을 고정한다.
      - Taint Coupling: DAG 출력 레인이 최종 `out32`에 최소 1비트 이상 기여하도록 강제한다.
 
@@ -251,11 +259,12 @@ export interface ChaosEnginePlugin {
    - `_ch(en, s, tk, sa, pg)`는 이미 전체 `SlotFile` `s`를 입력받고 재배치된 `SlotFile` `o`와 `out32`를 `{ s: o, o: out32 }`로 반환하므로 **새 ISA opcode가 필요 없다**.
    - **IRPass 후보 조건 (보수적 안전 가드)**:
      - 블록 `B`가 `MESH_JUMP(targetNode, targetBlock)`로 종료, `B ∉ hotBlocks`, `B`가 어떤 `try` 핸들러 범위에도 속하지 않음(`catch` 부분 관측 원천 차단).
-     - `B.ops` 말미의 1~2개 명령이 순수 32비트 정수 연산(`ADD_I32`, `SUB_I32`, `BIT_XOR`, `ROTL`)이고, 그 `dst`가 `MESH_JUMP` 전에 재기록되지 않음.
+     - `B.ops` 말미의 1~2개 명령이 순수 32비트 정수 연산(`ADD_I32`, `SUB_I32`, `BIT_XOR`)이고, 그 `dst`가 `MESH_JUMP` 전에 재기록되지 않음. **IR에는 `ROTL` op가 없으므로**(NodePass 슈퍼오퍼 융합 이후에만 등장) 후보에서 제외한다.
      - `IRPass`는 `B.ops`를 즉시 파괴하지 않고 `{ blockId, opCount, ops: HijackedEdgeOp[] }` 후보 사이드카만 첨부한다.
    - **EdgePass 커밋 & 원자적 폴백**:
      - 해당 엣지가 `supportsEntanglement: true`인 Engine `4`(`InvertibleDag`)로 배정되면, `EdgePass`는 `edgeKey`별 엔진 배정과 제거할 IR 연산 위치(`removeOps`)만 확정하고 **어셈블된 `node.code`를 사후 절단하지 않는다**. Stage 3b가 해당 함수의 `IRPass`/`NodePass`를 `removeOps`로 재실행한 뒤, 피연산자를 타깃 물리 슬롯(`π_B`)으로 변환해 `hop.prog` 꼬리에 `[count, (opTag, dst', a', b')*]`로 직렬화한다.
-     - Engine `4`는 ① `π_A → π_B` 슬롯 재배치(`o`) → ② `DagPlan` 순방향 실행(`out32` + 대수 마스크 `m32` 산출) → ③ `m32`와 대수적으로 결합된 형태(예: `((o[a'] | 0) ^ m32)` 복원 경로)로 각 `HijackedEdgeOp`를 `o[dst']`에 기록한다. JS/IR의 `ADD_I32`/`SUB_I32`/`BIT_XOR`/`ROTL`은 모든 피연산자에 `ToInt32`(`| 0`)를 적용하므로 비정수 입력에서도 시맨틱이 100% 보존된다(`BigInt`는 lowering 단계에서 `ADD_I32`로 내려가지 않음).
+     - Engine `4`는 ① `π_A → π_B` 슬롯 재배치(`o`) → ② `DagPlan` 순방향 실행(`out32` + 대수 마스크 `m32` 산출) → ③ `m32`와 대수적으로 결합된 형태(예: `((o[a'] | 0) ^ m32)` 복원 경로)로 각 `HijackedEdgeOp`를 `o[dst']`에 기록한다. JS/IR의 `ADD_I32`/`SUB_I32`/`BIT_XOR`은 모든 피연산자에 `ToInt32`(`| 0`)를 적용하므로 비정수 입력에서도 시맨틱이 100% 보존된다(`BigInt`는 lowering 단계에서 `ADD_I32`로 내려가지 않음).
+     - **2-pass 오케스트레이션**: `compileMeshModule`이 pass A(`rewrite → assemble → EdgePass`)에서 `edgeKey → 엔진 시퀀스`와 `removeOps`를 받는다. 커밋이 있으면 **원본 블록 id + op index** 기준 `removeOps`로 `rewriteMeshFunction`을 재실행하고(pass B), pass B의 `EdgePass`는 pass A의 `forcedEdgeEngines`를 강제해 동일 사이트·`CHAOS_JUMP` 타깃·`π_k`를 재현한다.
      - 재어셈블·재계획이 사이트·예산·엔진 배정을 재현하지 못하거나 비혼돈 또는 타 엔진으로 폴백되면 사이드카를 폐기하고 **pass A의 어셈블 결과와 원본 `B.ops`를 그대로 사용**한다(원자적 무손실 폴백, 어셈블된 코드의 사후 패치 금지).
 
 ---

@@ -208,7 +208,7 @@ IR Bytecode → Compact Varint 직렬화
    - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
    - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
 
-### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — 미구현)
+### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`·`M3.1` 구현 완료, `M3.2`~`M3.3` 미착수)
 
 1. **`M3.0` 무회귀 구조화 게이트**:
    - `ChaosEngineRegistry` + 4단계 `MeshPipeline` + `MeshProfileOverride` 이관 후 기존 전체 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal·packed golden SHA-256 완전 불변, 등록된 모든 혼돈 엔진에 대한 자동 `runVm`↔standalone 패리티 하네스 통과.
@@ -216,7 +216,9 @@ IR Bytecode → Compact Varint 직렬화
 2. **축 ① 시맨틱 & 패리티 (`M3.1`~`M3.3`)**:
    - **5개 랜덤 시드 × 전 기능 시맨틱 100% 통과**: `balanced`/`hardened`에서 엔진별 ISA 치환·키 블라인딩·`CombinatorSpine`·`InvertibleDag`·Kerckhoffs Judo 순수 연산 납치·동적 슈퍼오퍼·핸들러 MBA(`ADD_I32`/`SUB_I32`/`BIT_XOR` 한정)·fallthrough 병합 핸들러 전건 실행(`BigInt`, `-0`, `NaN`, `env-bridge`, `async/await`, `NodePool` LRU Wipe 포함).
    - **구조적 전단사 & 우회 불가 증명**: `InvertibleDag` Atom별 구조적 전단사 증명(2-adic T-함수는 **비트 단위 삼각 역산(최대 32스텝)**으로 검증하고 5-스텝 Newton은 프로토타입 증명 시에만 허용) + 경계값·10,000-벡터 양방향 왕복(`inv(fwd(x))===x && fwd(inv(y))===y`) + `CombinatorSpine` 정적 스텝 상한 + Kerckhoffs Judo 경계에서 **혼돈 홉을 우회하고 슬롯 배치(`π_A → π_B`)·점프 타깃만 복구해도 비즈니스 출력 자체가 틀어짐**을 테스트로 증명.
-   - **납치 2-pass 재어셈블 결정성 (`M3.2`)**: `HijackedEdgeOp` 확정 함수만 pass B에서 `IRPass`/`NodePass`를 재실행하고, pass A의 `edgeKey → 엔진` 강제 배정으로 동일 사이트·`CHAOS_JUMP` 타깃·`π_k`를 재현한다. 동일 seed 반복 시 pass A/B 선택과 최종 바이트가 100% 동일하고, 재계획 실패 시 pass A 결과로 원자적 폴백함을 단정한다(어셈블된 `node.code` 사후 절단 금지).
+   - **납치 2-pass 재어셈블 결정성 (`M3.2c`)**: `HijackedEdgeOp` 확정 함수만 pass B에서 `IRPass`/`NodePass`를 **원본 블록 id + op index** 기준으로 재실행하고, pass A의 `edgeKey → 엔진` 강제 배정(`forcedEdgeEngines`)으로 동일 사이트·`CHAOS_JUMP` 타깃·`π_k`를 재현한다. 동일 seed 반복 시 pass A/B 선택과 최종 바이트가 100% 동일하고, 재계획 실패 시 pass A 결과로 원자적 폴백함을 단정한다(어셈블된 `node.code` 사후 절단 금지). hot block·`try` 범위 후보는 0건이어야 한다.
+   - **엔진 3·4 프로토타입 게이트 (`M3.2a`/`M3.2b`)**: `CombinatorSpine`은 세 `SlotFile` 종류에서 레이아웃·`out32`를 재현하고 `MAX_REDUCTION_STEPS`를 넘지 않으며 힙 할당 `0`건이어야 한다. `InvertibleDag`는 Atom별 구조적 전단사 + 경계값·10,000-벡터 양방향 왕복 + T-함수 비트 단위 삼각 역산(≤32스텝)을 통과해야 한다.
+   - **`chaosPlans` 패리티 (`M3.2b`)**: `EmitRuntimeOptions.chaosPlans`로 주입한 `DagPlan`과 `VmRunOptions.chaosPlans`가 동일 엣지에서 같은 `out32`/슬롯을 내며, 와이어 v5에는 플랜 필드가 추가되지 않아야 한다.
    - **와이어 v5**: `version = 5` 왕복(참조 디코더 + standalone `_u`, `TAG_BLINDED_STRING = 8`(UTF-16)·`TAG_BLINDED_STRING_WTF8 = 9` 포함) 및 구버전(`v4` 이하) `RangeError` 거부. `fast` literal golden은 완전 불변이며, `fast` packed golden은 `M2.4` 선례와 동일하게 `M3.1`에서 1바이트 헤더(`4 → 5`)·`_u` 버전 검사(`!== 5`) 변경분만 반영해 1회 재고정한다(`0 B` 증가).
 3. **축 ② 성능·크기 (Standalone JS 벤치 경로 신설)**:
    - **Standalone JS 측정 경로 (`measureStandalonePreset`)**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행하므로 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정할 수 없다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가한다.

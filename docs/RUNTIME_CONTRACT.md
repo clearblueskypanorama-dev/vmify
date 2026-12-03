@@ -197,10 +197,10 @@ interface CallFrame {
 > 상세 데이터 모델·엔진 전이표·전단사 증명·와이어 포맷 v3는 [IR.md](./IR.md) §4.12 및 [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §2가 정본이다. 본 절은 혼돈 경계 실행이 지켜야 할 런타임 계약을 고정한다.
 
 1. **`INV-T1` 100% 동기 준수 (`GenPingPong-VM` 포함)**:
-   - Engine `0`(`BraidQuandle-VM`), Engine `1`(`MapQueue-VM`), Engine `2`(`GenPingPong-VM`)는 모두 **동기 트램펄린 루프 내부에서만** 완결된다.
+   - Engine `0`(`BraidQuandle-VM`), Engine `1`(`MapQueue-VM`), Engine `2`(`GenPingPong-VM`), `M3.2` Engine `3`(`CombinatorSpine`), Engine `4`(`InvertibleDag`)는 모두 **동기 트램펄린 루프 내부에서만** 완결된다.
    - `GenPingPong-VM`은 동기 `function*` 제너레이터의 `.next(v)` 호출만 사용하며, `async function*`·`Promise`·`queueMicrotask`를 일절 생성하지 않는다. 따라서 `isAsync === false` 함수에서도 마이크로태스크 삽입이 `0`건이다.
 2. **`P2-3` 교차 1회용 무상태(Ephemeral Per-Transition) 및 `salt16` Forward 결합 (`D9`, `P2-27`)**:
-   - 모든 혼돈 엔진의 작업 상태(브레이드 콴들 4-레인 `c[0..3]`, 임시 `Map` 큐, 지역 `function*` 제너레이터 인스턴스 쌍)는 `CHAOS_JUMP(edgeId, salt16)` 진입 시 홉 `0`의 16비트 피연산자를 `salt16 >>> 0`으로 zero-extend한 32비트 `salt`와 `ticket`으로부터 `s0 = (ticket ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`으로 새로 생성되고, `slots[]` 재배치와 `out32` 반환 직후 즉시 폐기된다.
+   - 모든 혼돈 엔진의 작업 상태(브레이드 콴들 4-레인 `c[0..3]`, 임시 `Map` 큐, 지역 `function*` 제너레이터 인스턴스 쌍, `CombinatorSpine`의 고정 `Int32Array` 힙, `InvertibleDag`의 `DagPlan`)는 `CHAOS_JUMP(edgeId, salt16)` 진입 시 홉 `0`의 16비트 피연산자를 `salt16 >>> 0`으로 zero-extend한 32비트 `salt`와 `ticket`으로부터 `s0 = (ticket ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`으로 새로 생성되고, `slots[]` 재배치와 `out32` 반환 직후 즉시 폐기된다. `DagPlan`은 빌드 불변 sidecar(`EmitRuntimeOptions.chaosPlans`/`VmRunOptions.chaosPlans`)로만 전달하며 와이어에 싣지 않는다.
    - 다중 홉에서는 중간 홉의 32비트 `out32`가 다음 홉의 `salt`로 연쇄 전달된다.
    - **Fallback 재합성 (`P2-24`, `P2-25`)**: 엔진 강등이 발생한 홉은 동일 `π_A → π_B`와 목표 `out32`를 유지한 채 새 엔진의 `prog`/`ticket`으로 재합성된다. 해당 홉의 `out32`가 다음 홉의 `salt`이므로 이후 홉의 `prog`/`ticket`은 바뀌지 않는다.
    - 모듈·노드·엔진 클로저에 호출 간/전이 간 가변 상태를 보존하는 것을 금지한다. 재귀, 네이티브 콜백 재진입, `Promise.all` 병렬 실행, `NodePool` LRU Wipe 및 재스폰에서 상태 간섭이 발생하지 않는다.
@@ -214,4 +214,4 @@ interface CallFrame {
 5. **단일 소스 & 두 런타임 패리티 (`D7`, `P2-13`, `P2-18`, `M3.0`/`M3.2` 확장)**:
    - 컴파일러 합성기와 `runVm`은 `packages/core/src/runtime/chaos/`의 **단일 TS 소스**를 공유하고, standalone emitter는 고정 `(engine, slots, ticket, salt, prog)` 벡터로 `emitter-parity.test.ts`에서 패리티를 잠근다.
    - `MapQueue-VM`은 §4.2에서 캡처한 `Map` 내장 메서드를 `.call`로 호출하고, 미사용 혼돈 엔진은 standalone 출력에서 트리셰이킹한다.
-   - **Phase 3 (`M3.0`/`M3.2`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)) 확장 계약**: 모든 혼돈 엔진은 `ChaosEnginePlugin` 1파일 디스크립터로 통합되어 자동 패리티 하네스의 검증을 받는다. `M3.2`에서 추가되는 `3: CombinatorSpine`(제로 할당 `Int32Array` 힙, 정적 스텝 상한)과 `4: InvertibleDag`(시드별 `DagPlan` 기반 JS AST 합성 + Kerckhoffs Judo 순수 `Int32` 연산 납치)도 `INV-T1` 100% 동기·무상태·비예외 범위 마스킹·`SlotFile` 보존 계약을 동일하게 준수한다.
+   - **Phase 3 (`M3.0`/`M3.2`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)) 확장 계약**: 모든 혼돈 엔진은 `ChaosEnginePlugin` 1파일 디스크립터로 통합되어 자동 패리티 하네스의 검증을 받는다. `M3.2`에서 추가되는 `3: CombinatorSpine`(제로 할당 `Int32Array` 힙, 정적 스텝 상한)과 `4: InvertibleDag`(시드별 `DagPlan` 기반 JS AST 합성 + Kerckhoffs Judo 순수 `Int32` 연산 납치)도 `INV-T1` 100% 동기·무상태·비예외 범위 마스킹·`SlotFile` 보존 계약을 동일하게 준수한다. `DagPlan`은 와이어 필드가 아니라 `chaosPlans` sidecar로 전달하며, `M3.2c`의 납치 후보는 IR에 존재하는 `ADD_I32`/`SUB_I32`/`BIT_XOR`로 한정한다(IR `ROTL` 없음).

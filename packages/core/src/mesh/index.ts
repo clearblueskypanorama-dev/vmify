@@ -5,5 +5,17 @@ export type {
   MeshPartitionOptions,
   MeshRewriteResult,
 } from './types.js';
+export {
+  ARCHETYPES,
+  ARCHETYPE_ID,
+  IR_ONLY_ARCHETYPE,
+  OP_ARCHETYPE,
+  TERMINATOR_ARCHETYPE,
+  archetypeId,
+  archetypeName,
+  opArchetype,
+  terminatorArchetype,
+  type Archetype,
+} from './archetypes.js';
 export { classifyHotCold, planMeshFunction, terminatorTargets } from './partition.js';
 export { rewriteMeshFunction } from './rewrite.js';

@@ -2,7 +2,7 @@
 
 - **상태**: 채택 (Accepted, Round 3 검토 `P2-1`~`P2-11` 반영)
 - **날짜**: 2026-12-02
-- **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [THREAT_MODEL.md](../THREAT_MODEL.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0002](./0002-mvp-backend-topology.md), [2026-12-02-phase2-design.md](../reviews/2026-12-02-phase2-design.md)
+- **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [THREAT_MODEL.md](../THREAT_MODEL.md), [BENCH_GATES.md](../BENCH_GATES.md), [CHAOS_CANOPY_IDEAS.md](../CHAOS_CANOPY_IDEAS.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0002](./0002-mvp-backend-topology.md), [2026-12-02-phase2-design.md](../reviews/2026-12-02-phase2-design.md)
 
 ---
 

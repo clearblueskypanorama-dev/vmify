@@ -8,6 +8,7 @@
 | 문서 | 역할 |
 | :--- | :--- |
 | [IDEA.md](./IDEA.md) | 원시 컨셉 & 유사 시스템 조사 기록 (보관용, 본 문서가 상위 기준) |
+| [CHAOS_CANOPY_IDEAS.md](./CHAOS_CANOPY_IDEAS.md) | 혼돈의 수풀(Chaos Canopy) 3축 아이디어 카탈로그 (초기 10선 트리아지 + 기괴한 계산 모델·JS 어두운 구석·LLM 인지 해킹 15선, 선별용) |
 | [CRITIQUE.md](./CRITIQUE.md) | 설계 비판 및 이슈 레지스터 (`C-1~2`, `H-1~4`, `M-1~3`, `L`, `D-1~5`, 후속 `N-1~12`) |
 | [RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) | **코드 착수 전 필수** — 1급 불변식(`INV-C1`, `INV-T1~T4`), 재진입 프레임 스택, 메타데이터·CSP·Wipe 계약 |
 | [IR.md](./IR.md) | **코드 착수 전 필수** — `ModuleIR`/`FunctionIR`, opcode 의미표(`ADD_ANY`/`ADD_I32`), `for(let)`/TDZ, `VmBackend` 인터페이스 |
@@ -17,7 +18,7 @@
 | [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 실측(런타임 코어·인코딩 확정, `ns/op` 기준선 및 전체 파이프라인 재측정) |
 | [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별 구현 결정 기록(INC/DEC, TDZ, 전역, 예외, async, 클래스, 이터레이터, 네이티브 콜백 등) |
 | `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 풀·2단계 서버 합성) |
-| `reviews/` | 라운드별 설계 검토 색인([README.md](./reviews/README.md)) 및 Round 3 검토([2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md): `P2-1`~`P2-9` 및 마일스톤 재정렬) |
+| `reviews/` | 라운드별 설계 검토 색인([README.md](./reviews/README.md)) 및 Round 3 검토([2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md): `P2-1`~`P2-11` 및 마일스톤 재정렬) |
 
 ---
 

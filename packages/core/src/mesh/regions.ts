@@ -8,10 +8,6 @@ import {
   type Archetype,
 } from './archetypes.js';
 
-const AWAIT_WEIGHT = 4;
-const MEMORY_WEIGHT = 2;
-const CONTROL_WEIGHT = 2;
-
 export interface MeshRegion {
   /** Dense region index in block-id order. */
   readonly id: number;
@@ -105,11 +101,15 @@ function stronglyConnected(blocks: readonly BasicBlock[]): number[][] {
 }
 
 function opWeight(name: string): number {
-  if (name === 'AWAIT') return AWAIT_WEIGHT;
+  // Plumbing opcodes appear in every role; they must not drown the signal.
+  if (name === 'CONST' || name === 'MOV' || name === 'LOAD_UNINIT' || name === 'CHECK_TDZ') {
+    return 0;
+  }
+  if (name === 'AWAIT') return 8;
   const archetype = opArchetype(name);
-  if (archetype === 'data') return MEMORY_WEIGHT;
-  if (archetype === 'control') return CONTROL_WEIGHT;
-  return 1;
+  if (archetype === 'data') return 3;
+  if (archetype === 'control') return 2;
+  return 2;
 }
 
 export function weighRegion(
@@ -123,7 +123,7 @@ export function weighRegion(
     if (block === undefined) continue;
     for (const op of block.ops) weights[opArchetype(op.op) ?? 'compute'] += opWeight(op.op);
     const terminator = terminatorArchetype(block.terminator.op);
-    weights[terminator] += terminator === 'async' ? AWAIT_WEIGHT : 1;
+    weights[terminator] += terminator === 'async' ? 8 : 0;
   }
   return weights;
 }

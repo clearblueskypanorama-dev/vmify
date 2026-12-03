@@ -1,9 +1,12 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
 import { validateProgram } from '../isa/validate.js';
+import { deriveSubSeed } from '../mutation/seed.js';
 import { planMeshFunction } from '../mesh/partition.js';
+import { collectFixedSlots, makePermutation, permuteCode } from '../mesh/permute.js';
 import { rewriteMeshFunction } from '../mesh/rewrite.js';
 import type { MeshNodeView, MeshPartitionOptions } from '../mesh/types.js';
 import { Assembler } from '../runtime/encode.js';
+import { computeDigestChain } from '../runtime/integrity.js';
 import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../runtime/types.js';
 import { collectUsedOpcodes } from '../runtime/used.js';
 import { countSlotReads, emitBlockWithSuperops, mineRegisterSuperoperators } from './superops.js';
@@ -64,23 +67,57 @@ export function compileModule(module: ModuleIR, options: CompileOptions = {}): V
 
 const PHASE1_SUPEROPS = ['JLT', 'JGT', 'JSEQ', 'JBITNZ', 'ADD_JMP', 'XOR_USHR', 'ROTL'] as const;
 
-export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions {}
+export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions, MeshSynthesisOptions {}
+
+/**
+ * Node-level transformations applied after assembly. `fast` leaves all three
+ * off; `balanced`/`hardened` turn them on from the preset.
+ */
+export interface MeshSynthesisOptions {
+  /** Assign each node an archetype engine id. */
+  engines?: boolean;
+  /** Apply a node-local slot permutation (`π_k`) to code operands. */
+  pi?: boolean;
+  /** Emit the `INV-C1` digest chain. */
+  integrity?: boolean;
+  /** Normalized 32-bit seed for permutations and digests. */
+  seed?: number;
+}
 
 /**
  * Compiles a module with a per-function mesh partition. The default path
- * (`compileModule`) stays single-node until M2.2 wires presets to this entry.
+ * (`compileModule`) stays single-node; the preset path passes `archetypes`
+ * plus the synthesis switches.
  */
 export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions = {}): VmProgram {
   const fuse = options.fuse ?? true;
   const enabled = fuse ? new Set<string>(PHASE1_SUPEROPS) : new Set<string>();
+  const synthesis: MeshSynthesisOptions = {
+    ...(options.engines !== undefined ? { engines: options.engines } : {}),
+    ...(options.pi !== undefined ? { pi: options.pi } : {}),
+    ...(options.integrity !== undefined ? { integrity: options.integrity } : {}),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+  };
   const functions = module.functions.map((fn) => {
     const plan = planMeshFunction(fn, {
       ...(options.nodeCount !== undefined ? { nodeCount: options.nodeCount } : {}),
       ...(options.classify !== undefined ? { classify: options.classify } : {}),
+      ...(options.archetypes !== undefined ? { archetypes: options.archetypes } : {}),
     });
-    if (plan.nodeCount <= 1) return compileFunction(module, fn, enabled);
+    if (plan.nodeCount <= 1) {
+      const compiled = compileFunction(module, fn, enabled);
+      if (synthesis.engines !== true) return compiled;
+      return { ...compiled, engine: plan.nodeArchetypes?.[0] ?? 0 };
+    }
     const rewritten = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
-    return compileMeshFunction(module, fn, rewritten.nodes, enabled);
+    return compileMeshFunction(
+      module,
+      fn,
+      rewritten.nodes,
+      enabled,
+      synthesis,
+      plan.nodeArchetypes,
+    );
   });
   if (options.validate !== false) validateOrThrow(functions, 'mesh backend');
   return { functions };
@@ -249,6 +286,8 @@ function compileMeshFunction(
   fn: FunctionIR,
   views: readonly MeshNodeView[],
   enabledSuperops: ReadonlySet<string>,
+  synthesis: MeshSynthesisOptions = {},
+  nodeArchetypes?: readonly number[],
 ): VmFunction {
   if (views.length === 0) throw new Error(`mesh: function ${String(fn.id)} has no nodes`);
   const assemblers = views.map(
@@ -333,7 +372,7 @@ function compileMeshFunction(
     assembler.resolveMeshTargets((node, label) => assemblers[node]?.offsetOf(label));
   });
   const assembled = assemblers.map((assembler) => assembler.finish());
-  const nodeCodes: VmNodeCode[] = assembled.map((code, nodeIndex) => ({
+  let nodeCodes: VmNodeCode[] = assembled.map((code, nodeIndex) => ({
     nodeId: nodeIndex,
     code: code.code,
     consts: code.consts,
@@ -343,9 +382,49 @@ function compileMeshFunction(
     })),
     handlers: handlersByNode[nodeIndex]!,
   }));
+
+  if (synthesis.pi === true) {
+    const fixed = collectFixedSlots(
+      nodeCodes.map((node) => node.code),
+      fn.localCount,
+    );
+    const permutations = nodeCodes.map((_, index) =>
+      makePermutation(fn.localCount, fixed, deriveSubSeed(synthesis.seed ?? 0, `pi:${String(fn.id)}:${String(index)}`)),
+    );
+    nodeCodes = nodeCodes.map((node, index) => {
+      const permutation = permutations[index]!;
+      return {
+        ...node,
+        code: permuteCode(node.code, permutation),
+        permutation,
+        handlers: node.handlers.map((handler) => {
+          if (handler.catchSlot === null) return handler;
+          // The catch block reads the slot in its own node's layout.
+          const target = handler.catchNode ?? index;
+          const physical = permutations[target]?.[handler.catchSlot] ?? handler.catchSlot;
+          return { ...handler, catchSlot: physical };
+        }),
+      };
+    });
+  }
+
+  if (synthesis.engines === true && nodeArchetypes !== undefined) {
+    nodeCodes = nodeCodes.map((node, index) => ({
+      ...node,
+      engine: nodeArchetypes[index] ?? 0,
+    }));
+  }
+
+  if (synthesis.integrity === true) {
+    const digests = computeDigestChain(nodeCodes);
+    nodeCodes = nodeCodes.map((node, index) => ({ ...node, digest: digests[index]! }));
+  }
+
   const entry = nodeCodes[0]!;
   return {
     ...assembled[0]!,
+    code: entry.code,
+    consts: entry.consts,
     blocks: entry.blocks,
     handlers: entry.handlers,
     nodes: nodeCodes,

@@ -37,7 +37,9 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
   if (features.hasMesh) {
     add(
       Op.MESH_JUMP,
-      'const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd]; f.nd = nd; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;',
+      `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd];
+       ${features.hasPermutation ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;' : ''}
+       f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
     );
   }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
@@ -294,14 +296,11 @@ function emitAnyValues(add: Add, features: RuntimeFeatures): void {
   add(Op.IN, 's[c[pc+1]] = Reflect.has(s[c[pc+3]], s[c[pc+2]]); pc += 4;');
 }
 
-/** Builds only the arms this program needs (handler tree-shaking). */
-export function buildOpcodeCases(
-  used: ReadonlySet<number>,
-  features: RuntimeFeatures,
-): string[] {
-  const arms: string[] = [];
+/** Builds every arm in ISA order; callers filter by reachability. */
+export function buildOpcodeArmMap(features: RuntimeFeatures): Map<number, string> {
+  const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
-    if (used.has(opcode)) arms.push(`case ${String(opcode)}: { ${body} break; }`);
+    if (!arms.has(opcode)) arms.set(opcode, `case ${String(opcode)}: { ${body} break; }`);
   };
   emitArithmetic(add);
   emitControlFlow(add, features);
@@ -310,5 +309,17 @@ export function buildOpcodeCases(
   emitClasses(add, features);
   emitFrames(add, features);
   emitAnyValues(add, features);
+  return arms;
+}
+
+/** Builds only the arms this program needs (handler tree-shaking). */
+export function buildOpcodeCases(
+  used: ReadonlySet<number>,
+  features: RuntimeFeatures,
+): string[] {
+  const arms: string[] = [];
+  for (const [opcode, arm] of buildOpcodeArmMap(features)) {
+    if (used.has(opcode)) arms.push(arm);
+  }
   return arms;
 }

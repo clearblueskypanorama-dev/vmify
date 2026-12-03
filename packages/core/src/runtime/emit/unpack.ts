@@ -27,9 +27,9 @@ export function emitUnpackDecoder(compressed: boolean): string[] {
     '    const rcode = () => { const n = rv(), a = new Uint16Array(n); for (let i = 0; i < n; i++) a[i] = rv(); return a; };',
     '    const rb = () => { const n = rv(); if (n === 0) return void 0; const a = []; for (let i = 0; i < n; i++) a.push([rv(), rv()]); return a; };',
     '    const rh = () => { const n = rv(); if (n === 0) return void 0; const a = []; for (let i = 0; i < n; i++) { const e = [rv(), rv(), rv(), rv() - 1]; const cn = rv(); if (cn) e.push(cn - 1); a.push(e); } return a; };',
-    '    const rn = () => { const o = { c: rcode(), k: rc() }; const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; return o; };',
-    '    const rf = () => { const s = rv(), pa = rv(), un = rv(), u = []; for (let i = 0; i < un; i++) u.push(rv()); const fl = src[p++]; const o = { s, p: pa }; if (u.length) o.u = u; if (fl & 4) { const nn = rv(), ns = []; for (let i = 0; i < nn; i++) ns.push(rn()); o.n = ns; o.c = ns[0].c; o.k = ns[0].k; if (ns[0].b) o.b = ns[0].b; if (ns[0].h) o.h = ns[0].h; } else { o.c = rcode(); o.k = rc(); const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; } if (fl & 1) o.a = 1; if (fl & 2) o.w = 1; return o; };',
-    '    if (rv() !== 1) throw new RangeError("unsupported packed version");',
+    '    const rn = () => { const o = { c: rcode(), k: rc() }; const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; const f = src[p++]; if (f & 1) o.e = rv(); if (f & 2) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; } if (f & 4) o.d = rv(); return o; };',
+    '    const rf = () => { const s = rv(), pa = rv(), un = rv(), u = []; for (let i = 0; i < un; i++) u.push(rv()); const fl = src[p++]; const o = { s, p: pa }; if (u.length) o.u = u; if (fl & 8) o.e = rv(); if (fl & 4) { const nn = rv(), ns = []; for (let i = 0; i < nn; i++) ns.push(rn()); o.n = ns; o.c = ns[0].c; o.k = ns[0].k; if (ns[0].b) o.b = ns[0].b; if (ns[0].h) o.h = ns[0].h; } else { o.c = rcode(); o.k = rc(); const b = rb(); if (b) o.b = b; const h = rh(); if (h) o.h = h; } if (fl & 1) o.a = 1; if (fl & 2) o.w = 1; return o; };',
+    '    if (rv() !== 2) throw new RangeError("unsupported packed version");',
     '    const fc = rv(), fs = []; for (let i = 0; i < fc; i++) fs.push(rf()); return fs;',
     '  };',
   );

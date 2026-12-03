@@ -7,7 +7,11 @@ import type {
 } from '../runtime/types.js';
 import { ByteReader, ByteWriter } from './bytes.js';
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
+
+const NODE_FLAG_ENGINE = 1;
+const NODE_FLAG_PERMUTATION = 2;
+const NODE_FLAG_DIGEST = 4;
 
 const TAG_UNDEFINED = 0;
 const TAG_NULL = 1;
@@ -21,6 +25,7 @@ const TAG_REGEXP = 7;
 const FLAG_ASYNC = 1;
 const FLAG_ARROW = 2;
 const FLAG_NODES = 4;
+const FLAG_ENGINE = 8;
 
 function writeCode(writer: ByteWriter, code: Uint16Array): void {
   writer.varint(code.length);
@@ -158,6 +163,17 @@ function writeNode(writer: ByteWriter, node: VmNodeCode): void {
   writeConsts(writer, node.consts);
   writeBlocks(writer, node.blocks);
   writeHandlers(writer, node.handlers);
+  let flags = 0;
+  if (node.engine !== undefined) flags |= NODE_FLAG_ENGINE;
+  if (node.permutation !== undefined) flags |= NODE_FLAG_PERMUTATION;
+  if (node.digest !== undefined) flags |= NODE_FLAG_DIGEST;
+  writer.u8(flags);
+  if (node.engine !== undefined) writer.varint(node.engine);
+  if (node.permutation !== undefined) {
+    writer.varint(node.permutation.length);
+    for (const slot of node.permutation) writer.varint(slot);
+  }
+  if (node.digest !== undefined) writer.varint(node.digest);
 }
 
 function readNode(reader: ByteReader): VmNodeCode {
@@ -165,7 +181,26 @@ function readNode(reader: ByteReader): VmNodeCode {
   const consts = readConsts(reader);
   const blocks = readBlocks(reader) ?? [];
   const handlers = readHandlers(reader) ?? [];
-  return { nodeId: 0, code, consts, blocks, handlers };
+  const flags = reader.u8();
+  const engine = (flags & NODE_FLAG_ENGINE) !== 0 ? reader.varint() : undefined;
+  let permutation: number[] | undefined;
+  if ((flags & NODE_FLAG_PERMUTATION) !== 0) {
+    const length = reader.varint();
+    if (length > reader.remaining) throw new RangeError('packed permutation is truncated');
+    permutation = [];
+    for (let i = 0; i < length; i++) permutation.push(reader.varint());
+  }
+  const digest = (flags & NODE_FLAG_DIGEST) !== 0 ? reader.varint() : undefined;
+  return {
+    nodeId: 0,
+    code,
+    consts,
+    blocks,
+    handlers,
+    ...(engine === undefined ? {} : { engine }),
+    ...(permutation === undefined ? {} : { permutation }),
+    ...(digest === undefined ? {} : { digest }),
+  };
 }
 
 function writeFunction(writer: ByteWriter, fn: VmFunction): void {
@@ -179,7 +214,9 @@ function writeFunction(writer: ByteWriter, fn: VmFunction): void {
   if (fn.isAsync === true) flags |= FLAG_ASYNC;
   if (fn.isArrow === true) flags |= FLAG_ARROW;
   if (hasNodes) flags |= FLAG_NODES;
+  if (fn.engine !== undefined) flags |= FLAG_ENGINE;
   writer.u8(flags);
+  if (fn.engine !== undefined) writer.varint(fn.engine);
 
   if (hasNodes) {
     writer.varint(fn.nodes!.length);
@@ -207,6 +244,7 @@ function readFunction(reader: ByteReader): VmFunction {
     capturedSlots,
     isAsync: (flags & FLAG_ASYNC) !== 0,
     isArrow: (flags & FLAG_ARROW) !== 0,
+    ...((flags & FLAG_ENGINE) !== 0 ? { engine: reader.varint() } : {}),
   };
 
   if ((flags & FLAG_NODES) !== 0) {

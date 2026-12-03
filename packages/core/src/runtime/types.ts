@@ -21,6 +21,15 @@ export interface VmNodeCode {
   readonly blocks: readonly VmBlockStart[];
   /** Catch handlers whose try ranges live in this node. */
   readonly handlers: readonly VmHandler[];
+  /** Archetype engine id (M2.2); absent means the unified engine (id 0). */
+  readonly engine?: number;
+  /**
+   * `π_k` in logical-to-physical slot space. Present only when presets enable
+   * slot permutation; code operands in this node are already physical.
+   */
+  readonly permutation?: readonly number[];
+  /** `INV-C1` chained digest for this node. */
+  readonly digest?: number;
 }
 
 export interface VmFunction {
@@ -41,6 +50,8 @@ export interface VmFunction {
    * split; absent for Phase 1 single-node output.
    */
   nodes?: readonly VmNodeCode[];
+  /** Archetype engine id for a single-node function (mesh nodes carry their own). */
+  engine?: number;
   /** True when calls run on a resumable async execution. */
   isAsync?: boolean;
   /** True for arrow functions, which use the `this` captured at creation. */

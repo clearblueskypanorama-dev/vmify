@@ -54,6 +54,11 @@ export function serializeFunction(fn: VmFunction): string {
             `c:new Uint16Array([${Array.from(node.code).join(',')}])`,
             `k:[${node.consts.map(serializeConst).join(',')}]`,
           ];
+          if (node.engine !== undefined) nodeFields.push(`e:${String(node.engine)}`);
+          if (node.permutation !== undefined) {
+            nodeFields.push(`y:[${node.permutation.join(',')}]`);
+          }
+          if (node.digest !== undefined) nodeFields.push(`d:${String(node.digest)}`);
           if (node.blocks.length > 0) nodeFields.push(serializeBlocks(node.blocks));
           if (node.handlers.length > 0) nodeFields.push(serializeHandlers(node.handlers));
           return `{${nodeFields.join(',')}}`;
@@ -71,5 +76,6 @@ export function serializeFunction(fn: VmFunction): string {
   }
   if (fn.isAsync === true) fields.push('a:1');
   if (fn.isArrow === true) fields.push('w:1');
+  if (fn.engine !== undefined) fields.push(`e:${String(fn.engine)}`);
   return `{${fields.join(',')}}`;
 }

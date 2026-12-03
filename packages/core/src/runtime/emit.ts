@@ -1,13 +1,18 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
 import type { PackedProgram } from '../pack/index.js';
-import { detectRuntimeFeatures } from './features.js';
-import { buildOpcodeCases } from './emit/cases.js';
-import { emitAsyncSupport, emitEntryPoint, emitFrame } from './emit/frame.js';
+import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
+import { buildOpcodeArmMap, buildOpcodeCases } from './emit/cases.js';
+import {
+  emitAsyncSupport,
+  emitEntryPoint,
+  emitFrame,
+  type EngineCases,
+} from './emit/frame.js';
 import { emitPrelude } from './emit/prelude.js';
 import { serializeFunction } from './emit/serialize.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import type { VmProgram } from './types.js';
-import { collectUsedOpcodes } from './used.js';
+import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
   /** Runtime function name invoked by stubs/entry. Default: '__vmify_run'. */
@@ -39,6 +44,7 @@ export function emitStandaloneRuntime(
   const maxCallDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
   const used = collectUsedOpcodes(program);
   const features = detectRuntimeFeatures(program, used);
+  const engines = collectEngineCases(program, features);
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
@@ -51,11 +57,79 @@ export function emitStandaloneRuntime(
     lines.push(`  const _P = [${program.functions.map(serializeFunction).join(',')}];`);
   }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
+  if (features.hasIntegrity) {
+    lines.push('  const _V = new Uint8Array(_P.length);');
+    lines.push('  const _vf = (id) => {');
+    lines.push('    const n = _P[id].n; let h = 2166136261;');
+    lines.push('    for (let k = 0; k < n.length; k++) {');
+    lines.push('      const nd = n[k];');
+    lines.push('      h = Math.imul((h ^ (nd.e | 0)) >>> 0, 16777619) >>> 0;');
+    lines.push('      h = Math.imul((h ^ nd.c.length) >>> 0, 16777619) >>> 0;');
+    lines.push(
+      '      for (let i = 0; i < nd.c.length; i++) h = Math.imul((h ^ nd.c[i]) >>> 0, 16777619) >>> 0;',
+    );
+    lines.push('      const y = nd.y;');
+    lines.push(
+      '      h = Math.imul((h ^ (y === void 0 ? 0 : y.length)) >>> 0, 16777619) >>> 0;',
+    );
+    lines.push(
+      '      if (y !== void 0) for (let i = 0; i < y.length; i++) h = Math.imul((h ^ y[i]) >>> 0, 16777619) >>> 0;',
+    );
+    lines.push(
+      '      if (nd.d !== void 0 && nd.d !== h) throw new RangeError("vmify: mesh node integrity check failed");',
+    );
+    lines.push('    }');
+    lines.push('    _V[id] = 1;');
+    lines.push('  };');
+  }
   lines.push(...emitPrelude(features));
-  lines.push(...emitFrame(features, buildOpcodeCases(used, features)));
+  lines.push(
+    ...emitFrame(
+      features,
+      engines === undefined
+        ? { cases: buildOpcodeCases(used, features) }
+        : { engines },
+    ),
+  );
   lines.push(...emitAsyncSupport(features));
   lines.push(...emitEntryPoint(features));
   lines.push('})();');
 
   return lines.join('\n');
+}
+
+/**
+ * Groups reachable opcodes by archetype engine. Single-node functions (small
+ * helpers and fallbacks) feed engine 0 so their handlers stay reachable.
+ */
+function collectEngineCases(
+  program: VmProgram,
+  features: RuntimeFeatures,
+): EngineCases[] | undefined {
+  if (!features.hasEngines) return undefined;
+  const sets = new Map<number, Set<number>>();
+  const add = (engine: number, code: Uint16Array): void => {
+    let set = sets.get(engine);
+    if (set === undefined) {
+      set = new Set<number>();
+      sets.set(engine, set);
+    }
+    usedOpcodesOfCode(code, set);
+  };
+  for (const fn of program.functions) {
+    if (fn.nodes !== undefined && fn.nodes.length > 0) {
+      for (const node of fn.nodes) add(node.engine ?? 0, node.code);
+    } else {
+      add(fn.engine ?? 0, fn.code);
+    }
+  }
+  const arms = buildOpcodeArmMap(features);
+  return [...sets.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([id, opcodes]) => ({
+      id,
+      arms: [...arms.entries()]
+        .filter(([opcode]) => opcodes.has(opcode))
+        .map(([, arm]) => arm),
+    }));
 }

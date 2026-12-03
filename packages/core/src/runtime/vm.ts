@@ -12,7 +12,9 @@ import {
   toNumeric,
 } from './coerce.js';
 import { assertNever, blockIdAt, handlerAt, totalInstructions } from './handlers.js';
+import { verifyProgramIntegrity } from './integrity.js';
 import { Op, type Opcode } from './isa.js';
+import { remapSlots } from './slots.js';
 import {
   TDZ,
   type AsyncCapability,
@@ -109,6 +111,7 @@ function invokeClosure(
   thisArg: unknown,
 ): unknown {
   const context = meta.context;
+  verifyProgramIntegrity(context.program);
   const fn = context.program.functions[meta.fnId];
   if (fn === undefined) {
     throw new RangeError(`Unknown function id ${String(meta.fnId)}`);
@@ -132,6 +135,7 @@ export function runVm(
   args: readonly unknown[] = [],
   options: VmRunOptions = {},
 ): unknown {
+  verifyProgramIntegrity(program);
   const context: RuntimeContext = {
     program,
     maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
@@ -179,14 +183,16 @@ function makeFrame(
             ? new Array<number>(fn.slotCount).fill(0)
             : new Array<unknown>(fn.slotCount).fill(undefined);
   const copied = Math.min(fnArgs.length, fn.paramCount);
+  const entry = fn.nodes?.[0];
+  const permutation = entry?.permutation;
   for (let i = 0; i < copied; i++) {
-    slots[i] = fnArgs[i]!;
+    slots[permutation === undefined ? i : permutation[i]!] = fnArgs[i]!;
   }
   const installed = Math.min(cells.length, fn.capturedSlots.length);
   for (let i = 0; i < installed; i++) {
-    slots[fn.capturedSlots[i]!] = cells[i];
+    const logical = fn.capturedSlots[i]!;
+    slots[permutation === undefined ? logical : permutation[logical]!] = cells[i];
   }
-  const entry = fn.nodes?.[0];
   return {
     fn,
     nodeIndex: 0,
@@ -252,6 +258,12 @@ function drive(
     const node = target.fn.nodes?.[index];
     if (node === undefined) {
       throw new RangeError(`Unknown mesh node ${String(index)}`);
+    }
+    const previous = target.fn.nodes?.[target.nodeIndex];
+    const remapped = remapSlots(target.slots, previous?.permutation, node.permutation);
+    if (remapped !== target.slots) {
+      target.slots = remapped;
+      slots = remapped;
     }
     target.nodeIndex = index;
     target.code = node.code;
@@ -1152,10 +1164,10 @@ function drive(
         const handler =
           blockId === undefined ? undefined : handlerAt(frame.fn, frame.nodeIndex, blockId);
         if (handler !== undefined) {
-          if (handler.catchSlot !== null) slots[handler.catchSlot] = thrown;
           if (handler.catchNode !== undefined && handler.catchNode !== frame.nodeIndex) {
             switchNode(frame, handler.catchNode);
           }
+          if (handler.catchSlot !== null) slots[handler.catchSlot] = thrown;
           pc = handler.catchOffset;
           break;
         }

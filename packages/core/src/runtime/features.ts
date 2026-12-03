@@ -1,5 +1,5 @@
 import { Op } from '../isa/spec.js';
-import type { VmProgram } from './types.js';
+import type { VmNodeCode, VmProgram } from './types.js';
 
 /**
  * What the standalone runtime has to include for a program. One value object
@@ -10,6 +10,9 @@ export interface RuntimeFeatures {
   readonly hasAsync: boolean;
   readonly hasMesh: boolean;
   readonly hasHandlers: boolean;
+  readonly hasEngines: boolean;
+  readonly hasPermutation: boolean;
+  readonly hasIntegrity: boolean;
   readonly needsClass: boolean;
   readonly needsClosures: boolean;
   readonly needsArgs: boolean;
@@ -36,6 +39,15 @@ export function detectRuntimeFeatures(
       (fn.handlers?.length ?? 0) > 0 ||
       (fn.nodes?.some((node) => node.handlers.length > 0) ?? false),
   );
+  const nodesOf = (): VmNodeCode[] =>
+    program.functions.flatMap((fn) => (fn.nodes === undefined ? [] : [...fn.nodes]));
+  const hasEngines = program.functions.some(
+    (fn) => fn.engine !== undefined || (fn.nodes?.some((node) => node.engine !== undefined) ?? false),
+  );
+  const hasPermutation = nodesOf().some(
+    (node) => node.permutation !== undefined && node.permutation.length > 0,
+  );
+  const hasIntegrity = nodesOf().some((node) => node.digest !== undefined);
   const needsClass = hasAny(used, [
     Op.MAKE_CLASS,
     Op.GET_SUPER,
@@ -69,6 +81,9 @@ export function detectRuntimeFeatures(
     hasAsync,
     hasMesh,
     hasHandlers,
+    hasEngines,
+    hasPermutation,
+    hasIntegrity,
     needsClass,
     needsClosures,
     needsArgs,

@@ -1,20 +1,50 @@
 import type { RuntimeFeatures } from '../features.js';
 
+export interface EngineCases {
+  readonly id: number;
+  readonly arms: readonly string[];
+}
+
+export interface FrameEmitOptions {
+  /** Unified engine arms, used by `fast` and non-preset meshes. */
+  readonly cases?: readonly string[];
+  /** One entry per archetype engine present in the program. */
+  readonly engines?: readonly EngineCases[];
+}
+
 /** Frame construction plus the threaded dispatch loop. */
-export function emitFrame(features: RuntimeFeatures, cases: readonly string[]): string[] {
-  const { hasAsync, hasMesh, hasHandlers } = features;
+export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions): string[] {
+  const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, hasIntegrity } = features;
   const lines: string[] = [];
+
+  if (hasPermutation) {
+    lines.push(
+      '  const _mv = (s, a, b, n) => { if (a === void 0 || b === void 0 || a === b) return s; const o = new Array(n); for (let i = 0; i < n; i++) o[b[i]] = s[a[i]]; return o; };',
+    );
+  }
 
   lines.push('  const _mf = (id, a, rd, tv, cells, ct, hm, cc) => {');
   lines.push('    const fn = _P[id], g = fn.n ? fn.n[0] : fn;');
+  if (hasIntegrity) lines.push('    if (fn.n !== void 0 && _V[id] === 0) _vf(id);');
   lines.push('    const sl = new Array(fn.s).fill(void 0);');
   lines.push('    const cp = Math.min(a.length, fn.p);');
-  lines.push('    for (let i = 0; i < cp; i++) sl[i] = a[i];');
-  lines.push('    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) sl[fn.u[i]] = cells[i];');
+  if (hasPermutation) {
+    lines.push('    const q = g.y;');
+    lines.push('    for (let i = 0; i < cp; i++) sl[q ? q[i] : i] = a[i];');
+    lines.push(
+      '    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) { const u = fn.u[i]; sl[q ? q[u] : u] = cells[i]; }',
+    );
+  } else {
+    lines.push('    for (let i = 0; i < cp; i++) sl[i] = a[i];');
+    lines.push(
+      '    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) sl[fn.u[i]] = cells[i];',
+    );
+  }
   lines.push(
-    `    return { fn, sl, pc: 0, c: g.c, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''} };`,
+    `    return { fn, sl, pc: 0, c: g.c, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''} };`,
   );
   lines.push('  };');
+
   lines.push('  const _dr = (ctx, ex, pt) => {');
   lines.push('    const fs = ex.fs;');
   lines.push('    const enter = (id, a, rd, tv, cells, ct, hm, cc) => {');
@@ -30,23 +60,51 @@ export function emitFrame(features: RuntimeFeatures, cases: readonly string[]): 
     }
   }
   lines.push('        for (;;) {');
-  lines.push('          switch (c[pc]) {');
-  for (const arm of cases) {
-    lines.push(`            ${arm}`);
+  if (options.engines !== undefined) {
+    lines.push('          const _z = f.en | 0, _f0 = f, _n0 = f.nd | 0;');
+    options.engines.forEach((engine, index) => {
+      const head = index === 0 ? 'if' : 'else if';
+      lines.push(`          ${head} (_z === ${String(engine.id)}) {`);
+      lines.push('            for (;;) {');
+      lines.push('              switch (c[pc]) {');
+      for (const arm of engine.arms) lines.push(`                ${arm}`);
+      lines.push('                default: throw new RangeError("Bad op " + c[pc]);');
+      lines.push('              }');
+      lines.push('              if (f !== _f0 || (f.nd | 0) !== _n0) break;');
+      lines.push('            }');
+      lines.push('          }');
+    });
+    lines.push('          else { throw new RangeError("Bad engine " + _z); }');
+  } else {
+    lines.push('          switch (c[pc]) {');
+    for (const arm of options.cases ?? []) lines.push(`            ${arm}`);
+    lines.push('            default: throw new RangeError("Bad op " + c[pc]);');
+    lines.push('          }');
   }
-  lines.push('            default: throw new RangeError("Bad op " + c[pc]);');
-  lines.push('          }');
   lines.push('        }');
   if (hasHandlers || hasAsync) {
     lines.push('      } catch (e) {');
     lines.push('        for (;;) {');
     if (hasHandlers) {
       if (hasMesh) {
-        lines.push('          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);');
-        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; f.nd = nd; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; } pc = h[2]; break; }');
+        lines.push(
+          '          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);',
+        );
+        const remap =
+          hasPermutation
+            ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
+            : '';
+        const engine = hasEngines ? 'f.en = nn.e | 0;' : '';
+        lines.push(
+          `          if (h !== void 0) { if (h[4] !== void 0) { const nd = h[4], nn = f.fn.n[nd]; ${remap} f.nd = nd; ${engine} f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; } if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }`,
+        );
       } else {
-        lines.push('          const bid = _bi(f.fn, pc), h = bid === void 0 ? void 0 : _ha(f.fn, bid);');
-        lines.push('          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }');
+        lines.push(
+          '          const bid = _bi(f.fn, pc), h = bid === void 0 ? void 0 : _ha(f.fn, bid);',
+        );
+        lines.push(
+          '          if (h !== void 0) { if (h[3] >= 0) s[h[3]] = e; pc = h[2]; break; }',
+        );
       }
     }
     lines.push('          fs.pop();');

@@ -294,6 +294,11 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **`chaos`**: `varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`.
 - **선택 필드 이력**: `engine`/`π`/`digest`는 `M2.2`, `chaos[]`는 `M2.3`, `nodeFlags` bit3 `sealed`는 `M2.4`에서 추가됐다. 모두 v4의 선택 필드이며, 없으면 이전 의미로 해석한다.
 - **리더 형태 차이**: `deserializeProgram`은 `isAsync: false`/`isArrow: false`/`blocks: []`/`handlers: []`를 항상 채우고, standalone `_u`는 해당 optional 필드를 생략한다. 동작 계약은 동일하며 기준은 어디까지나 와이어 바이트다.
+- **리더 방어 범위 (E — 후속 결정)**: 현재 packed 페이로드는 **빌드 시 생성되어 번들에 포함되는 신뢰된 산출물**로 가정한다. 따라서 번들 자체를 변조할 수 있는 공격자는 디코더를 우회할 수 있으므로 이 항목은 현 위협 모델의 범위 밖이다. 다만 두 리더의 방어 수준은 다르다.
+  - `deserializeProgram`: 잘린 varint/코드/블록/핸들러/상수/카오스 테이블과 trailing byte를 `RangeError`로 거부하고, `base64Decode`는 잘못된 문자를 거부한다.
+  - standalone `_u`: `remaining` 개념이 없어 범위를 벗어난 `src[p++]`를 `undefined`(비트 연산 시 0)로 진행하고, trailing byte를 무시하며, Base64의 잘못된 문자를 63으로 매핑한다. 길이 필드가 큰 절단 입력에서는 늦게 `Bad op`/`RangeError`로 실패하거나 메타데이터가 어긋난 채 실행될 수 있다.
+  - `INV-C1`(`_vf`)은 메쉬 노드의 `code`/`permutation` 변조를 첫 활성화 시 잡지만, `slotCount`·핸들러·상수 같은 함수 메타데이터는 해시에 포함하지 않으며 `fast`는 digest 자체가 없다.
+  - **보류 결정**: emitted 리더에 최소 bounds/trailing 검사를 추가할지, `INV-C1` 범위를 메타데이터까지 넓힐지는 `fast`/`balanced` 크기 게이트와의 트레이드오프를 보고 별도로 결정한다. 그때까지 신뢰할 수 없는 출처의 packed 페이로드 주입은 지원하지 않는다.
 - **Pre-1.0 단일 버전 정책 (`M2.4` 확정)**: 프로덕션 1.0 이전에는 패커 와이어 포맷의 구버전 하위 호환을 유지하지 않는다. `M2.4`부터 라이터·리더 모두 **단일 현행 버전(`version = 4`)**만 쓰며(`version !== 4` → `RangeError`), 구버전(v2/v3) 분기는 제거한다. 단, standalone 디코더 `_u`의 선택 필드 헬퍼(`rq`, `l:1` 등)는 `fast` 크기 보존을 위해 기능 플래그별로 계속 트리셰이킹한다.
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.

@@ -507,9 +507,9 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 > - `D17` 실측(seed 1 vs 2): `balanced`(`nodeCount=3`) 실링 50.3%(커버리지 100%)·`ticket` 47.7%·`prog` 4/4, `hardened`(`nodeCount=4`) 실링 50.0%(커버리지 100%)·`ticket` 51.2%·`prog` 8/8. 하한 40%/30%를 그대로 확정한다. 평문 프로퍼티 키 노출 기준선(`mode: 'full'` + `packaging: 'literal'`)은 `KEY_EXPOSURE_BASELINES`에 고정하고 `exposed ⊆ baseline` 단방향 가드로 단정한다.
 > - `synthesizeFromIR` 20시드 `p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`(이 개발 머신, 20회 워밍업 후).
 
-### 4.15 `G-2.5` StackBackend 노드 계약 (`D18`~`D23` 설계 확정, 미구현)
+### 4.15 `G-2.5` StackBackend 노드 계약 (`D18`~`D23` — 보류 / Deferred)
 
-> **상태**: 설계 확정 — **구현 미착수**. 상세 근거와 대안은 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)을 따른다. 이 절의 수치는 구현 커밋에서 `OPS`·아키타입 테이블과 함께 갱신한다.
+> **상태**: **보류 (Deferred, 2026-12-03)** — 교과서적 스택 서브 ISA 9종(`D19`~`D23`)과 블록 로컬 스택 스케줄러는 영구 유지보수 비용 대비 보안·AI 저항성 편익이 낮아 Phase 2.5 단독 구현을 보류하고 **Phase 3(`G-3`)로 직행**한다. `D18`의 노드 단위 리라이트 경계만 Phase 3(`M3.1` 노드별 ISA LUT·키/문자열 블라인딩 등)의 기반으로 흡수한다. 아래 설계 명세는 재검토 시 참고 기록으로 보존한다([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)).
 
 1. **백엔드 경계 (`D18`)**: `compileMeshFunction`은 노드별로 `VmBackend`를 선택하고, `NodeRewriteContext`에 전체 함수 CFG의 `hotBlocks`와 `slotReads`(`countSlotReads(plan.fn)`)를 함께 전달한다. `hotBlocks`는 **리라이트 전 함수 전역 원본 블록 id**이며 `MeshNodeView.localToGlobal`로 노드 블록을 매핑해 판정하고, `slotReads`는 **π 적용 전 논리 슬롯 id**다. 현 `MeshFunctionPlan`은 hot set을 반환하지 않으므로 `planMeshFunction`/`MeshFunctionPlan` 확장 또는 `computeLoopDepths` 결과 전달이 필요하다. 백엔드가 반환한 노드 로컬 `FunctionIR`을 공유 `Assembler`로 조립하며, 스택 백엔드가 리라이트한 노드는 `emitBlocks`에서 레지스터 peephole `superops`를 건너뛴다(`reads: undefined`). `RegisterBackend.rewriteNode`는 identity이고 `engineId(archetype)`는 아키타입 id(`0..3`)를 반환한다. `StackBackend`는 `engineId()`로 **`STACK_ENGINE_ID = 4`**를 반환한다. `mineSuperoperators`/`compileNode` 아티팩트 경로는 향후 자기 직렬화 백엔드용으로 유지하며 내장 메쉬 경로에서는 호출하지 않는다.
 
@@ -648,5 +648,5 @@ export interface VmBackend {
 }
 ```
 
-- **`G-2.5` 배선 (`D18`)**: 내장 메쉬 경로(`compileMeshModule` → `compileMeshFunction`)는 `engineId`/`supports`/`rewriteNode`를 사용해 노드 IR을 백엔드에 위임하고, 반환된 `FunctionIR`을 공유 `Assembler`로 조립한다. `RegisterBackend`는 identity 리라이트·아키타입 엔진 id를, `StackBackend`는 `STACK_ENGINE_ID = 4`·스택 리라이트를 제공한다. `mineSuperoperators`/`compileNode`는 자기 직렬화 백엔드용 아티팩트 경로로 남기며 내장 메쉬 경로에서는 호출하지 않는다.
+- **노드 단위 배선 (`D18`, Phase 3로 흡수)**: 내장 메쉬 경로(`compileMeshModule` → `compileMeshFunction`)의 `engineId`/`supports`/`rewriteNode` 배선은 Phase 3(`G-3`) 기반 작업으로 흡수하고, `StackBackend`(`STACK_ENGINE_ID = 4`) 구현은 보류한다([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)). `mineSuperoperators`/`compileNode`는 자기 직렬화 백엔드용 아티팩트 경로로 남긴다.
 - `NodeRewriteContext`는 `{ fnId, nodeIndex, archetype, variantSeed, hotBlocks, slotReads }`이며, `MeshNodeView`는 `mesh/types.ts`의 노드 로컬 뷰다. 상세 계약은 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)과 §4.15를 따른다.

@@ -132,7 +132,9 @@ interface CallFrame {
 3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
 4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, 비혼돈 경로(`MESH_JUMP`·교차 `catch`)에서는 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `M2.3` 혼돈 활성 함수에서는 `CHAOS_JUMP` 트램펄린이 `π_A → π_B` 슬롯 리맵과 프레임 커서 재바인딩을 일괄 수행한다(§6). `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
 
-### 2.6 StackBackend 평가 스택 (`G-2.5` 설계 확정, 미구현)
+### 2.6 StackBackend 평가 스택 (`G-2.5` — 보류 / Deferred)
+
+> **상태**: 보류 (Deferred, 2026-12-03) — `StackBackend` 구현 보류 결정에 따라 현재 런타임에는 `CallFrame.stack`과 엔진 id `4`를 구현하지 않는다([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)). 아래 규약은 향후 스택 백엔드를 재도입할 때의 예약 계약으로 유지한다.
 
 `StackBackend`가 소유한 노드(엔진 id `4`)는 `CallFrame.stack`을 **노드 로컬 스크래치**로만 사용한다. 상세 계약은 [IR.md](./IR.md) §4.15와 [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)을 따른다.
 

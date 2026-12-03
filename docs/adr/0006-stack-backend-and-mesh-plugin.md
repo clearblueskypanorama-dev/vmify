@@ -1,6 +1,6 @@
 # ADR-0006: StackBackend 노드 플러그인 경계, 스택 서브 ISA, 그리고 G-2.5 이종 메쉬 게이트
 
-- **상태**: 채택 (Accepted, 설계 확정 — 구현 미착수)
+- **상태**: 보류 (Deferred, 2026-12-03) — `D19`~`D23`(스택 서브 ISA 9종·스택 스케줄러·`CallFrame.stack`)는 공수 대비 보안·AI 저항성 편익이 낮아 구현을 보류하고 **Phase 3(`G-3`)로 직행**한다. `D18`의 노드 단위 파이프라인 배선(`compileMeshFunction` → 백엔드/노드 리라이트 훅)만 Phase 3 기반으로 흡수한다.
 - **날짜**: 2026-12-03
 - **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md) §4.8·§4.15·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §2, [BENCH_GATES.md](../BENCH_GATES.md) §3.5, [ADR-0002](./0002-mvp-backend-topology.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md)
 

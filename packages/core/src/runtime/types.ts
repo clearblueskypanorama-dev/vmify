@@ -15,9 +15,9 @@ export interface VmHandler {
 }
 
 /** Execution engine for one chaos hop (`docs/IR.md` §4.12). */
-export type ChaosEngineId = 0 | 1 | 2;
+export type ChaosEngineId = 0 | 1 | 2 | 3 | 4;
 
-/** Stable plugin names; `combinator-spine`/`invertible-dag` arrive in `M3.2`. */
+/** Stable plugin names; `combinator-spine` lands in `M3.2a`, `invertible-dag` in `M3.2b`. */
 export type ChaosEngineName =
   | 'braid'
   | 'map-queue'

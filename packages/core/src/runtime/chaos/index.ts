@@ -1,4 +1,12 @@
+import { copySlotFile } from '../slots.js';
 import type { ChaosEngineId, SlotFile } from '../types.js';
+import {
+  combinatorSpineHash,
+  encodeCombinatorSpine,
+  runCombinatorSpine,
+} from './combinator.js';
+
+export { copySlotFile };
 
 /**
  * Chaos Canopy v1 engines (`docs/IR.md` §4.12).
@@ -18,6 +26,9 @@ export const CHAOS_MAX_SLOTS: Readonly<Record<ChaosEngineId, number>> = {
   0: 128,
   1: 361,
   2: 256,
+  3: 256,
+  // Reserved for the M3.2b InvertibleDag engine; 0 keeps it unsupported.
+  4: 0,
 };
 
 /** Fallback order; a hop only ever moves forward through this chain. */
@@ -57,13 +68,8 @@ export function chaosEngineSupported(engine: ChaosEngineId, slotCount: number): 
 }
 
 export function nextChaosEngine(engine: ChaosEngineId): ChaosEngineId | undefined {
+  if (engine === 3 || engine === 4) return 0;
   return CHAOS_FALLBACK[CHAOS_FALLBACK.indexOf(engine) + 1];
-}
-
-export function copySlotFile(slots: SlotFile): SlotFile {
-  if (slots instanceof Float64Array) return new Float64Array(slots);
-  if (slots instanceof Int32Array) return new Int32Array(slots);
-  return slots.slice();
 }
 
 function deriveS0(ticket: number, salt: number): number {
@@ -267,7 +273,9 @@ export function runChaosEngine(
 ): ChaosRunResult {
   if (engine === 0) return runBraid(slots, s0, prog);
   if (engine === 1) return runMapQueue(slots, s0, prog);
-  return runPingPong(slots, s0, prog);
+  if (engine === 2) return runPingPong(slots, s0, prog);
+  if (engine === 3) return runCombinatorSpine(slots, s0, prog);
+  throw new RangeError(`chaos engine ${String(engine)} is not implemented`);
 }
 
 export function runChaosHop(
@@ -404,12 +412,18 @@ function solveTicket(
   salt: number,
   targetOut32: number,
 ): number {
-  const s0 =
-    engine === 0
-      ? inverseBraid(targetOut32, prog)
-      : engine === 1
-        ? (mapQueueHash(slotCount, prog) ^ targetOut32) >>> 0
-        : (pingPongHashOf(prog) ^ targetOut32) >>> 0;
+  let s0: number;
+  if (engine === 0) {
+    s0 = inverseBraid(targetOut32, prog);
+  } else if (engine === 1) {
+    s0 = (mapQueueHash(slotCount, prog) ^ targetOut32) >>> 0;
+  } else if (engine === 2) {
+    s0 = (pingPongHashOf(prog) ^ targetOut32) >>> 0;
+  } else if (engine === 3) {
+    s0 = (combinatorSpineHash(prog) ^ targetOut32) >>> 0;
+  } else {
+    throw new RangeError(`chaos engine ${String(engine)} has no ticket solver`);
+  }
   return ticketFromS0(s0, salt);
 }
 
@@ -421,12 +435,18 @@ export function synthesizeChaosHopOrder(
   salt: number,
   seed: number,
 ): ChaosSynthesis {
-  const prog =
-    engine === 0
-      ? encodeBraid(slotCount, order, seed)
-      : engine === 1
-        ? encodeMapQueue(slotCount, order)
-        : encodePingPong(slotCount, order, seed);
+  let prog: Uint8Array;
+  if (engine === 0) {
+    prog = encodeBraid(slotCount, order, seed);
+  } else if (engine === 1) {
+    prog = encodeMapQueue(slotCount, order);
+  } else if (engine === 2) {
+    prog = encodePingPong(slotCount, order, seed);
+  } else if (engine === 3) {
+    prog = encodeCombinatorSpine(slotCount, order, seed);
+  } else {
+    throw new RangeError(`chaos engine ${String(engine)} has no synthesizer`);
+  }
   return {
     prog,
     ticket: solveTicket(engine, slotCount, prog, salt, targetOut32),

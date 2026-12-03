@@ -39,7 +39,18 @@ export type MeshProfileOverride = Omit<Partial<MeshProfile>, 'chaos'> & {
   readonly chaos?: Partial<MeshChaosProfile>;
 };
 
-const STATIC_ENGINES: readonly ChaosEngineName[] = ['braid', 'map-queue', 'gen-ping-pong'];
+const BALANCED_ENGINES: readonly ChaosEngineName[] = [
+  'braid',
+  'map-queue',
+  'combinator-spine',
+];
+// `invertible-dag` joins the hardened pool in M3.2b.
+const HARDENED_ENGINES: readonly ChaosEngineName[] = [
+  'braid',
+  'map-queue',
+  'gen-ping-pong',
+  'combinator-spine',
+];
 
 export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
   fast: {
@@ -72,7 +83,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     chaos: {
       enabled: true,
       maxHops: 1,
-      engines: STATIC_ENGINES,
+      engines: BALANCED_ENGINES,
       boundaryEntanglement: false,
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
@@ -91,7 +102,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     chaos: {
       enabled: true,
       maxHops: 3,
-      engines: STATIC_ENGINES,
+      engines: HARDENED_ENGINES,
       boundaryEntanglement: false,
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },

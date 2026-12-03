@@ -6,6 +6,7 @@ import type {
 } from '../types.js';
 import {
   emitBraidArm,
+  emitCombinatorSpineArm,
   emitMapQueueArm,
   emitMapQueuePrelude,
   emitPingPongArm,
@@ -172,6 +173,14 @@ for (const plugin of [
     allowMultiHop: true,
     fallbackTo: 0,
     emitArm: emitPingPongArm,
+  }),
+  staticEngine({
+    id: 3,
+    name: 'combinator-spine',
+    allowFirstHop: true,
+    allowMultiHop: true,
+    fallbackTo: 0,
+    emitArm: emitCombinatorSpineArm,
   }),
 ]) {
   registerChaosEngine(plugin);

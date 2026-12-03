@@ -9,7 +9,7 @@ import {
 import { remapSlots } from '../src/runtime/slots.js';
 import type { ChaosEngineId, SlotFile } from '../src/runtime/types.js';
 
-const ENGINES: readonly ChaosEngineId[] = [0, 1, 2];
+const ENGINES: readonly ChaosEngineId[] = [0, 1, 2, 3];
 
 function makeRandom(seed: number): () => number {
   let state = seed >>> 0 || 1;
@@ -136,7 +136,7 @@ describe('chaos hop round trip', () => {
 
 describe('engine support limits', () => {
   it('matches the documented slot ceilings', () => {
-    expect(CHAOS_MAX_SLOTS).toEqual({ 0: 128, 1: 361, 2: 256 });
+    expect(CHAOS_MAX_SLOTS).toEqual({ 0: 128, 1: 361, 2: 256, 3: 256, 4: 0 });
     for (const engine of ENGINES) {
       const limit = CHAOS_MAX_SLOTS[engine];
       expect(chaosEngineSupported(engine, limit)).toBe(true);

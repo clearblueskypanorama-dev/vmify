@@ -50,6 +50,28 @@ describe('packed wire v5', () => {
     expect(restored.functions.some((fn) => fn.chaos !== undefined)).toBe(true);
   });
 
+  it('round-trips combinator-spine hops at v5', () => {
+    const program = compileMeshModule(moduleOf(SOURCE), {
+      fuse: true,
+      archetypes: true,
+      nodeCount: 3,
+      engines: true,
+      pi: true,
+      integrity: true,
+      chaos: true,
+      chaosMaxHops: 1,
+      chaosPlan: [3],
+      seed: 1,
+    });
+    expect(
+      program.functions.some((fn) =>
+        (fn.chaos ?? []).some((edge) => edge.hops.some((hop) => hop.engine === 3)),
+      ),
+    ).toBe(true);
+    const restored = deserializeProgram(serializeProgram(program));
+    expect(restored).toEqual(program);
+  });
+
   it('round-trips sealed nodes at v5', () => {
     const program = sealProgramNodes(chaosProgram());
     const bytes = serializeProgram(program);

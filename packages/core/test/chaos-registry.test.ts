@@ -67,6 +67,7 @@ describe('chaos engine registry (M3.0)', () => {
       [0, 'braid'],
       [1, 'map-queue'],
       [2, 'gen-ping-pong'],
+      [3, 'combinator-spine'],
     ]);
     expect(chaosEngineIdFor('map-queue')).toBe(1);
     expect(() => chaosEngineIdFor('missing')).toThrow(RangeError);
@@ -79,6 +80,7 @@ describe('chaos engine registry (M3.0)', () => {
     expect(nextChaosEngine(0)).toBe(1);
     expect(nextChaosEngine(1)).toBeUndefined();
     expect(nextChaosEngine(2)).toBe(0);
+    expect(nextChaosEngine(3)).toBe(0);
   });
 
   it('synthesizes through the plugin against the direct entry point', () => {
@@ -148,10 +150,11 @@ describe('chaos engine registry (M3.0)', () => {
   });
 
   it('emits every arm once when several engines are present', () => {
-    const lines = emitChaosSupport([0, 1, 2]).join('\n');
+    const lines = emitChaosSupport([0, 1, 2, 3]).join('\n');
     expect(lines).toContain('if (en === 0)');
     expect(lines).toContain('else if (en === 1)');
     expect(lines).toContain('else if (en === 2)');
-    expect(() => compileChaos([0, 1, 2])).not.toThrow();
+    expect(lines).toContain('else if (en === 3)');
+    expect(() => compileChaos([0, 1, 2, 3])).not.toThrow();
   });
 });

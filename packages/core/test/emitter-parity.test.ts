@@ -7,7 +7,7 @@ import { packProgram } from '../src/pack/index.js';
 import { synthesizeChaosHop } from '../src/runtime/chaos/index.js';
 import { Assembler, type BinaryOp, type UnaryOp } from '../src/runtime/encode.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
-import type { VmNodeCode, VmProgram } from '../src/runtime/types.js';
+import type { ChaosEngineId, VmNodeCode, VmProgram } from '../src/runtime/types.js';
 import { runVm } from '../src/runtime/vm.js';
 
 /**
@@ -679,7 +679,7 @@ const FIXTURES: readonly Fixture[] = [
     })(),
     expected: { value: 42 },
   },
-  ...([[0], [1], [2], [0, 2], [0, 1, 2]] as const).map((chain) => ({
+  ...([[0], [1], [2], [3], [0, 2], [0, 1, 2], [0, 3], [3, 2, 0]] as const).map((chain) => ({
     name: `CHAOS_JUMP chain [${chain.join(',')}]`,
     program: chaosProgram(chain),
     expected: { value: 910 },
@@ -693,7 +693,7 @@ const FIXTURES: readonly Fixture[] = [
  * and node 1 folds physical layout `to` with position-dependent weights
  * (`1*10+2*20+...+6*60 = 910`).
  */
-function chaosProgram(chain: readonly (0 | 1 | 2)[]): VmProgram {
+function chaosProgram(chain: readonly ChaosEngineId[]): VmProgram {
   const slotCount = 8;
   const salt16 = 0x1234;
   const from = [2, 5, 0, 4, 1, 3, 6, 7];

@@ -1,5 +1,12 @@
 import type { SlotFile } from './types.js';
 
+/** Copies a slot file while preserving its concrete backing kind. */
+export function copySlotFile(slots: SlotFile): SlotFile {
+  if (slots instanceof Float64Array) return new Float64Array(slots);
+  if (slots instanceof Int32Array) return new Int32Array(slots);
+  return slots.slice();
+}
+
 /**
  * Moves `slots` from one node's physical layout into another's:
  * `next[π_to[i]] = slots[π_from[i]]`. Called only at node boundaries, so the

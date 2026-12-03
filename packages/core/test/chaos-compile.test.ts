@@ -140,7 +140,7 @@ function chaosEdges(program: VmProgram): readonly VmChaosEdge[] {
 }
 
 describe('chaos compilation', () => {
-  for (const engine of [0, 1, 2] as const) {
+  for (const engine of [0, 1, 2, 3] as const) {
     it(`replaces every cross-node jump with CHAOS_JUMP (engine ${String(engine)})`, () => {
       const program = compile(MIXED, { chaosPlan: [engine] });
       expect(chaosEdges(program).length).toBeGreaterThan(0);
@@ -162,7 +162,7 @@ describe('chaos compilation', () => {
 
   it('matches native execution for every engine chain', () => {
     const expected = nativeOutcome(MIXED);
-    for (const plan of [[0], [1], [2], [0, 2], [0, 1, 2]] as const) {
+    for (const plan of [[0], [1], [2], [3], [0, 2], [0, 1, 2], [0, 3]] as const) {
       const program = compile(MIXED, {
         preset: plan.length === 1 ? 'balanced' : 'hardened',
         chaosPlan: plan,
@@ -464,6 +464,26 @@ describe('chaos planner limits', () => {
     ];
   }
 
+  it('picks first hops uniformly from the enabled pool', () => {
+    const seen = new Set<ChaosEngineId>();
+    for (let seed = 1; seed <= 80; seed++) {
+      const plan = planChaosEdges(syntheticNodes(), {
+        seed,
+        functionId: 0,
+        slotCount: 8,
+        maxHops: 1,
+        layouts: [undefined, undefined],
+        enabledEngines: [0, 1, 3],
+      });
+      expect(plan).not.toBeNull();
+      for (const edge of plan!.edges) {
+        expect(edge.hops[0]!.engine).not.toBe(2);
+        seen.add(edge.hops[0]!.engine);
+      }
+    }
+    expect([...seen].sort()).toEqual([0, 1, 3]);
+  });
+
   it('walks the one-way fallback chain instead of cycling', () => {
     const requirements: readonly [number, readonly ChaosEngineId[], ChaosEngineId][] = [
       [100, [0], 0],
@@ -472,6 +492,8 @@ describe('chaos planner limits', () => {
       [200, [0], 1],
       [300, [0], 1],
       [300, [2], 1],
+      [200, [3], 3],
+      [300, [3], 1],
     ];
     for (const [slotCount, forced, expected] of requirements) {
       const plan = planChaosEdges(syntheticNodes(), {

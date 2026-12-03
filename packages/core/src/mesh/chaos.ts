@@ -86,28 +86,28 @@ function collectSites(nodes: readonly VmNodeCode[]): ChaosSite[] | null {
   return sites;
 }
 
-function pickFirstEngine(
-  prng: ReturnType<typeof createSeededPrng>,
-  enabled: readonly ChaosEngineId[] | undefined,
-): ChaosEngineId {
-  const roll = prng.nextInt(10);
-  if (enabled === undefined) return roll < 7 ? 0 : 1;
-  const candidates = ([0, 1] as const).filter((engine) => enabled.includes(engine));
-  if (candidates.length === 0) return enabled[0] ?? 0;
-  return roll < 7 ? candidates[0]! : candidates[Math.min(1, candidates.length - 1)]!;
+function pickLegacyFirstEngine(prng: ReturnType<typeof createSeededPrng>): ChaosEngineId {
+  return prng.nextInt(10) < 7 ? 0 : 1;
 }
 
-function pickMiddleEngine(
-  prng: ReturnType<typeof createSeededPrng>,
-  enabled: readonly ChaosEngineId[] | undefined,
-): ChaosEngineId {
+function pickLegacyMiddleEngine(prng: ReturnType<typeof createSeededPrng>): ChaosEngineId {
   const roll = prng.nextInt(12);
-  const index = roll < 4 ? 0 : roll < 8 ? 1 : 2;
-  if (enabled === undefined || enabled.includes(index)) return index;
-  const candidates = ([0, 1, 2] as const).filter((engine) => enabled.includes(engine));
-  return candidates.length === 0
-    ? index
-    : candidates[Math.min(index, candidates.length - 1)]!;
+  return roll < 4 ? 0 : roll < 8 ? 1 : 2;
+}
+
+/** Uniform seeded pick from the enabled pool, filtered by hop capability. */
+function pickPooledEngine(
+  prng: ReturnType<typeof createSeededPrng>,
+  enabled: readonly ChaosEngineId[],
+  first: boolean,
+): ChaosEngineId | null {
+  const candidates = enabled.filter((engine) => {
+    const plugin = chaosEngineFor(engine);
+    if (plugin === undefined) return false;
+    return first ? plugin.capabilities.allowFirstHop : plugin.capabilities.allowMultiHop;
+  });
+  if (candidates.length === 0) return null;
+  return candidates[prng.nextInt(candidates.length)]!;
 }
 
 function resolveEngine(
@@ -137,11 +137,18 @@ function engineSequence(
   if (options.forcedEngines !== undefined) return [...options.forcedEngines];
   const prng = createSeededPrng(deriveSubSeed(options.seed, `chaos-hops:${String(options.functionId)}:${String(edgeId)}`));
   const hopCount = options.maxHops === 1 ? 1 : 1 + prng.nextInt(options.maxHops);
-  const engines: ChaosEngineId[] = [pickFirstEngine(prng, options.enabledEngines)];
-  for (let hop = 1; hop < hopCount; hop++) {
-    engines.push(
-      hop === hopCount - 1 ? 2 : pickMiddleEngine(prng, options.enabledEngines),
-    );
+  if (options.enabledEngines === undefined) {
+    const engines: ChaosEngineId[] = [pickLegacyFirstEngine(prng)];
+    for (let hop = 1; hop < hopCount; hop++) {
+      engines.push(hop === hopCount - 1 ? 2 : pickLegacyMiddleEngine(prng));
+    }
+    return engines;
+  }
+  const engines: ChaosEngineId[] = [];
+  for (let hop = 0; hop < hopCount; hop++) {
+    const picked = pickPooledEngine(prng, options.enabledEngines, hop === 0);
+    if (picked === null) return null;
+    engines.push(picked);
   }
   return engines;
 }

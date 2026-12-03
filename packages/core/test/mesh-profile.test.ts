@@ -25,7 +25,7 @@ describe('MeshProfile defaults (M3.0)', () => {
       chaos: {
         enabled: true,
         maxHops: 1,
-        engines: ['braid', 'map-queue', 'gen-ping-pong'],
+        engines: ['braid', 'map-queue', 'combinator-spine'],
         budgetBytes: 4096,
       },
     });
@@ -40,7 +40,12 @@ describe('MeshProfile defaults (M3.0)', () => {
     expect(profile.pi).toBe(false);
     expect(profile.seal).toBe(true);
     expect(profile.chaos.maxHops).toBe(1);
-    expect(profile.chaos.engines).toEqual(['braid', 'map-queue', 'gen-ping-pong']);
+    expect(profile.chaos.engines).toEqual([
+      'braid',
+      'map-queue',
+      'gen-ping-pong',
+      'combinator-spine',
+    ]);
     expect(profile.chaos.budgetBytes).toBe(4096);
   });
 
@@ -93,7 +98,10 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/M3\.2/);
   });
 
-  it('rejects engines that are not registered yet', () => {
+  it('accepts the combinator spine and rejects engines that are not registered yet', () => {
+    expect(
+      resolveMeshProfile('balanced', { chaos: { engines: ['combinator-spine'] } }).chaos.engines,
+    ).toEqual(['combinator-spine']);
     expect(() =>
       resolveMeshProfile('balanced', { chaos: { engines: ['invertible-dag'] } }),
     ).toThrow(/not available/);

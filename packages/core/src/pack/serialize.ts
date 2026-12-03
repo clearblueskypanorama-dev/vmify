@@ -1,3 +1,4 @@
+import { hasChaosEngine } from '../runtime/chaos/registry.js';
 import type {
   VmBlockStart,
   VmChaosEdge,
@@ -270,13 +271,15 @@ function readChaos(reader: ByteReader): VmChaosEdge[] {
     const hops = [];
     for (let j = 0; j < hopCount; j++) {
       const engine = reader.u8();
-      if (engine > 2) throw new RangeError(`packed chaos engine ${String(engine)} is not supported`);
+      if (!hasChaosEngine(engine)) {
+        throw new RangeError(`packed chaos engine ${String(engine)} is not supported`);
+      }
       const ticket = reader.varint();
       const length = reader.varint();
       if (length > reader.remaining) throw new RangeError('packed chaos program is truncated');
       const prog = new Uint8Array(length);
       for (let k = 0; k < length; k++) prog[k] = reader.u8();
-      hops.push({ engine: engine as 0 | 1 | 2, ticket, prog });
+      hops.push({ engine, ticket, prog });
     }
     edges.push({ hops });
   }

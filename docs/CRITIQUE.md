@@ -357,3 +357,4 @@ H(node n)  = KDF(moduleSeed, n, digest(concat(pred_1..pred_k 를 nodeId 오름�
 | 라운드 | 날짜 | 대상 | 결과 | 문서 |
 | :--- | :--- | :--- | :--- | :--- |
 | Round 3 | 2026-12-02 | ADR-0005, SPEC §3.1/§4/Phase 2, `G-2`, THREAT_MODEL §4.1 | C 3 / H 5 / M 3 (11건, 전건 반영) | [2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md) |
+| Round 4 | 2026-12-03 | M2.3 Chaos Canopy v1 설계(IR §4.12, RUNTIME_CONTRACT §6, SPEC §2/§4.1, THREAT_MODEL §4.1, ADR-0005) | H 8 / M 6 / L 2 (16건, 전건 반영) | [2026-12-03-m23-design.md](./reviews/2026-12-03-m23-design.md) |

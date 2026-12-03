@@ -115,10 +115,10 @@ interface CallFrame {
 
 `vmify`는 같은 ISA를 **두 번** 구현한다: 인프로세스 `runVm`(타입드 `switch`)과 문자열로 방출되는 standalone 런타임(`emitStandaloneRuntime`). 둘은 독립 구현이므로 다음을 계약으로 고정한다(`M2.0` 보완).
 
-1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
+1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·`CHAOS_JUMP`(`M2.3` 설계)·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
 2. **전역 접근의 대칭성**: standalone 런타임은 `run(id, args, this, env)`의 `env`를 `runVm`의 `globals` 옵션과 동일하게 취급한다. `LOAD_GLOBAL`은 `env` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다.
 3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
-4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, `MESH_JUMP`·교차 `catch`에서 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
+4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, 비혼돈 경로(`MESH_JUMP`·교차 `catch`)에서는 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `M2.3` 혼돈 활성 함수에서는 `CHAOS_JUMP` 트램펄린이 `π_A → π_B` 슬롯 리맵과 프레임 커서 재바인딩을 일괄 수행한다(§6). `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
 
 ---
 
@@ -141,8 +141,8 @@ interface CallFrame {
 ### 3.1 옵션 계약
 
 - **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다.
-- **`preset`**: Phase 2 엔진 배선 전까지 모든 프리셋이 동일한 단일 노드 런타임을 낸다. `hardened`만 `preserveMetadata` 기본값이 `false`다.
-- **`seed`**: 정규화되어 `metadata.seed`에 기록되지만 아직 변이 패스에 쓰이지 않는다(`M2.1`의 `deriveSubSeed`).
+- **`preset`**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다.
+- **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
 
 ---
 
@@ -152,8 +152,8 @@ interface CallFrame {
    - `runtimeSynthesis: false`(기본값)일 때 생성되는 모든 런타임 코드는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, `import()` 동적 문자열을 **절대 포함하지 않는다.**
    - 엄격한 CSP(`script-src 'self'` / `'strict-dynamic'`, `unsafe-eval` 미허용) 환경에서 무오류 동작해야 한다.
 2. **비침습적 네이티브 참조 캡처**:
-   - 런타임 초기화 IIFE 시작 시점에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`)를 지역 클로저 변수에 1회 캡처한다.
-   - 이후 페이지 스크립트나 분석 에이전트가 전역 객체를 몽키패칭하더라도 런타임 내부 동작의 안정성을 유지한다.
+   - 런타임 초기화 시점(standalone IIFE 시작 및 `runVm`의 `packages/core/src/runtime/chaos/` 모듈 로드)에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`, 그리고 `MapQueue-VM` 포함 시 `Map` 및 `Map.prototype.{forEach,delete,set}`)를 지역 클로저 변수에 1회 캡처한다.
+   - 이후 페이지 스크립트나 분석 에이전트가 전역 객체나 프로토타입을 몽키패칭하더라도 런타임 내부 동작의 안정성을 유지한다.
 
 ---
 
@@ -164,3 +164,28 @@ interface CallFrame {
 3. **키의 성격**: `key = deriveSubSeed(seed, 'pack')`은 번들에 포함된다. 이는 정적 분석 비용을 올리는 난독화이지 기밀성이 아니다.
 4. **등가성**: `packProgram`은 압축 결과가 원본보다 작을 때만 LZSS를 사용하고, literal 경로와 동일한 `VmProgram` 의미를 보존해야 한다. `emitter-parity`가 모든 opcode 픽스처를 literal/packed 두 경로로 실행해 이를 검증한다.
 5. **결정성**: 같은 seed·같은 `VmProgram`은 같은 payload를 만들고, 다른 seed는 다른 payload를 만든다. 패스별 키는 `deriveSubSeed`로 분리한다.
+
+---
+
+## 6. Chaos Canopy v1 실행 계약 (`M2.3` 설계 — 미구현)
+
+> 상세 데이터 모델·엔진 전이표·전단사 증명·와이어 포맷 v3는 [IR.md](./IR.md) §4.12 및 [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) §2가 정본이다. 본 절은 혼돈 경계 실행이 지켜야 할 런타임 계약을 고정한다.
+
+1. **`INV-T1` 100% 동기 준수 (`GenPingPong-VM` 포함)**:
+   - Engine `0`(`BraidQuandle-VM`), Engine `1`(`MapQueue-VM`), Engine `2`(`GenPingPong-VM`)는 모두 **동기 트램펄린 루프 내부에서만** 완결된다.
+   - `GenPingPong-VM`은 동기 `function*` 제너레이터의 `.next(v)` 호출만 사용하며, `async function*`·`Promise`·`queueMicrotask`를 일절 생성하지 않는다. 따라서 `isAsync === false` 함수에서도 마이크로태스크 삽입이 `0`건이다.
+2. **`P2-3` 교차 1회용 무상태(Ephemeral Per-Transition) 및 `salt16` Forward 결합 (`D9`, `P2-27`)**:
+   - 모든 혼돈 엔진의 작업 상태(브레이드 콴들 4-레인 `c[0..3]`, 임시 `Map` 큐, 지역 `function*` 제너레이터 인스턴스 쌍)는 `CHAOS_JUMP(edgeId, salt16)` 진입 시 홉 `0`의 16비트 피연산자를 `salt16 >>> 0`으로 zero-extend한 32비트 `salt`와 `ticket`으로부터 `s0 = (ticket ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`으로 새로 생성되고, `slots[]` 재배치와 `out32` 반환 직후 즉시 폐기된다.
+   - 다중 홉에서는 중간 홉의 32비트 `out32`가 다음 홉의 `salt`로 연쇄 전달된다.
+   - **Fallback 재합성 (`P2-24`, `P2-25`)**: 엔진 강등이 발생한 홉은 동일 `π_A → π_B`와 목표 `out32`를 유지한 채 새 엔진의 `prog`/`ticket`으로 재합성된다. 해당 홉의 `out32`가 다음 홉의 `salt`이므로 이후 홉의 `prog`/`ticket`은 바뀌지 않는다.
+   - 모듈·노드·엔진 클로저에 호출 간/전이 간 가변 상태를 보존하는 것을 금지한다. 재귀, 네이티브 콜백 재진입, `Promise.all` 병렬 실행, `NodePool` LRU Wipe 및 재스폰에서 상태 간섭이 발생하지 않는다.
+3. **비예외 순수 연산, 범위 마스킹, `SlotFile` 종류 보존 (`D9`, `P2-16`, `P2-17`, `P2-27`)**:
+   - 구조 검증 및 emit-time assertion이 `nodes.length > 0`과 모든 `node.code.length > 0`을 선행 보장한 상태에서(`% 0` 방지), 최종 홉 출력 `out32`는 트램펄린에서 즉시 `node = (out32 >>> 16) % nodes.length`, `pc = (out32 & 0xffff) % nodes[node].code.length`로 범위 마스킹한다. 변조·이식된 `ticket`/`salt16` 입력에서도 `TypeError`를 던지지 않고 유효 범위로 접어 비예외 계약을 유지한다.
+   - 혼돈 엔진은 `slots[]` 입력과 **동일한 `SlotFile` 종류**(`Array` / `Int32Array` / `Float64Array`)를 반환해, 입력 `SlotFile` 종류가 허용하는 값과 시맨틱(`Array`의 임의 JS 값 `NaN`/`-0`/`BigInt`/객체/심볼, `Int32Array`의 32비트 정수 절단, `Float64Array`의 부동소수점)을 변형 없이 위치만 `π_A → π_B`로 재배치한다.
+   - 비진입 노드(`k ≥ 1`)의 평문 `y`(`permutation[]`)는 혼돈 활성 시 생략되므로, 프레임 진입 시 인자·캡처 셀 설치만 `nodes[0].y`를 참조한다(교차 `catch` 핸들러가 존재하면 함수 단위로 비혼돈 경로로 fallback).
+4. **와이어 포맷 v2/v3 호환 & `INV-C1` 무결성 파이프라인 (`P2-17`, `P2-23`, `P2-26`)**:
+   - Writer는 `fn.chaos`가 존재할 때만 `version = 3`(`FLAG_CHAOS = 16`)을 쓰고 부재 시 `version = 2`를 유지하며, Reader(`unpackProgram`·standalone `_u`)는 `version === 2`와 `version === 3`을 모두 수용한다.
+   - `runtime/integrity.ts`와 standalone `_vf`는 `fn.chaos`가 존재할 때 **노드 0 이전 초기 시드**에 `digestChaos(fn.chaos, DIGEST_SEED)`를 혼합한 뒤 노드 체인을 검증한다(`fn.chaos` 부재 시 v2 체인과 바이트 동일). 컴파일러 초기 계산(`backends/register.ts`)과 선택 모드 함수 id 재배치(`prepared.ts`) 모두 `fn.chaos` 생성 이후 `computeDigestChain(nodes, fn.chaos)`를 호출해야 하며, 변조 감지 시 즉시 `RangeError`를 던진다.
+5. **단일 소스 & 두 런타임 패리티 (`D7`, `P2-13`, `P2-18`)**:
+   - 컴파일러 합성기와 `runVm`은 `packages/core/src/runtime/chaos/`의 **단일 TS 소스**를 공유하고, standalone emitter는 고정 `(engine, slots, ticket, salt, prog)` 벡터로 `emitter-parity.test.ts`에서 패리티를 잠근다.
+   - `MapQueue-VM`은 §4.2에서 캡처한 `Map` 내장 메서드를 `.call`로 호출하고, 미사용 혼돈 엔진은 standalone 출력에서 트리셰이킹한다.

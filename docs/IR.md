@@ -147,7 +147,7 @@ export interface ExceptionEntry {
 | :--- | :--- | :--- |
 | `JMP` | `targetBlock` | 동일 노드 내 무조건 분기. |
 | `JMP_IF_FALSE` | `condSlot, thenBlock, elseBlock` | `slots[condSlot]` falsy 여부로 조건 분기. |
-| `MESH_JUMP` | `targetNodeId, targetBlock` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계는 `(targetNodeId, targetBlock)`이고, 백엔드 emit 단계에서 **`[nodeIndex, pc]` 2워드**(혼돈 수풀 활성 시 `opaqueTicket`)로 확정한다(`P2-1`, `M2.0` 구현). 예약 `stateHint`는 제거했다. |
+| `MESH_JUMP` | `targetNodeId, targetBlock` | **이종 메쉬 노드 간 제어 전환** (트램펄린 복귀). IR 단계는 `(targetNodeId, targetBlock)`이고, 비혼돈/fallback 백엔드 emit 단계에서 **`[nodeIndex, pc]` 2워드**로 확정한다(`P2-1`, `M2.0` 구현). *(역사 주: 초기 초안의 `opaqueTicket` 구상은 `M2.3`에서 별도 명령 `Op.CHAOS_JUMP(edgeId, salt16)`으로 확정되었다 — §4.12.)* 예약 `stateHint`는 제거했다. |
 | `RET` | `valSlot` | 현재 함수 정상 반환 (`finally` 대기 중이면 `abruptKind = RETURN` 설정 후 `finally` 선행 실행). |
 | `THROW` | `errSlot` | 예외 발생 (`ExceptionEntry` 탐색 → `catch`/`finally` 또는 상위 프레임 전파). |
 | `AWAIT` | `dstSlot, promiseSlot, resumeBlock` | `isAsync === true` 전용. `Promise.resolve(slots[promiseSlot])`에 `resume`/`throwResume` 연결 후 현재 `CallFrame` 정지. `for await`는 각 step과 sync 폴백 값을 이 terminator로 기다린다. 최상위 `await`가 있으면 엔트리 함수를 async로 빌드한다. |
@@ -218,7 +218,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 | 참조 | 단일 노드 형태 | 노드 경계를 넘을 때의 재작성 규칙 |
 | :--- | :--- | :--- |
-| **`JMP` / `JMP_IF_FALSE` 타깃** | 로컬 `blockId` → `pc` | 타 노드 블록이면 `MESH_JUMP(targetNodeId, targetBlock)`로 승격하고 emit에서 `[nodeIndex, pc]`로 확정한다 (`M2.3` 혼돈 활성 시 `MESH_JUMP(opaqueTicket)`). 조건 분기의 한쪽만 타 노드면 로컬 브릿지 블록에 `MESH_JUMP`를 배치한다. |
+| **`JMP` / `JMP_IF_FALSE` 타깃** | 로컬 `blockId` → `pc` | 타 노드 블록이면 `MESH_JUMP(targetNodeId, targetBlock)`로 승격하고, 비혼돈/fallback emit에서는 `[nodeIndex, pc]`로, `M2.3` 혼돈 활성 시에는 `CHAOS_JUMP(edgeId, salt16)`으로 확정한다(§4.12). 조건 분기의 한쪽만 타 노드면 로컬 브릿지 블록에 교차 점프를 배치한다. |
 | **`ExceptionEntry`** | `tryStart/End/Catch/Finally` block 범위 | 노드별 부분 테이블로 분할한다. edge-closed region 원칙으로 `try`/`catch`/`finally`를 동일 노드에 닫고, 불가 시 핸들러 복제 또는 단일 노드 fallback. 타 노드 핸들러 진입을 허용하는 경우 핸들러 엔트리를 `(nodeId, pc)` 전환 액션으로 기록한다. |
 | **`finally` 완료 스택** | `targetBlock` / `resumeEntry` | Phase 1은 lowering 시점 블록 복제로 `finally`를 전개하며 region 내부에 닫는다. 런타임 완료 스택을 사용하는 경우 레코드의 목적지를 `(nodeId, pc)` 쌍으로 확장한다. |
 | **`AWAIT`** | `resumeBlock` | 재개 목적지를 `(nodeId, pc)`로 확장하고, `await` 정지 중 해당 노드의 `pins`를 유지한다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §2.4). |
@@ -273,7 +273,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **프리셋 유도**: `fast`는 단일 통합 엔진(현행 `switch`, 모든 사용 opcode 트리셰이킹) + `0-hop`. `balanced`는 `compute`·`data`·`control`, `hardened`는 4종(`async`는 `AWAIT` 존재 시에만)이다. 기본 `nodeCount`는 `balanced` 3, `hardened` 4이며 옵션 상한은 각각 16, 32다(`fast`는 2).
 - **엔진**: `VmNodeCode.engine`(노드) 또는 `VmFunction.engine`(단일 노드 함수)이 아키타입 엔진 id를 가진다. 런타임은 `switch (f.en)`으로 엔진을 고르고 엔진 내부 루프에서 opcode를 디스패치한다. 각 엔진은 그 엔진에 배정된 **모든 노드의 사용 opcode 합집합**을 포함한다(§4.7 superset 의무). 프레임/노드가 바뀌는 op만 엔진 루프를 빠져나가므로 핫 루프에는 엔진 선택 비용이 없다.
 - **`π_k`**: `mesh/permute.ts`가 노드별 `π[logical] = physical`을 만든다. 연속 슬롯 윈도(`CALL*` 인자, `ARR_NEW`, `MAKE_CLOSURE`)는 identity로 고정하고 나머지만 셔플한다. 어셈블리 후 슬롯 피연산자와 `handler.catchSlot`(catch 노드의 π)만 치환한다. `MESH_JUMP`·교차 `catch`에서 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵하며, 이 지점은 M2.3 혼돈 트램펄린이 대체할 단일 경계다. 프레임 인자·캡처 셀은 진입 노드의 π로 설치한다.
-- **`INV-C1`**: `mesh/digest.ts`/`runtime/integrity.ts`가 노드별 `H(engine, code, π, prev)` 체인을 계산해 `VmNodeCode.digest`에 넣는다. 런타임은 함수 첫 활성화 시 1회 검증하고 불일치 시 `RangeError`를 던진다. 이는 무결성 지문이며 기밀성이 아니다. `π`/digest는 분할된 함수에만 붙고 `fast`·단일 노드 함수는 0바이트를 추가한다.
+- **`INV-C1`**: `runtime/integrity.ts`가 노드별 `H(engine, code, π, prev)` 체인을 계산해 `VmNodeCode.digest`에 넣는다. 런타임은 함수 첫 활성화 시 1회 검증하고 불일치 시 `RangeError`를 던진다. 이는 무결성 지문이며 기밀성이 아니다. `π`/digest는 분할된 함수에만 붙고 `fast`·단일 노드 함수는 0바이트를 추가한다.
 - **직렬화**: literal은 노드에 `e`/`y`/`d`, 단일 노드 함수에 `e`를 추가한다. packed 포맷은 §4.10의 version 2를 따른다. 선택 모드에서 함수 id 재배치 후에는 digest 체인을 재계산한다.
 
 ### 4.10 동기 패커 와이어 포맷 (`M2.1a`)
@@ -291,6 +291,104 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **M2.2 확장**: version 2는 함수/노드 `engine`, 노드 `π`, `INV-C1` digest를 선택 필드로 추가한다. 필드가 없으면 M2.1과 동일한 바이트 해석을 유지한다.
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.
+
+### 4.12 `M2.3` Chaos Canopy v1 설계 계약 (`P2-3`, Round 4 `P2-12`~`P2-27` / `D6`~`D11` 확정)
+
+> **상태**: 설계 확정 — **미구현(`M2.3` 착수 시 반영)**. 현재 `packages/core/src/isa/spec.ts`는 `id 0..87`(`OPS` 88개, §4.8 합계 93)이며, `M2.3` 구현 시 `Op.CHAOS_JUMP`(id 88)를 추가하면서 §4.8을 **`OPS` 89 / `IrTerminator` 8 / `control` 33 / `async` 1 / 서로소 합계 94**로 함께 갱신한다.
+> - **갱신 대상 테스트 (`P2-20`/`P2-21`)**: `archetypes.test.ts`, `opcodes.test.ts`, `emitter-parity.test.ts`, `preset-mesh.test.ts`, `size-gate.test.ts`, `mesh-*.test.ts`.
+
+1. **활성 조건 (`D6`, `P2-12`) 및 비인지 경계 명령 (`Op.CHAOS_JUMP`)**:
+   - **프리셋 유도 내부 플래그 (`D6`)**: `chaos`와 아키타입 파이프라인은 `ObfuscateOptions`의 public 옵션이 아니라 프리셋(`fast`: 0-hop / `balanced`: 1-hop / `hardened`: 1~3-hop)에서 유도되는 내부 합성 플래그다(`assertSupportedOptions` 미구현 옵션 계약과 무충돌). 테스트에서 특정 엔진(`0`/`1`/`2`)·홉 수를 강제할 수 있는 훅은 내부 `MeshCompileOptions`에만 둔다.
+   - **명령 정의**: `Op.CHAOS_JUMP` — `id: 88`, `operands: ['I', 'I']` (`[edgeId, salt16]`), `flow: 'jump'`, 주 아키타입: **`control`**. `Op.MESH_JUMP`(id 87, `[targetNode, targetPc]`)는 `M2.0`/`M2.2` 호환 및 비혼돈/fallback 경로로 유지한다.
+   - **전문화 VM 비인지**: 혼돈 활성 함수에서 교차 노드 전환은 오직 `CHAOS_JUMP(edgeId, salt16)`만 방출한다. 전문화 VM 노드 바이트코드는 목적지 `(targetNode, targetPc)`, 상대 `π_B`, 혼돈 엔진 종류를 포함하지 않는다.
+   - **`edgeId` 할당 및 결정적 정렬 (`P2-18`)**: `edgeId`는 **교차 점프 사이트당 1개**(`0..E-1`)를 부여하며, `(sourceNodeIndex ASC, blockId ASC)` 순으로 결정적 정렬한다. 시드가 달라져도 동일 CFG 간선에 동일 `edgeId`가 배정되어 2시드 비교 가능성을 보존한다.
+
+2. **데이터 모델, 단일 소스, 통합 시그니처 (`D7`, `D9`, `P2-13`, `P2-15`, `P2-27`)**:
+   ```ts
+   export type ChaosEngineId = 0 | 1 | 2; // 0: BraidQuandle, 1: MapQueue, 2: GenPingPong
+
+   export interface VmChaosHop {
+     readonly engine: ChaosEngineId;
+     readonly ticket: number;      // uint32
+     readonly prog: Uint8Array;    // 엔진별 초소형 바이트코드
+   }
+
+   export interface VmChaosEdge {
+     readonly hops: readonly VmChaosHop[];
+   }
+   // VmFunction.chaos?: readonly VmChaosEdge[];
+   ```
+   - **단일 TS 소스 (`D7`, `P2-13`)**: `packages/core/src/runtime/chaos/`에 엔진별 단일 실행·역합성 모듈을 두고 **컴파일러 합성기와 `runVm`이 같은 함수를 호출**한다. standalone emitter는 동일 알고리즘을 방출하되, 고정 `(engine, slots, ticket, salt, prog)` 벡터에 대해 슬롯 배열과 `out32`를 비교하는 패리티 픽스처를 `emitter-parity.test.ts`에 고정한다(Engine `2`의 1-hop·2-hop·3-hop 포함).
+   - **서브시드 (`P2-6`)**: 엣지별 시드는 `deriveSubSeed(seed, 'chaos:' + fnId + ':' + edgeId)`로 유도해 `pi:`·`pack` 스트림과 완전 분리한다.
+   - **통합 홉 시그니처 & `salt16` forward 입력 (`D9`, `P2-15`, `P2-27`)**:
+     - 모든 엔진은 공통 시그니처 `runChaosHop(engine, slots, ticket, salt, prog) → { slots: SlotFile, out32: number }`을 구현한다.
+     - 홉 `0`의 `salt`는 `CHAOS_JUMP`의 16비트 피연산자를 **`salt16 >>> 0`으로 zero-extend**해 32비트 인자로 넘긴다. 다중 홉(`hardened`)에서는 중간 홉 `h`의 32비트 반환값 `out32`를 다음 홉 `h+1`의 `salt` 인자로 연쇄 전달한다(중간 홉 생략·변조 시 최종 목적지가 파손됨).
+     - 초기 32비트 상태 시드: `s0 = (ticket ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0` (라우트 시드를 `salt` 의존적으로 교란).
+     - 최종 홉 출력 `out32`는 3-엔진 공통 32비트 라우트 포맷 `((targetNode << 16) | targetPc) >>> 0`이며, 트램펄린은 추출 직후 **`node = (out32 >>> 16) % nodes.length`, `pc = (out32 & 0xffff) % nodes[node].code.length`**로 범위 마스킹한다(비예외 계약 유지 + 타 엣지 `salt` 이식 시 크래시 없이 오동작). `% 0`(`NaN`) 방지를 위해 구조 검증 및 emit-time assertion으로 **`nodes.length > 0` 및 모든 노드의 `code.length > 0`**을 선행 보장한다.
+   - **`SlotFile` 종류 보존 (`P2-17`, `P2-27`)**: 모든 혼돈 엔진은 입력 `slots`와 동일한 종류(`Array` / `Int32Array` / `Float64Array`)의 `SlotFile`을 반환해, **입력 `SlotFile` 종류가 허용하는 값과 시맨틱**(`Array`의 임의 JS 값 `NaN`/`-0`/`BigInt`/객체/심볼, `Int32Array`의 32비트 정수 절단, `Float64Array`의 부동소수점)을 100% 보존한다.
+
+3. **물리 엔진 3종, 수학적 계약, 홉 선택 및 비순환 Fallback 체인 (`D8`, `P2-14`, `P2-18`, `P2-22`, `P2-24`, `P2-25`)** (모두 100% 동기 `INV-T1`, 교차 1회용 무상태 `P2-3`, CSP-Safe, 비예외 순수 연산; 미사용 엔진은 트리셰이킹):
+   - **Engine `0` — `BraidQuandle-VM` (`balanced` 기본 + `hardened`, 지원 범위 `N ≤ 128`, ~280 B min)**:
+     - **전이표**: `s0`를 4바이트 레인 `c = [(s0 >>> 24) & 255, (s0 >>> 16) & 255, (s0 >>> 8) & 255, s0 & 255] ∈ (Z/256)^4`로 분해한다. `prog`의 각 바이트 `b`에 대해 `o = (b << 24) >> 24`(부호 있는 `Int8`), `g = o >= 0 ? o : ~o`, `a = g & 3`, `d = (g + 1) & 3`(`a ≠ d` 항등 보장):
+       1. 슬롯 스왑: `g + 1 < slots.length`일 때만 `slots[g] ↔ slots[g + 1]` 교환(컴파일러는 항상 `0 ≤ g < slots.length - 1`만 방출).
+       2. 콴들 레인 갱신 (`slots.length`와 무관하게 매 바이트 무조건 실행):
+          - `o >= 0` (`σ_g`): `c[a] = (3 * c[a] - 2 * c[d] + (g | 1)) & 255`
+          - `o < 0` (`σ_g⁻¹`): `c[a] = (171 * (c[a] + 2 * c[d] - (g | 1))) & 255`
+       3. 최종 출력: `out32 = ((c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3]) >>> 0`.
+     - **역함수 및 전단사(Bijectivity) 증명 (`D8`)**: 각 스텝 `S_b : (Z/256)^4 → (Z/256)^4`는 `a ≠ d`이므로 `c[d]`를 고정한 상태에서 `c[a]`에 대한 아핀 전단사이며, `gcd(3, 256) = 1`, `3 × 171 = 513 ≡ 1 (mod 256)`이므로 야코비안 행렬식이 `3` 또는 `171 ∈ (Z/256)^×`다. 따라서 임의 길이 `prog`의 합성 함수는 `(Z/256)^4` 위의 **전단사(단사+전사)**다. 역방향 실행(`prog`를 역순 순회하며 `o >= 0`에 `171` 식, `o < 0`에 `3` 식 적용)은 임의의 목표 `out32`에 대해 **항상 유일한 초기 상태 `s0`**를 산출하며, `ticket = (s0 ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`로 복원한다.
+     - **자동 DCE 저항 변환**: 컴파일러는 `π_A → π_B` 인접 전치 분해에 시드 기반 순수 브레이드 `σ_g²`(`slots[]`엔 항등이나 `3² = 9 ≢ 1 mod 256`이므로 `c[]`를 비자명하게 변형; `σ_g σ_g⁻¹`은 주입 금지)와 Reidemeister III(`σ_i σ_{i+1} σ_i ↔ σ_{i+1} σ_i σ_{i+1}`) 재작성을 주입한다.
+   - **Engine `1` — `MapQueue-VM` (`balanced` + `hardened`, 지원 범위 `N ≤ 361`, ~220 B min)**:
+     - **내장 캡처 (`P2-18`)**: standalone 런타임 IIFE 시작 시점과 `runVm`의 `packages/core/src/runtime/chaos/` 모듈 로드 시점에 `Map`, `Map.prototype.forEach`, `Map.prototype.delete`, `Map.prototype.set`을 클로저에 1회 캡처해 `.call`로 호출한다(페이지 스크립트의 `Map.prototype` 몽키패칭 면역).
+     - **단일 종료 상한 (`P2-18`, `P2-24`)**: `prog`는 `u16 bitCount`(앞 2바이트, little-endian) + packed 비트스트림으로 구성한다. 비트 `0`은 꼬리 재삽입(`delete` + `set`), 비트 `1`은 방출(`out[w++] = v; delete`)이다. `N`개 슬롯의 임의 퍼뮤테이션은 emit `N`회 + requeue 최대 `N(N-1)/2`회이므로 **`bitCount ≤ N(N+1)/2 ≤ 65535` (`N ≤ 361`)**을 계약 상한으로 고정하며, 런타임은 스텝당 `fuel`(초기값 `bitCount`)을 1씩 감소시켜 유한 종료를 보장한다.
+     - **비순환 라우트 산출 및 역산 (`P2-22`)**: 해시 `h`는 `0x811c9dc5`에서 시작해 **`(k, step)`만으로** FNV-1a를 접는다(`s0` 비의존). 루프 종료 후 `out32 = (h ^ s0) >>> 0`을 반환한다. `h`가 `s0`와 무관하므로 컴파일러는 `runtime/chaos/` 동일 함수로 `h`를 구한 뒤 **`s0 = (h ^ targetOut32) >>> 0`**, **`ticket = (s0 ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`**으로 정확히 역산한다(다중 홉 연쇄 포함 왕복 일치 보장).
+   - **Engine `2` — `GenPingPong-VM` (`hardened` 2~3-hop 전용, 지원 범위 `N ≤ 256`, ~260 B min, `P2-25`)**:
+     - **`prog` 포맷**: 짝수 길이 `Uint8Array`(`2 * T` 바이트). 각 스텝 `t ∈ [0, T-1]`은 2바이트 스왑 쌍 `(i = prog[2t], j = prog[2t + 1])`을 인코딩한다(`0 ≤ i, j < N ≤ 256`). 임의 퍼뮤테이션 `π_A → π_B`는 최대 `N - 1`개 전치(`O(N)` 바이트)로 분해되며, 컴파일러는 시드 기반 항등 더미 스왑 쌍 `(i, j), (i, j)` 또는 자기 스왑 `(i, i)`를 주입해 `slots[]`는 보존하되 `h`를 변형시킨다.
+     - **2-제너레이터 동기 탁구 전이표**:
+       - 진입 시 입력 `slots`를 동일 `SlotFile` 종류로 복제한 `buf`와 두 개의 교차 1회용 동기 제너레이터 `gA(buf, prog)`·`gB()`를 생성한다(Promise/마이크로태스크 0건, `INV-T1` 준수; 탈출 시 즉시 폐기).
+       - **`gA` (슬롯 스왑 코루틴)**: `t = 0 .. (prog.length >>> 1) - 1` 동안 `i = prog[2t]`, `j = prog[2t + 1]`에 대해 `i < buf.length && j < buf.length`이면 `buf[i] ↔ buf[j]`를 교환하고, `mix = (((i << 8) | j) ^ t) >>> 0`을 `yield`한다.
+       - **`gB` (FNV-1a 누산 코루틴)**: 지역 `h = 0x811c9dc5`를 유지하며 트램펄린이 `gB.next(mix)`로 넘긴 `mix`마다 `h = Math.imul((h ^ mix) >>> 0, 0x01000193) >>> 0`을 갱신하고 `yield h`한다(`s0` 비의존).
+       - 트램펄린 루프는 `gA.next()`가 `done: true`를 반환할 때까지 `mix → gB.next(mix)`를 왕복하며, 종료 후 **`out32 = (h ^ s0) >>> 0`**을 반환한다.
+     - **역산 (`P2-25`)**: `h`가 `(prog)`만의 함수이므로 컴파일러는 `runtime/chaos/` 동일 함수로 `h`를 구한 뒤 `s0 = (h ^ targetOut32) >>> 0`, `ticket = (s0 ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`으로 유일하게 역산한다.
+   - **홉별 엔진 배정표 및 비순환 Fallback 체인 (`P2-24`, `P2-25`)**:
+     - **홉 선택 규칙**:
+       - `fast`: `0-hop` (비활성).
+       - `balanced` (`1-hop`): hop `0` ∈ `{0, 1}` (시드 선택, 기본 가중 `0` 우선).
+       - `hardened` (`1~3-hop`): `1-hop` 엣지는 hop `0` ∈ `{0, 1}` (**1-hop에 Engine 2 금지**); `2-hop`은 hop `0` ∈ `{0, 1}`, hop `1` = `2`; `3-hop`은 hop `0` ∈ `{0, 1}`, hop `1` ∈ `{0, 1, 2}`, hop `2` = `2`. (내부 테스트 훅은 임의 엔진/홉 수 강제 가능.)
+     - **단방향 비순환 Fallback 체인 (`P2-24`)**: 선택한 엔진이 슬롯 수 상한 또는 환경 조건을 만족하지 못하면 다음 **단방향 순서**로만 하강한다(순환 금지):
+       `Engine 2 (N ≤ 256) → Engine 0 (N ≤ 128) → Engine 1 (N ≤ 361, Map 캡처 성공) → 함수 단위 비혼돈(MESH_JUMP + 전체 y)`
+       (단, Engine 0이 `N > 128`로 실패하면 Engine 1로만 이동하며, Engine 1이 `N > 361` 또는 `Map` 캡처 불가로 실패하면 Engine 0으로 되돌아가지 않고 즉시 함수 단위 비혼돈으로 종결한다.)
+     - **Fallback 재합성 (`P2-24`, `P2-25`)**: 강등된 홉은 동일 `π_A → π_B`와 목표 `out32`를 유지한 채 새 엔진의 `prog`/`ticket`을 재합성한다. 각 홉의 `out32`는 그 홉의 목표값이므로 다음 홉의 `salt`는 바뀌지 않으며, 이후 홉은 재합성하지 않는다.
+
+4. **비진입 노드 `y` 생략, 실패 경로, 혼돈 바이트 예산 (`D10`, `D11`, `P2-16`, `P2-17`, `P2-19`)**:
+   - **비진입 노드 `y` 생략의 목적 (`D11`, `P2-19`)**: 혼돈 활성 함수에서는 진입 노드 `nodes[0].y`(프레임 인자 `0..paramCount-1`·`capturedSlots` 설치용)만 유지하고 비진입 노드(`k ≥ 1`)의 `y`(`permutation[]`)를 생략한다. 이는 크기 최적화가 아니라 **평문 `π_k` 테이블을 번들에서 제거하는 난독화 목적**이다(`prog`는 `O(n²)` 바이트일 수 있어 gzip 크기가 늘 수 있음). 1-hop부터 우선 적용·실측한 뒤 예산 내에서 3-hop으로 확대한다.
+   - **교차 `catch` Post-Condition (`P2-17`)**: 파티셔닝 직후 `handler.catchNode !== undefined && handler.catchNode !== nodeIndex`인 핸들러가 하나라도 발견되면, 해당 함수를 **함수 단위 비혼돈 경로(`MESH_JUMP` + 전체 `y`)**로 fallback한다("region이 원자적이다"를 가정이 아니라 강제 검사로 유지).
+   - **16비트 `pc` Guard & 혼돈 바이트 예산 (`D10`, `P2-16`)**:
+     - `nodes.length > 0xffff` 또는 임의 노드의 `code.length > 0xffff`이면 해당 함수를 단일 노드 fallback(혼돈 비활성)으로 되돌린다.
+     - 함수 단위 혼돈 바이트 예산(`prog` 총 바이트 상한)을 두고, 초과 시 결정적으로 **`3-hop → 1-hop → 함수 단위 비혼돈(`MESH_JUMP` + 전체 `y`)`** 순으로 축소한다(함수 단위 all-or-nothing).
+
+5. **와이어 포맷 v3 호환, `INV-C1` 파이프라인 순서, 구조 검증 (`P2-17`, `P2-23`, `P2-26`)**:
+   - **와이어 포맷 v3 리더/라이터 호환 (`P2-26`)**:
+     - **Writer (`pack/serialize.ts`)**: 프로그램 내 하나 이상의 함수에 `fn.chaos !== undefined`이면 헤더 **`u8 version = 3`**을 쓰고 `VmFunction` `flags` **bit 4 (`FLAG_CHAOS = 16`)**로 선택적 `chaos[]` 섹션(`varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`)을 직렬화한다. 모든 함수에 `fn.chaos === undefined`이면 **`u8 version = 2`**를 유지해 기존 v2 출력과 100% 바이트 동일성을 보존한다.
+     - **Reader (`unpackProgram` & standalone `_u`)**: **`version === 2`와 `version === 3`을 모두 수용**한다(`version === 2`이면 bit 4 무시, `version === 3`이고 bit 4가 1이면 `chaos[]` 읽기; 그 외 버전은 `RangeError`). literal 출력은 `fn.chaos` 존재 시에만 `h` 필드를 방출한다.
+   - **`INV-C1` 다이제스트 확장 공식 및 파이프라인 순서 (`P2-17`, `P2-23`)**:
+     - `computeDigestChain(nodes, chaos?)`에서 `chaos !== undefined && chaos.length > 0`이면 **노드 0 해시 직전의 초기 시드**를 `hash = digestChaos(chaos, DIGEST_SEED)`로 갱신한다(`digestChaos`는 `chaos.length`, 각 엣지의 `hops.length`, 각 홉의 `engine`, `ticket`, `prog.length`, `prog` 바이트를 `digestMix`로 순서대로 혼합). `chaos === undefined`이면 `DIGEST_SEED`에서 그대로 시작해 v2 체인과 **100% 바이트 동일**하며, 별도 `chaosDigest` 필드 없이 `nodes[0].digest`부터 모든 혼돈 엣지 변조를 감지(`RangeError`)한다.
+     - **파이프라인 순서 고정 (`P2-23`)**: 컴파일 순서는 반드시 **`노드 어셈블리 → chaos 엣지 생성(및 비진입 y 생략) → computeDigestChain(nodes, fn.chaos)`** 순을 따른다(`backends/register.ts` 초기 계산). 또한 선택 모드의 함수 id 재배치(`prepared.ts` `relocateFunctionIds`)에서도 반드시 **`computeDigestChain(relocated, fn.chaos)`**로 `fn.chaos`를 함께 전달해 재계산한다.
+   - **구조 검증 (`isa/validate.ts`, `P2-17`, `P2-27`)**:
+     - **함수 단위 상호 배타(all-or-nothing)**: `fn.chaos !== undefined`이면 해당 함수에 `Op.MESH_JUMP`가 **0개**여야 하고, `fn.chaos === undefined`이면 `Op.CHAOS_JUMP`가 **0개**여야 한다.
+     - 혼돈 활성 함수는 `nodes.length > 0` 및 모든 `node.code.length > 0`을 보장해야 하며(`% 0` 방지), 모든 `Op.CHAOS_JUMP`는 `edgeId < fn.chaos.length`, `hops.length >= 1`, `engine ∈ {0, 1, 2}`를 만족해야 한다.
+
+6. **`M2.3` 5축 검증 게이트 (`P2-20`, `P2-22`~`P2-27`)**:
+   1. **자동 DCE/슬라이싱 저항 & 이식 방어 검증 (`P2-20`, `P2-27`)**:
+      - 테스트 전용 리맵 우회 훅(또는 수동 변조 방출 코드)으로 혼돈 슬롯 리맵을 건너뛰면 실제 코퍼스 출력이 깨짐을 단정.
+      - `BraidQuandle`에서 순수 브레이드 `σ_g²` 쌍 하나만 제거해도 `(targetNode, targetPc)` 라우팅이 즉시 깨짐을 단정.
+      - 동일 `prog`/`ticket`에 다른 `salt16`을 넣어 실행할 때 크래시(예외) 없이 **원시 `out32`가 달라지고 실제 코퍼스 출력/슬롯 배치가 파손됨**(이식 방어; `% nodes.length` 우연 충돌 허용)을 단정.
+   2. **무상태·동시성·왕복·패리티 (`P2-3`, `D7`, `P2-22`, `P2-24`, `P2-25`)**:
+      - Engine `0`/`1`/`2` 각각의 임의 `prog`/`target` 역합성 → 실행 왕복(`out32 === target`) + 다중 홉 연쇄 테스트.
+      - 경계 fallback 테스트: `N = 128/129/256/257/361/362`, `Map` 캡처 실패, `N > 128` + `Map` 캡처 실패 시 비혼돈 종단 fallback.
+      - 서로 다른 분기 입력 반복 호출, 깊은 재귀, 네이티브 콜백 재진입, `Promise.all` 병렬 비동기 호출이 네이티브와 100% 일치 + `runtime/chaos/` ↔ standalone emitter 고정 벡터 패리티(엔진 `0`/`1`/`2` 및 1·2·3-hop 강제 훅).
+   3. **핫 루프 진입 0건 (정적 + 동적 이중 검증)**: 정적으로 `loopDepth >= 1` 블록 내 `Op.CHAOS_JUMP` 0개 + 동적 런타임 카운터 `0`.
+   4. **패커 v2/v3 + `INV-C1` + 선택 모드 재배치 + 결정성 + 다양성 (`P2-23`, `P2-26`)**: v2 페이로드 하위 호환 리더 테스트, literal/packed 패리티, 선택 모드 + chaos + 함수 id 재배치 후 첫 활성화 통과 + `chaos` `prog` 1바이트 변조 시 `RangeError`, `PreparedModule` JSON 왕복 바이트 동일성, 2시드 혼돈 프로그램 변이 확인.
+   5. **크기 게이트 & `fast` Golden Hash (`P2-20`, `P2-26`)**: `fast` 픽스처 3종의 출력 **golden SHA-256 해시 고정**(회귀 차단), `balanced ≤ 10 KB`, `hardened ≤ 20 KB` (min+gzip, [BENCH_GATES.md](./BENCH_GATES.md) §3.3의 교차 엣지 다수 worst-case 픽스처 포함).
 
 ---
 

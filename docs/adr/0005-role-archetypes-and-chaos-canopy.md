@@ -1,8 +1,8 @@
 # ADR-0005: 역할 특화 마이크로-VM 아키타입, 혼돈의 수풀(Chaos Canopy), 동적 노드 풀 및 2단계 서버 합성 API
 
-- **상태**: 채택 (Accepted, Round 3 검토 `P2-1`~`P2-11` 반영)
-- **날짜**: 2026-12-02
-- **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [THREAT_MODEL.md](../THREAT_MODEL.md), [BENCH_GATES.md](../BENCH_GATES.md), [CHAOS_CANOPY_IDEAS.md](../CHAOS_CANOPY_IDEAS.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0002](./0002-mvp-backend-topology.md), [2026-12-02-phase2-design.md](../reviews/2026-12-02-phase2-design.md)
+- **상태**: 채택 (Accepted, Round 3 `P2-1`~`P2-11` 및 Round 4 `P2-12`~`P2-27`/`D6`~`D11` 반영)
+- **날짜**: 2026-12-02 (2026-12-03 `M2.3` 확정 개정)
+- **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [THREAT_MODEL.md](../THREAT_MODEL.md), [BENCH_GATES.md](../BENCH_GATES.md), [CHAOS_CANOPY_IDEAS.md](../CHAOS_CANOPY_IDEAS.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0002](./0002-mvp-backend-topology.md), [2026-12-02-phase2-design.md](../reviews/2026-12-02-phase2-design.md), [2026-12-03-m23-design.md](../reviews/2026-12-03-m23-design.md)
 
 ---
 
@@ -51,32 +51,38 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
 
 ```text
 [전문화 VM A (슬롯 배치 π_A)]
-       │  MESH_JUMP(opaqueTicket)     ← A는 혼돈 VM의 존재를 모름
+       │  CHAOS_JUMP(edgeId, salt16)  ← A는 targetNode/targetPc/π_B/혼돈 엔진을 모름
        ▼
-[트램펄린 라우터] ──▶ [동적 혼돈 VM #1 (RingQueue ISA)] ──▶ [동적 혼돈 VM #2 (SwapMix / OISC ISA)]
-       │  (π_B로 재배치된 슬롯 + 동적 산출된 nextNode/nextPc)
+[트램펄린 라우터] ──▶ [혼돈 VM hop 1 (BraidQuandle / MapQueue)] ──▶ [hop 2~3 (GenPingPong 등, hardened)]
+       │  (π_B로 재배치된 슬롯 + 동적 산출된 targetNode/targetPc)
        ▼
-[전문화 VM B (슬롯 배치 π_B)]          ← B도 혼돈 VM의 존재를 모름
+[전문화 VM B (슬롯 배치 π_B)]          ← B도 혼돈 VM의 존재를 모름 (k≥1은 y 테이블 미보유)
 ```
 
 1. **전문화 VM의 비인지(Obliviousness)**:
-   - 전문화 VM(`compute`/`data`/`control`/`async`)은 혼돈 VM의 존재를 알지 못하며, 블록 전환 시 오직 불투명 티켓 `MESH_JUMP(opaqueTicket)`만 트램펄린 라우터로 넘긴다.
-2. **데드 코드 제거(DCE) 불가 — 실제 연산 참여**:
+   - 전문화 VM(`compute`/`data`/`control`/`async`)은 혼돈 VM의 존재, 목적지 `(targetNode, targetPc)`, 상대 슬롯 배치 `π_B`를 알지 못하며, 혼돈 활성 시 블록 전환에 오직 불투명 경계 명령 `CHAOS_JUMP(edgeId, salt16)`만 트램펄린 라우터로 넘긴다(`MESH_JUMP(targetNode, targetPc)`는 `M2.0`/`M2.2` 호환 및 비혼돈 단위 테스트 경로로 유지).
+2. **자동 데드 코드 제거(DCE)·정적 슬라이싱 저항 — 실제 연산 참여 (`P2-20`)**:
    - 혼돈 VM은 무의미한 더미 연산이 아니라 프로그램 정합성에 필수적인 실제 작업을 수행한다:
-     - **노드 간 물리 슬롯 배치 브릿지 (`π_A → π_B`)**: 전문화 VM A와 B가 서로 다른 물리 슬롯 퍼뮤테이션 `π_A`, `π_B`를 사용할 때, 중간 혼돈 VM이 `frame.slots`를 `π_A`에서 `π_B`로 변환한다. 혼돈 VM을 제거·우회하면 B가 잘못된 슬롯을 읽어 즉시 오작동한다.
-     - **다음 목적지 동적 산출**: `opaqueTicket`으로부터 실제 `(nextNodeId, nextPc)`를 비상식적 상태 전이 연산으로 계산해 정적 CFG 간선을 은닉한다.
-     - **경계 순수 연산 납치 (Phase 3 확장)**: 전문화 블록 경계의 비예외 순수 연산(상수 유도, 정수/비트/비교)을 혼돈 VM으로 흡수한다.
-3. **비상식적 초소형 ISA (Anti-LLM-Prior Micro-ISAs)**:
-   - LLM의 사전학습 편향(표준 Register/Stack VM)을 깨기 위해 엔진당 ~30~60줄(~300~500B)의 기괴한 마이크로 아키텍처를 조합한다:
-     - **RingQueue-VM**: 랜덤 액세스 대신 원형 FIFO 큐 회전(`rot`/`peek`/`mix-push`)으로 슬롯 재배치·연산 수행.
-     - **SwapMix-VM**: 매 명령이 두 슬롯을 스왑함과 동시에 1회용 지역 누산기 `acc`를 비선형 갱신해 다음 디코드/라우팅에 개입.
-     - **OISC/SUBLEQ 변형 (Phase 3)**: 1~3개 범용 기괴 명령으로 경계 연산과 라우팅을 다단계 전개.
+     - **노드 간 물리 슬롯 배치 브릿지 (`π_A → π_B`)**: 전문화 VM A와 B가 서로 다른 물리 슬롯 퍼뮤테이션 `π_A`, `π_B`를 사용할 때, 중간 혼돈 VM이 `frame.slots`를 `π_A`에서 `π_B`로 변환한다. 혼돈 활성 시 비진입 노드(`k ≥ 1`)의 평문 `y`(`permutation[]`) 테이블을 번들에서 생략해 평문 `π_k` 노출을 없애며(크기 절감이 아닌 난독화 목적, `D11`), 혼돈 VM을 제거·우회하면 B가 잘못된 슬롯을 읽어 즉시 오작동한다.
+     - **다음 목적지 동적 산출 (Zero Target Table, `D8`/`D9`)**: `ticket`과 `salt16`(forward 입력) 및 슬롯 전이 과정에서 파생된 상태로부터 실제 32비트 라우트 `(targetNode << 16) | targetPc`를 계산해 정적 CFG 간선을 은닉한다. 예컨대 `BraidQuandle-VM`의 순수 브레이드 `σ_g²` 쌍은 `slots[]`에는 항등이지만 콴들 4-레인 상태를 변환(`3² = 9 ≢ 1 mod 256`)하므로, 이 쌍을 삭제하면 목적지 산출이 즉시 깨진다. *(Kerckhoffs 한계: `ticket`·`prog`와 엔진 코드가 번들에 정적으로 존재하므로 오프라인 에뮬레이션으로는 목적지 복원이 가능하다 — [THREAT_MODEL.md](../THREAT_MODEL.md) §4.1.)*
+     - **경계 순수 연산 납치 (Phase 3 확장)**: 전문화 블록 경계의 비예외 순수 연산(상수 유도, 정수/비트/비교)을 혼돈 VM으로 흡수한다([CHAOS_CANOPY_IDEAS.md](../CHAOS_CANOPY_IDEAS.md) `C-1`~`C-3`).
+3. **비상식적 초소형 ISA — `M2.3` v1 3-엔진 포트폴리오 (`M2.3` 설계 — 미구현)**:
+   - LLM의 사전학습 편향(표준 Register/Stack VM)을 깨고 `INV-T1`(100% 동기)·`P2-3`(교차 1회용 무상태)·CSP-Safe·`SlotFile` 종류별 허용 값 보존을 모두 만족하는 초소형 엔진 3종을 단일 TS 소스(`packages/core/src/runtime/chaos/`, `D7`)와 emitter 고정 벡터 패리티로 조합한다(미사용 엔진은 트리셰이킹):
+     - **Engine `0` — `BraidQuandle-VM` (`balanced` 기본 + `hardened`, `N ≤ 128`, ~280 B min)**: Artin 브레이드 단어(`Int8`: `o >= 0` → `σ_g`, `o < 0` → `σ_g⁻¹`)로 `slots[]` 인접 스왑을 수행하는 동시에, 4-레인 가역 Alexander Quandle(`(Z/256)^4` 위 전단사, `3` / 역원 `171`, `D8` 증명: [IR.md](../IR.md) §4.12-3) 상태를 얽어 실행한다. 컴파일러는 `π_A → π_B` 인접 전치 분해에 시드 기반 순수 브레이드 `σ_g²`와 Reidemeister III 재작성을 주입한 뒤, 목표 `out32`에서 **역방향** 실행해 유일한 32비트 `ticket`을 합성한다.
+     - **Engine `1` — `MapQueue-VM` (`balanced` + `hardened`, `N ≤ 361`, ~220 B min)**: standalone IIFE 및 `runVm`의 `runtime/chaos/` 모듈 초기화 시 캡처한 `Map`/`Map.prototype.{forEach,delete,set}`(`.call` 호출, `P2-18`)의 순회 중 꼬리 재삽입 규범을 단일 유한 상한(`bitCount ≤ N(N+1)/2 ≤ 65535`, `P2-24`) FIFO 태그 시스템으로 사용한다. `(k, step)`만으로 FNV-1a 해시 `h`를 접고 `out32 = (h ^ s0) >>> 0`으로 출력해 순환 의존 없이 `ticket`을 역산한다(`P2-22`).
+     - **Engine `2` — `GenPingPong-VM` (`hardened` 2~3-hop 전용, `N ≤ 256`, ~260 B min, `P2-25`)**: 100% 동기 `function*` 2-제너레이터 코루틴 탁구(`gA` 2바이트 스왑 쌍 `(i, j)` 전이 ↔ `gB` `(i, j, t)` FNV-1a 누산, Promise/마이크로태스크 0건)로 `out32 = (h ^ s0) >>> 0`을 산출하고 `ticket`을 역산한다. 단방향 비순환 fallback 체인은 `Engine 2 (N ≤ 256) → Engine 0 (N ≤ 128) → Engine 1 (N ≤ 361, Map 캡처 성공) → 함수 단위 비혼돈(MESH_JUMP + 전체 y)`으로 고정한다(`P2-24`). 강등된 홉은 동일 `π_A → π_B`·목표 `out32`를 유지한 채 새 엔진의 `prog`/`ticket`을 재합성하며, 이후 홉의 `salt`는 그 `out32`로 유지된다.
+     - **Phase 3 확장 후보**([CHAOS_CANOPY_IDEAS.md](../CHAOS_CANOPY_IDEAS.md)): `OISC/SUBLEQ`, `ClampView-VM`, `CombinatorSpine-VM`, 경계 순수 연산 대수적 결합(`C-1`), int32 값 도메인 재인코딩(`C-2`), 크로스풀 위빙(`C-3`).
 4. **불변식·성능·프리셋 상한**:
-   - **실행 간 상태 보유 금지 (`P2-3`)**: 혼돈 VM의 내부 상태(`acc`, 링 큐 버퍼)는 **경계 교차 1회용(ephemeral)**으로 한정한다. 진입 시 `opaqueTicket`에서 초기 상태를 결정적으로 유도하고, `(nextNodeId, nextPc)`와 재배치된 슬롯을 반환한 뒤 즉시 폐기한다. 노드 인스턴스에 실행 간 상태를 남기는 것은 금지하며, 이를 통해 LRU Wipe·재스폰·`Promise.all` 병렬 교차·차등 테스트 결정성을 100% 보장한다.
-   - **비예외 순수 연산 한정**: 혼돈 VM은 예외를 던지지 않는 순수 연산·라우팅만 수행하므로 `INV-T2`(예외/`finally`) 및 JS 타입 강제변환 시맨틱을 깨뜨릴 위험이 없다.
-   - **핫 루프 배제**: `loopDepth >= 1` 루프 내부에는 절대 진입하지 않고 노드 간 `MESH_JUMP` 경계·Cold 분기·함수 경계에만 배치해 `G-1` 핫 루프 속도 손실을 `0`으로 유지한다.
-   - **`INV-C1` / `INV-T1` 준수**: 혼돈 노드 역시 정적 DAG 키 `H(nodeId, epoch)`로 생성되며 동기 트램펄린 내에서만 실행된다.
-   - **프리셋 정책**: `fast` 비활성(단일 `π_fn` 공유, 최대 속도·최소 크기) / `balanced` 경계 1-hop 경량 혼돈(`π_A → π_B` + 라우트 산출) / `hardened` 1~3-hop 체인 혼돈 수풀 + Phase 3 경계 연산 납치.
+   - **실행 간 상태 보유 금지 (`P2-3`)**: 혼돈 VM의 내부 상태(브레이드 콴들 레인 `c[0..3]`, 임시 `Map` 큐, 지역 `function*` 제너레이터 인스턴스)는 **경계 교차 1회용(ephemeral)**으로 한정한다. 진입 시 `s0 = (ticket ^ Math.imul((salt ^ 0xa5a5) | 1, 0x9e3779b1)) >>> 0`에서 초기 상태를 결정적으로 유도하고, `out32`(트램펄린에서 유효 범위 마스킹)와 동일 `SlotFile` 종류로 재배치된 슬롯을 반환한 뒤 즉시 폐기한다.
+   - **비예외 순수 연산 한정**: 혼돈 VM은 예외를 던지지 않는 순수 연산·라우팅만 수행하며, 변조/이식된 입력에서도 범위 마스킹으로 크래시 없이 동작해 `INV-T2`(예외/`finally`) 및 JS 타입 강제변환 시맨틱을 깨뜨리지 않는다.
+   - **핫 루프 배제**: `loopDepth >= 1` 루프 내부에는 절대 진입하지 않고 노드 간 경계·Cold 분기·함수 경계에만 배치해 `G-1` 핫 루프 속도 손실을 `0`으로 유지한다.
+   - **`INV-C1` / `INV-T1` 준수**: 혼돈 엣지 메타데이터(`engine`, `ticket`, `prog`)는 `runtime/integrity.ts`의 노드 0 이전 초기 다이제스트 시드에 혼합되며(`chaos` 부재 시 v2와 바이트 동일), 모든 혼돈 엔진(`GenPingPong-VM` 포함)은 동기 트램펄린 내에서만 실행된다.
+   - **프리셋 정책 (`D6`, `D10`, `D11`)**: `chaos`는 public 옵션이 아니라 프리셋 유도 내부 플래그다 — `fast` 비활성(0-hop, 단일 `π_fn` 공유, `M2.1b`/`M2.2`와 golden hash 동일) / `balanced` 경계 1-hop(`BraidQuandle-VM` 기본 + `MapQueue-VM`) / `hardened` 1~3-hop 체인(`BraidQuandle` / `MapQueue` / `GenPingPong`, 중간 홉 `out32`를 다음 홉 `salt`로 연쇄 전달). 함수 단위 혼돈 바이트 예산 초과 시 `3-hop → 1-hop → 함수 단위 비혼돈(MESH_JUMP + 전체 y)`으로 결정적 축소한다.
+5. **`M2.3` 확정 계약 및 후속 단계 분리**:
+   - **비진입 노드 `y` 생략 (`D11`, `P2-17`)**: 혼돈 활성 함수에서 파티셔닝 후 `catchNode !== nodeIndex` post-condition을 검증한 뒤, 진입 노드 `nodes[0].y`만 유지하고 `k ≥ 1`의 `y`를 생략한다(1-hop 우선 적용·측정 후 3-hop 확대). 교차 `catch`가 존재하거나 `pc > 0xffff`이면 함수 단위로 비혼돈/단일 노드 fallback한다.
+   - **독립 서브시드 (`P2-6`, `P2-18`)**: `edgeId`는 점프 사이트당 1개씩 `(sourceNodeIndex ASC, blockId ASC)`로 결정적 정렬하고, 각 엣지는 `deriveSubSeed(seed, 'chaos:' + fnId + ':' + edgeId)`를 사용해 `pi:` 및 `pack` 서브시드와 독립된 PRNG 스트림을 유지한다.
+   - **상세 계약 정본**: 전이표·역함수·전단사 증명, `Op.CHAOS_JUMP`(id 88), 와이어 포맷 v3(`FLAG_CHAOS = 16`), `INV-C1` 공식, 5축 검증 게이트는 [IR.md](../IR.md) §4.12 및 [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §6을 정규 계약으로 삼는다.
+   - **후속 범위 분리 (`P2-21`)**: 노드별 ISA opcode 치환 LUT 및 아키타입별 셸 차별화(`data` 키 블라인딩 스트림, `control` 핸들러 컴포저)는 `M2.3` 범위에서 제외하며, `M2.4`(`NodePool`) 착수 전 별도 결정으로 범위를 확정한다.
 
 ---
 
@@ -133,5 +139,5 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
 
 ## 결과 및 트레이드오프
 
-- **장점**: 크기 예산과 `G-1` 핫 루프 속도를 지키면서도, 프리셋 유도 아키타입 + 가변 논리 노드 + DCE 불가 무상태 혼돈 수풀 + 2단계 서버 합성 경로를 하나의 일관된 아키텍처로 통합한다.
-- **한계 (Kerckhoffs 정직성)**: 동일 아키타입 내 노드 간 차이는 데이터로 한정되므로 정적 구조 다양성은 아키타입+혼돈 엔진 수에 비례한다. 또한 혼돈 수풀과 동적 노드 풀은 정적 LLM 분석·Tier 1/2 자동 복원·CFG 추출 비용을 크게 높이지만, 동적 트레이서가 혼돈 진입 전후 `slots[]` 스냅샷을 블랙박스로 덤프하는 Tier 3 공격까지 단독으로 차단하지는 못한다. 이는 `INV-C1` 체인, Phase 3 MBA, 2단계 서버/엣지 세션 재합성과의 다층 방어로 보완한다([THREAT_MODEL.md](../THREAT_MODEL.md) §4.1).
+- **장점**: 크기 예산과 `G-1` 핫 루프 속도를 지키면서도, 프리셋 유도 아키타입 + 가변 논리 노드 + 자동 DCE·슬라이싱 저항 무상태 혼돈 수풀 + 2단계 서버 합성 경로를 하나의 일관된 아키텍처로 통합한다.
+- **한계 (Kerckhoffs 정직성)**: 동일 아키타입 내 노드 간 차이는 데이터로 한정되므로 정적 구조 다양성은 아키타입+혼돈 엔진 수에 비례한다. 또한 혼돈 수풀과 동적 노드 풀은 정적 LLM 분석·Tier 1/2 자동 복원·CFG 추출 비용을 크게 높이지만, 정적 오프라인 에뮬레이션으로 목적지를 복원하거나 동적 트레이서가 혼돈 진입 전후 `slots[]` 스냅샷을 블랙박스로 덤프하는 Tier 3 공격까지 단독으로 차단하지는 못한다. 이는 `INV-C1` 체인, Phase 3 MBA, 2단계 서버/엣지 세션 재합성과의 다층 방어로 보완한다([THREAT_MODEL.md](../THREAT_MODEL.md) §4.1).

@@ -53,12 +53,15 @@
   - `hardened`: Decoy 핸들러 ≤ 15%, Decoy 파이버 ≤ 35%
 - **비용 계상**: 모든 Decoy는 성능·크기 예산에서 **순수 비용**으로 분리 측정하며, 추후 축 ③ 벤치마크에서 "정적 슬라이싱/LLM의 Decoy 식별률"로 실효성을 검증한다.
 
-### 4.1 혼돈의 수풀(Chaos Canopy)의 보안 위치와 한계 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md))
+### 4.1 혼돈의 수풀(Chaos Canopy)의 보안 위치와 한계 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), `M2.3` 설계 — 미구현)
 
-순수 Decoy와 달리 **Chaos Canopy**의 동적 혼돈 VM(`RingQueue-VM`, `SwapMix-VM`, Phase 3 `OISC`)은 전문화 VM 간 경계에서 **교차 1회용 무상태**로 동작하며 **실제 슬롯 배치 변환(`π_A → π_B`), 다음 목적지 `(nextNodeId, nextPc)` 산출, 비예외 경계 순수 연산**을 수행한다:
-- **실질적 효과**: 전문화 VM은 혼돈 VM의 존재를 모르며, 혼돈 VM을 제거·우회하면 즉시 오작동하므로 정적 DCE/슬라이싱으로 소거되지 않는다. 비상식적 ISA와 동적 `NodePool` 스폰/퇴거가 결합해 **Tier 1 자동 복원기와 Tier 2 정적 LLM 분석가의 사전학습 패턴 매칭·CFG 복원 비용을 크게 높인다.**
-- **명시적 한계 (Kerckhoffs)**: 동적 트레이서(Tier 3)가 혼돈 VM 진입 직전과 탈출 직후의 `CallFrame.slots[]` 및 목적지 PC 스냅샷을 덤프하면 입출력 매핑 자체는 블랙박스로 관찰 가능하다. 따라서 혼돈 수풀 단독 방어를 주장하지 않으며, **`INV-C1` DAG 체인·역할 아키타입 이질성·Phase 3 MBA·2단계 서버/엣지 세션 재합성(`synthesizeFromIR`)**과의 다층 방어 계층으로 위치시킨다.
-- **성능·스텝 예산**: `loopDepth >= 1` 핫 루프 내부에는 절대 배치하지 않으며, 프리셋 상한(`fast` 0-hop / `balanced` 경계 1-hop / `hardened` 1~3-hop)을 강제한다.
+순수 Decoy와 달리 **Chaos Canopy**의 동적 혼돈 VM(`BraidQuandle-VM`, `MapQueue-VM`, `hardened` `GenPingPong-VM`, Phase 3 `OISC` — [CHAOS_CANOPY_IDEAS.md](./CHAOS_CANOPY_IDEAS.md))은 전문화 VM 간 경계에서 **교차 1회용 무상태**로 동작하며 **실제 슬롯 배치 변환(`π_A → π_B`), 다음 목적지 `(targetNode, targetPc)` 산출, 비예외 경계 순수 연산**을 수행한다:
+- **실질적 효과**: 전문화 VM은 `CHAOS_JUMP(edgeId, salt16)`만 방출해 혼돈 VM의 존재와 목적지를 모르며, 혼돈 활성 시 평문 `π_k` 노출을 없애기 위해 비진입 노드(`k ≥ 1`)의 `y`(`permutation[]`) 테이블을 번들에서 생략한다(`D11`). 혼돈 VM이나 `BraidQuandle`의 `σ_g²` 쌍을 제거·우회하거나 다른 `salt16`으로 엣지를 이식하면 슬롯 배치 또는 목적지 산출이 즉시 깨지므로 **자동 DCE·정적 슬라이싱·패턴 매칭으로 단순 소거되지 않는다.** 비상식적 ISA와 동적 `NodePool` 스폰/퇴거가 결합해 **Tier 1 자동 복원기와 Tier 2 정적 LLM 분석가의 사전학습 패턴 매칭·CFG 복원 비용을 크게 높인다.**
+- **명시적 한계 (Kerckhoffs, `P2-20`)**:
+  1. **오프라인 정적 에뮬레이션**: `ticket`, `salt16`, `prog`와 혼돈 엔진 코드가 모두 번들에 정적으로 존재하므로, 공격자가 해당 엔진을 오프라인에서 직접 실행하면 `(targetNode, targetPc)`와 `π_A → π_B` 매핑을 정적으로 복원할 수 있다. 혼돈 수풀의 방어 효과는 **자동 DCE·정적 슬라이싱·LLM 패턴 매칭 저항**이지 수동 에뮬레이션 불가가 아니다.
+  2. **동적 블랙박스 스냅샷 (Tier 3)**: 동적 트레이서가 혼돈 VM 진입 직전과 탈출 직후의 `CallFrame.slots[]` 및 목적지 PC 스냅샷을 덤프하면 입출력 매핑 자체는 블랙박스로 관찰 가능하다.
+  - 따라서 혼돈 수풀 단독 방어를 주장하지 않으며, **`INV-C1` DAG 체인·역할 아키타입 이질성·Phase 3 MBA·2단계 서버/엣지 세션 재합성(`synthesizeFromIR`)**과의 다층 방어 계층으로 위치시킨다.
+- **성능·스텝 예산**: `loopDepth >= 1` 핫 루프 내부에는 절대 배치하지 않으며, 프리셋 상한(`fast` 0-hop / `balanced` 경계 1-hop / `hardened` 1~3-hop)과 함수 단위 혼돈 바이트 예산(`3-hop → 1-hop → 비혼돈`, `D10`)을 강제한다.
 
 ---
 

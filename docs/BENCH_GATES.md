@@ -118,6 +118,14 @@ IR Bytecode → Compact Varint 직렬화
 - `measureCodeSize`(`gzipSync(level 9)`)를 공용 측정 경로로 연결해 실제 `obfuscate()` 산출물을 자동 검증한다.
 - **고정 픽스처 3종**(① 빈 모듈 / ② 소형 함수 1개 / ③ 중형 모듈)에 대해 **런타임 고정비와 프로그램 페이로드 크기를 분리 보고**하고, 프리셋별 상한 단정문을 테스트 스위트에 강제한다.
 - **구현(`M2.1b`)**: `packages/bench/test/size-gate.test.ts`가 위 3픽스처 × 3프리셋의 `raw/min/gzip`을 측정하고 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB`를 단정한다. `VMIFY_SIZE_REPORT=1`로 기준선 표를 출력한다.
+- **`M2.3` 크기 게이트 확장 계획 (`P2-16`, `P2-20`, `P2-26`, 미구현)**:
+  - **`fast` Golden SHA-256 고정**: 위 고정 픽스처 3종(`empty`/`small`/`medium`)의 `fast` 출력 SHA-256 해시를 테스트에 고정해 `CHAOS_JUMP`/혼돈 코드가 `fast` 경로로 유입되는 회귀를 바이트 단위로 차단한다.
+  - **Worst-Case(교차 엣지 다수) 픽스처 추가**: 다수의 분기·아키타입 교차 간선을 가진 함수(높은 `nodeCount` + 다중 `CHAOS_JUMP`)를 4번째 픽스처로 추가해 함수 단위 혼돈 바이트 예산(`3-hop → 1-hop → 비혼돈`, `D10`)과 `balanced ≤ 10KB` / `hardened ≤ 20KB` 상한을 실측 고정한다.
+
+  | `M2.3` 추가 검증 항목 | 대상 프리셋 | 측정/단정 기준 | 상태 |
+  | :--- | :---: | :--- | :---: |
+  | `fast` Golden SHA-256 (`empty` / `small` / `medium`) | `fast` | `M2.2` 기준 출력 SHA-256과 100% 일치 | `M2.3` 구현 시 해시 고정 |
+  | `chaos-worst-case` (다수 교차 엣지 함수) | `balanced` / `hardened` | `balanced ≤ 10KB`, `hardened ≤ 20KB` (min+gzip) + 예산 축소 경로 동작 | `M2.3` 구현 시 실측 |
 - 프리셋별 기능 단위 크기 분해표(엔진·패커·`NodePool`·혼돈 수풀별 바이트)는 `M2.1`에서 실측 확정한다.
 
 ---

@@ -276,19 +276,24 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **`INV-C1`**: `runtime/integrity.ts`가 노드별 `H(engine, code, π, prev)` 체인을 계산해 `VmNodeCode.digest`에 넣는다. 런타임은 함수 첫 활성화 시 1회 검증하고 불일치 시 `RangeError`를 던진다. 이는 무결성 지문이며 기밀성이 아니다. `π`/digest는 분할된 함수에만 붙고 `fast`·단일 노드 함수는 0바이트를 추가한다.
 - **직렬화**: literal은 노드에 `e`/`y`/`d`, 단일 노드 함수에 `e`를 추가한다. packed 포맷은 §4.10의 version 2를 따른다. 선택 모드에서 함수 id 재배치 후에는 digest 체인을 재계산한다.
 
-### 4.10 동기 패커 와이어 포맷 (`M2.1a`)
+### 4.10 동기 패커 와이어 포맷 (`M2.1a`, v4 기준)
 
-`pack/serialize.ts`가 `VmProgram`을 다음 바이트 스트림으로 직렬화하고, `runtime/emit/unpack.ts`가 같은 포맷을 standalone 런타임에서 재구성한다. `unpackProgram`은 테스트용 참조 디코더다.
+`pack/serialize.ts`가 `VmProgram`을 다음 바이트 스트림으로 직렬화하고, `runtime/emit/unpack.ts`가 같은 포맷을 standalone 런타임에서 재구성한다. `unpackProgram`은 테스트용 참조 디코더다. 필드 순서·플래그 비트·sentinel의 단일 기준은 이 절이며, 수치 상수는 `pack/wire.ts`를 공유한다.
 
-- **헤더**: `u8 version=2`, `varint functionCount`.
-- **함수**: `varint slotCount`, `paramCount`, `capturedSlots.length` + 각 슬롯, `u8 flags`(bit0 `isAsync`, bit1 `isArrow`, bit2 `nodes`, bit3 `engine`) + 선택적 `varint engine`.
-  - 단일 노드: `code`, `consts`, `blocks`, `handlers`.
-  - 메쉬: `varint nodeCount` + 노드별 `code`, `consts`, `blocks`, `handlers`, `u8 nodeFlags`(bit0 `engine`, bit1 `permutation`, bit2 `digest`) + 선택적 `varint engine` / `varint π.length` + π 항목 / `varint digest`.
+- **헤더**: `u8 version = 4`, `varint functionCount`.
+- **함수**: `varint slotCount`, `paramCount`, `capturedSlots.length` + 각 슬롯, `u8 flags` + 선택적 `varint engine`.
+  - `flags`: bit0 `isAsync`, bit1 `isArrow`, bit2 `nodes`, bit3 `engine`, bit4 `chaos`.
+  - 단일 노드(`nodes = 0`): `code`, `consts`, `blocks`, `handlers`. 이어서 `chaos = 1`이면 `chaos[]`.
+  - 메쉬(`nodes = 1`): `varint nodeCount` + 노드별 필드. 이어서 `chaos = 1`이면 `chaos[]`. 최상위 `code`/`consts`/`blocks`/`handlers`는 노드 0의 별칭이며 와이어에 중복 기록하지 않는다.
+- **노드**: `code`, `consts`, `blocks`, `handlers`, `u8 nodeFlags` + 선택적 `varint engine` / `varint π.length` + π 항목 / `varint digest`.
+  - `nodeFlags`: bit0 `engine`, bit1 `permutation`, bit2 `digest`, bit3 `sealed`.
 - **`code`**: `varint wordCount` + 워드별 `varint`.
 - **`blocks`**: `varint count` + `(varint id, varint offset)`.
 - **`handlers`**: `varint count` + `(tryStart, tryEnd, catchOffset, catchSlot+1, catchNode+1)`. `catchSlot+1 == 0`은 `null`, `catchNode+1 == 0`은 필드 없음.
-- **`consts`**: 태그(`undefined`/`null`/`false`/`true`/`number`/`string`/`bigint`/`regexp`) + 값. 숫자는 IEEE754 little-endian 8바이트로 `NaN`/`Infinity`/`-0`을 보존하고, 문자열은 UTF-16 코드 단위 `varint` 배열로 lone surrogate까지 보존한다.
-- **M2.2 확장**: version 2는 함수/노드 `engine`, 노드 `π`, `INV-C1` digest를 선택 필드로 추가한다. 필드가 없으면 M2.1과 동일한 바이트 해석을 유지한다.
+- **`consts`**: `u8 tag` + 값. tag `0..7`은 `undefined`/`null`/`false`/`true`/`number`/`string`/`bigint`/`regexp` 순서다. 숫자는 IEEE754 little-endian 8바이트로 `NaN`/`Infinity`/`-0`을 보존하고, 문자열은 UTF-16 코드 단위 `varint` 배열로 lone surrogate까지 보존한다.
+- **`chaos`**: `varint edgeCount` + 엣지별 `varint hopCount` + 홉별 `u8 engine`, `varint ticket`, `varint progLen`, `u8[progLen]`.
+- **선택 필드 이력**: `engine`/`π`/`digest`는 `M2.2`, `chaos[]`는 `M2.3`, `nodeFlags` bit3 `sealed`는 `M2.4`에서 추가됐다. 모두 v4의 선택 필드이며, 없으면 이전 의미로 해석한다.
+- **리더 형태 차이**: `deserializeProgram`은 `isAsync: false`/`isArrow: false`/`blocks: []`/`handlers: []`를 항상 채우고, standalone `_u`는 해당 optional 필드를 생략한다. 동작 계약은 동일하며 기준은 어디까지나 와이어 바이트다.
 - **Pre-1.0 단일 버전 정책 (`M2.4` 확정)**: 프로덕션 1.0 이전에는 패커 와이어 포맷의 구버전 하위 호환을 유지하지 않는다. `M2.4`부터 라이터·리더 모두 **단일 현행 버전(`version = 4`)**만 쓰며(`version !== 4` → `RangeError`), 구버전(v2/v3) 분기는 제거한다. 단, standalone 디코더 `_u`의 선택 필드 헬퍼(`rq`, `l:1` 등)는 `fast` 크기 보존을 위해 기능 플래그별로 계속 트리셰이킹한다.
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.

@@ -549,6 +549,42 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 7. **`G-2.5` 게이트**: 시맨틱 100%, 엔진 4·레지스터 엔진 동시 존재(이종성), 블록 경계 높이 0·catch 리셋·`await` 제외, `π_k`/sealed/packed/`NodePool` 왕복, `hardened` 크기·속도 예산, `fast`/`balanced` 불변을 [BENCH_GATES.md](./BENCH_GATES.md) §3.5에서 판정한다.
 
+### 4.16 Phase 3 (`G-3`) 다형성 메쉬·혼돈 수풀 v2·와이어 v5 계약 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정, 미구현)
+
+> **상태**: 설계 확정 — **구현 미착수**. 아키텍처 근거·완결 인터페이스·프리셋 표는 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)을 따른다. Phase 3는 **`M3.0`(구조화) → `M3.1`(ISA 치환·키 블라인딩·v5) → `M3.2`(Chaos v2·경계 얽힘) → `M3.3`(동적 슈퍼오퍼·MBA·병합 핸들러·G-3 종결)** 4개 마일스톤으로 순차 구현한다.
+
+1. **`M3.0` 레지스트리 & 4단계 `MeshPipeline`(+3b 재어셈블) (`D24`~`D26`)**:
+   - **4단계 + 3b 고정 순서**:
+     1. **`IRPass`**: `planMeshFunction`(regions + `hotBlocks` + `nodeArchetypes`) → `D18` `NodeRewriteContext`(`hotBlocks`, `slotReads`) → `M3.2` Cold 경계 순수 `Int32` 연산 납치 후보 태깅(원본 블록 보존 + `HijackedEdgeOp` 사이드카) → `M3.3` 핫 루프 동적 슈퍼오퍼 마이닝(`DynamicSuperopTable`).
+     2. **`NodePass` (pass A)**: `Assembler` 조립(논리 `Op` 0..88 + ephemeral superop id 128..135) → `π_k` 슬롯 치환 → 아키타입 엔진 배정 → `M3.1` 상수 풀 문자열·프로퍼티 키 블라인딩.
+     3. **`EdgePass`**: `ChaosEngineRegistry` 기반 1~3-hop 혼돈 엣지 합성 → `M3.2` `InvertibleDag` 플랜 생성·납치 커밋 **결정**(적용은 3b) → 비진입 노드(`k ≥ 1`) 평문 `y` 생략.
+     3b. **`NodePass` 재실행 (pass B)**: Engine 4에 배정된 `HijackedEdgeOp` 후보가 있는 함수만 `IRPass`를 `removeOps`와 함께 재실행하고 NodePass를 다시 어셈블한다. pass A의 `edgeKey = (fnId, sourceNode, sourceBlockId)`별 엔진 배정을 강제해 EdgePass를 재계획하며, `planMeshFunction` 결과와 `DynamicSuperopTable`은 pass A 값을 고정 재사용한다(재마이닝 금지). 재현 실패·예산 초과 시 pass A 결과로 원자적 폴백한다(어셈블된 `node.code` 사후 절단 금지).
+     4. **`FinalizePass`**: `[selective] mergeSelectivePrograms + relocateFunctionIds` → `validateProgram` → **`analysis = analyzeProgram(program)`** → **`M3.1` 엔진별 ISA 치환(`remapProgramOpcodes`, `engineMaps` 사이드카 생성)** → `sealProgramNodes`(물리 `code` 실링 + 최종 암호문 `INV-C1` 다이제스트 확정) → `packProgram(v5)` / `emitStandaloneRuntime(sealed, { analysis, engineMaps, chaosPlans, superops })`.
+   - **논리 ↔ 물리 `Op` 경계**: Stage 1~3b와 Stage 4의 `relocate`/`validate`/`analyzeProgram`은 항상 **논리 `Op` id**에서만 동작한다. `emitStandaloneRuntime`은 `options.analysis`가 주입되면 물리 코드를 재스캔하지 않으며, Wire v5에는 `opcodeMap`을 저장하지 않는다(standalone은 `case enc_e[op]:`로 직접 디스패치, `runVm` 물리 왕복 검증은 `VmRunOptions.engineMaps` 역표 사용).
+   - **`ChaosEnginePlugin` 완결 계약**: 모든 혼돈 엔진(`0: braid`, `1: map-queue`, `2: gen-ping-pong`, `M3.2` `3: combinator-spine`, `4: invertible-dag`)은 `{ id, name, capabilities, fallbackTo?, createBuildPlan?, supports, synthesize, run, emitPrelude?, emitArm(ctx) }`와 완결 입출력 타입(`ChaosSynthesisInput`/`ChaosSynthesisResult`/`ChaosRunResult`/`HijackedEdgeOp`)을 1파일로 소유한다. `supports() === false` 또는 `synthesize() === null` 시 비순환 `fallbackTo` 체인으로 강등하고, 종단 실패·예산 초과 시 함수 단위 `MESH_JUMP` 폴백한다.
+   - **선언적 `MeshProfileOverride` (`ObfuscateOptions.profile`)**: 중첩 `chaos?: Partial<MeshChaosProfile>` 부분 지정을 지원하며, 최종 유효 프로필을 `ObfuscateResult.metadata.profile`에 기록한다. `preset === 'fast'` + `profile` 조합과 `seal: true && integrity: false` 조합은 `RangeError`로 거부한다(`seal: false && integrity: true`는 평문 `INV-C1`으로 허용).
+   - **`M3.0` 무회귀 게이트**: 기존 전체 테스트 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal/packed golden SHA-256 불변, `ChaosEngineRegistry` 자동 패리티 하네스 도입.
+
+2. **`M3.1` 엔진별 ISA 치환 · 문자열/키 블라인딩 · 와이어 v5 (`D27`, `D28`)**:
+   - **엔진별 시드 치환 `case` 라벨**: 각 아키타입 엔진 `e`는 `deriveSubSeed(seed, 'isa:' + e)`로 엄격한 전단사 `enc_e[logicalOp] -> physicalOp`를 생성해 `node.code[pc]`와 standalone `switch (c[pc])`의 `case` 라벨·팔 순서를 함께 치환한다(핫 루프 `0 ns/op`).
+   - **상수 풀 문자열·프로퍼티 키 블라인딩**: 빌드 시 `BlindedStringTable`이 고유 문자열을 `stringId`로 인터닝하고 마스크를 `deriveSubSeed(seed, 'str:' + stringId)`로 유도한다(노드 간 중복·인덱스 모호성 없음). `TAG_BLINDED_STRING`은 `maskSeed`를 저장하므로 런타임 테이블이 필요 없으며, **언팩 또는 `NodePool` 노드 최초 스폰 시 `node.consts`로 1회 디코드**한다(핫 루프 프로퍼티 접근 `0 ns/op`). `mode: 'full'`은 번들 전체(`literal`/`packed`) 노출 `0건`, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`이 계약 범위다.
+   - **Pre-1.0 단일 와이어 포맷 `version = 5`**:
+     - `pack/wire.ts`의 `WIRE_VERSION = 5`로 1회 올리고 `version !== 5`(구 `v4` 포함)를 `RangeError`로 거부한다.
+     - 상수 풀 태그 **`TAG_BLINDED_STRING = 8`** (`u32 maskSeed` + `varint byteLen` + masked UTF-8 bytes; 기존 `TAG_BIGINT = 6`, `TAG_REGEXP = 7`과 충돌 없음)을 추가한다(`fast`는 `TAG_STRING = 5` 유지).
+     - `fast` literal golden SHA-256은 100% 불변이며, `fast` packed golden SHA-256은 `M2.4` 선례와 동일하게 1바이트 헤더(`4 → 5`)·`_u` 버전 검사(`!== 5`) 변경분을 반영해 `M3.1`에서 1회 재고정한다(크기 증가 `0 B`).
+     - `M3.2` 혼돈 엔진 id(`3`, `4`)·`HijackedEdgeOp`는 `VmChaosHop.engine`/`prog`에, `M3.3` 동적 슈퍼오퍼는 물리 opcode 워드에만 수납하므로 Phase 3 전체가 `version = 5`로 완결된다.
+
+3. **`M3.2` Chaos Canopy v2 — `CombinatorSpine` · `InvertibleDag` · Kerckhoffs Judo ABI (`D29`)**:
+   - **Engine `3: CombinatorSpine`**: 고정 `Int32Array` 힙 위에서 `S`/`K`/`I`/`B`/`C` 무변수 그래프 축약 + 말단 델타 콤비네이터를 제로 할당으로 실행(`maxSlots = 256`, `MAX_REDUCTION_STEPS` 정적 종료 보장, ~300 B min+gzip).
+   - **Engine `4: InvertibleDag`**: 구조적 전단사 증명이 있는 `Int32` Atom 풀(홀수 곱셈 아핀, `rotl32`, **2-adic T-함수**(OR 항 때문에 미분 기반 Newton 대신 **출력 비트 $i$가 입력 비트 $\le i$에만 의존하는 성질을 이용한 비트 단위 삼각 역산, 최대 32스텝**), 상수 XOR, $SL(2,\mathbb{Z})$ 전단, ARX 혼합, 콴들 스텝)에서 `createBuildPlan`으로 `DagPlan`(깊이 3~5)을 조립하고 Boundary Melting으로 시드별 JS AST를 방출한다. Atom별 전단사 증명 + 경계값·10,000-벡터 양방향 왕복(`inv(fwd(x))===x && fwd(inv(y))===y`) + Taint Coupling을 검증하며, 5-스텝 Newton은 프로토타입이 전 구간 성립을 증명할 때만 최적화로 허용한다.
+   - **Kerckhoffs Judo ABI (`hardened`, `boundaryEntanglement: true`)**: `_ch`가 이미 `SlotFile`을 입출력하므로 새 ISA opcode 없이 동작한다. `IRPass`는 Cold Path(`B ∉ hotBlocks`)이면서 `try` 범위 밖인 `MESH_JUMP` 블록 말미의 순수 `Int32` 연산(`ADD_I32`/`SUB_I32`/`BIT_XOR`/`ROTL`) 1~2개를 후보 사이드카로 태깅한다. `EdgePass`는 Engine `4` 배정 시 `edgeKey`와 `removeOps`만 확정하고, Stage 3b가 해당 함수를 재어셈블한 뒤 타깃 물리 슬롯(`π_B`) 디스크립터를 `hop.prog`에 직렬화해 `DagPlan` 마스크 `m32`와 대수적으로 결합·`o[dst']`에 기록한다. 재어셈블·재계획 실패 또는 비혼돈·타 엔진 폴백 시 pass A 결과와 원본 블록을 그대로 사용한다.
+
+4. **`M3.3` 핫/콜드 분리 다형성 — 동적 슈퍼오퍼 · 핸들러 MBA · Fallthrough 병합 핸들러 (`D30`, `D31`)**:
+   - **핫 루프 동적 슈퍼오퍼 (`balanced`/`hardened`)**: `VmProgram.superops?: readonly DynamicSuperopSpec[]`에 임시 opcode id `128..135`(`MAX_DYNAMIC_SUPEROPS = 8`)의 피연산자 레이아웃과 스텝을 정의하고 `instructionSize`/`validateProgram`/`relocateCode`가 선택적 `superops` 테이블을 조회해 단일 소스 원칙을 유지한다. standalone은 융합된 단일 `case enc_e[id]:` JS 핸들러를 방출하므로 와이어 추가 필드가 없으며, `runVm`은 `program.superops`(또는 `VmRunOptions.superops`)로 자동 패리티를 유지한다.
+   - **핸들러 수준 경량 MBA (`hardened`)**: `ADD_I32`/`SUB_I32`/`BIT_XOR` 32비트 정수 핸들러로 한정(`ADD_ANY` 미적용, `BigInt`/`-0`/`NaN` 무영향).
+   - **콜드 패스 다기능 병합 핸들러 (`hardened`)**: `enc_e`의 엄격한 전단사를 유지한 채 `data`/`control` 콜드 opcode 2~3개의 고유 물리 `case` 라벨을 **fallthrough 공유 본문**(`case P_A: case P_B:`)으로 병합해 `dec_e` 모호성 없이 정적 리프팅을 방해한다(`compute` 핫 루프 제외).
+   - **`G-3` 검증 게이트**: standalone JS 벤치(`measureStandalonePreset`), 3-노드 AST 슁글 가중 Jaccard 유사도, 바이너리 섀넌 엔트로피, `packages/bench` 격리 `webcrack`/`synchrony`를 [BENCH_GATES.md](./BENCH_GATES.md) §3.6·§4에서 판정한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

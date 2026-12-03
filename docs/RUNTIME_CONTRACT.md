@@ -165,7 +165,7 @@ interface CallFrame {
 ### 3.1 옵션 계약
 
 - **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다.
-- **`preset`**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다.
+- **`preset` & `profile` (`M3.0` 예정)**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다. Phase 3(`M3.0`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md))부터는 `ObfuscateOptions.profile?: MeshProfileOverride` 중첩 선언형 오버라이드로 엔진 풀·패스 구성을 커스텀할 수 있으며 유효 프로필은 `metadata.profile`에 기록한다. `preset: 'fast'` + `profile` 조합과 `seal: true && integrity: false` 조합은 `RangeError`로 거부한다.
 - **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
 - **strictness (`M2.5`)**: selective 타깃은 원본 `sourceType`과 무관하게 항상 strict 모듈로 lowering된다. 따라서 sloppy 스크립트의 조용한 쓰기 실패(예: 명명 함수식 이름 대입)와 `this` 박싱은 보존되지 않으며, `M2.5` `env` 브릿지 계약은 **ESM과 `"use strict"` 스크립트** 범위다.
 
@@ -185,7 +185,7 @@ interface CallFrame {
 ## 5. 동기 패커 계약 (`M2.1a`)
 
 1. **동기 초기화**: `emitStandaloneRuntime(..., { packed })`의 디코더는 `eval`/`new Function`/비동기 API 없이 실행 전에 `_P`를 완성한다(`INV-T1`).
-2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10·§4.13이 정본이다. Pre-1.0 단계에서는 단일 현행 버전(`M2.4`부터 `version = 4`)만 유지하며 구버전 하위 호환 분기를 두지 않는다. 참조 디코더(`unpackProgram`)는 버전 불일치·truncation·잘못된 back-distance를 `RangeError`로 즉시 실패시키며, 에미트된 런타임 `_u`는 최소 크기 유지를 위해 버전 검사만 수행한다.
+2. **포맷 정본**: 와이어 포맷은 [IR.md](./IR.md) §4.10·§4.13·§4.16이 정본이다. Pre-1.0 단계에서는 단일 현행 버전(현재 `M2.4` `version = 4`, `M3.1`에서 `TAG_BLINDED_STRING = 8` 포함 `version = 5`로 1회 갱신)만 유지하며 구버전 하위 호환 분기를 두지 않는다. 참조 디코더(`unpackProgram`)는 버전 불일치·truncation·잘못된 back-distance를 `RangeError`로 즉시 실패시키며, 에미트된 런타임 `_u`는 최소 크기 유지를 위해 버전 검사만 수행한다.
 3. **키의 성격**: `key = deriveSubSeed(seed, 'pack')`은 번들에 포함된다. 이는 정적 분석 비용을 올리는 난독화이지 기밀성이 아니다.
 4. **등가성**: `packProgram`은 압축 결과가 원본보다 작을 때만 LZSS를 사용하고, literal 경로와 동일한 `VmProgram` 의미를 보존해야 한다. `emitter-parity`가 모든 opcode 픽스처를 literal/packed 두 경로로 실행해 이를 검증한다.
 5. **결정성**: 같은 seed·같은 `VmProgram`은 같은 payload를 만들고, 다른 seed는 다른 payload를 만든다. 패스별 키는 `deriveSubSeed`로 분리한다.
@@ -211,6 +211,7 @@ interface CallFrame {
 4. **와이어 포맷 v4 & `INV-C1` 무결성 파이프라인 (`P2-17`, `P2-23`, `P2-26`, `M2.4`)**:
    - Pre-1.0 단일 버전 정책에 따라 Writer는 항상 `version = 4`를 쓰고(`FLAG_CHAOS = 16`, `NODE_FLAG_SEALED = 8`), Reader(`unpackProgram`·standalone `_u`)는 `version !== 4`를 `RangeError`로 거부한다.
    - `runtime/integrity.ts`와 standalone `_vf`는 `fn.chaos`가 존재할 때 **노드 0 이전 초기 시드**에 `digestChaos(fn.chaos, DIGEST_SEED)`를 혼합한 뒤 노드 체인을 검증한다(`fn.chaos` 부재 시 기존 체인과 바이트 동일). 컴파일러 초기 계산(`backends/register.ts`)과 선택 모드 함수 id 재배치(`prepared.ts`) 모두 `fn.chaos` 생성 이후 `computeDigestChain(nodes, fn.chaos)`를 호출해야 하며, 변조 감지 시 즉시 `RangeError`를 던진다.
-5. **단일 소스 & 두 런타임 패리티 (`D7`, `P2-13`, `P2-18`)**:
+5. **단일 소스 & 두 런타임 패리티 (`D7`, `P2-13`, `P2-18`, `M3.0`/`M3.2` 확장)**:
    - 컴파일러 합성기와 `runVm`은 `packages/core/src/runtime/chaos/`의 **단일 TS 소스**를 공유하고, standalone emitter는 고정 `(engine, slots, ticket, salt, prog)` 벡터로 `emitter-parity.test.ts`에서 패리티를 잠근다.
    - `MapQueue-VM`은 §4.2에서 캡처한 `Map` 내장 메서드를 `.call`로 호출하고, 미사용 혼돈 엔진은 standalone 출력에서 트리셰이킹한다.
+   - **Phase 3 (`M3.0`/`M3.2`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)) 확장 계약**: 모든 혼돈 엔진은 `ChaosEnginePlugin` 1파일 디스크립터로 통합되어 자동 패리티 하네스의 검증을 받는다. `M3.2`에서 추가되는 `3: CombinatorSpine`(제로 할당 `Int32Array` 힙, 정적 스텝 상한)과 `4: InvertibleDag`(시드별 `DagPlan` 기반 JS AST 합성 + Kerckhoffs Judo 순수 `Int32` 연산 납치)도 `INV-T1` 100% 동기·무상태·비예외 범위 마스킹·`SlotFile` 보존 계약을 동일하게 준수한다.

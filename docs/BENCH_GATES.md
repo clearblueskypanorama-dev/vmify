@@ -208,6 +208,26 @@ IR Bytecode → Compact Varint 직렬화
    - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
    - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
 
+### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — 미구현)
+
+1. **`M3.0` 무회귀 구조화 게이트**:
+   - `ChaosEngineRegistry` + 4단계 `MeshPipeline` + `MeshProfileOverride` 이관 후 기존 전체 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal·packed golden SHA-256 완전 불변, 등록된 모든 혼돈 엔진에 대한 자동 `runVm`↔standalone 패리티 하네스 통과.
+   - `preset: 'fast'` + `profile` 오버라이드 및 `seal: true && integrity: false` 전달 시 `RangeError` 거부, `metadata.profile` 기록 및 `synthesizeFromIR` JSON 왕복 결정성 유지.
+2. **축 ① 시맨틱 & 패리티 (`M3.1`~`M3.3`)**:
+   - **5개 랜덤 시드 × 전 기능 시맨틱 100% 통과**: `balanced`/`hardened`에서 엔진별 ISA 치환·키 블라인딩·`CombinatorSpine`·`InvertibleDag`·Kerckhoffs Judo 순수 연산 납치·동적 슈퍼오퍼·핸들러 MBA(`ADD_I32`/`SUB_I32`/`BIT_XOR` 한정)·fallthrough 병합 핸들러 전건 실행(`BigInt`, `-0`, `NaN`, `env-bridge`, `async/await`, `NodePool` LRU Wipe 포함).
+   - **구조적 전단사 & 우회 불가 증명**: `InvertibleDag` Atom별 구조적 전단사 증명(2-adic T-함수는 **비트 단위 삼각 역산(최대 32스텝)**으로 검증하고 5-스텝 Newton은 프로토타입 증명 시에만 허용) + 경계값·10,000-벡터 양방향 왕복(`inv(fwd(x))===x && fwd(inv(y))===y`) + `CombinatorSpine` 정적 스텝 상한 + Kerckhoffs Judo 경계에서 **혼돈 홉을 우회하고 슬롯 배치(`π_A → π_B`)·점프 타깃만 복구해도 비즈니스 출력 자체가 틀어짐**을 테스트로 증명.
+   - **납치 2-pass 재어셈블 결정성 (`M3.2`)**: `HijackedEdgeOp` 확정 함수만 pass B에서 `IRPass`/`NodePass`를 재실행하고, pass A의 `edgeKey → 엔진` 강제 배정으로 동일 사이트·`CHAOS_JUMP` 타깃·`π_k`를 재현한다. 동일 seed 반복 시 pass A/B 선택과 최종 바이트가 100% 동일하고, 재계획 실패 시 pass A 결과로 원자적 폴백함을 단정한다(어셈블된 `node.code` 사후 절단 금지).
+   - **와이어 v5**: `version = 5` 왕복(참조 디코더 + standalone `_u`, `TAG_BLINDED_STRING = 8` 포함) 및 구버전(`v4` 이하) `RangeError` 거부. `fast` literal golden은 완전 불변이며, `fast` packed golden은 `M2.4` 선례와 동일하게 `M3.1`에서 1바이트 헤더(`4 → 5`)·`_u` 버전 검사(`!== 5`) 변경분만 반영해 1회 재고정한다(`0 B` 증가).
+3. **축 ② 성능·크기 (Standalone JS 벤치 경로 신설)**:
+   - **Standalone JS 측정 경로 (`measureStandalonePreset`)**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행하므로 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정할 수 없다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가한다.
+   - **핫 루프 속도 회복 실증 (`M3.3`)**: `measureStandalonePreset`의 `balanced`에서 동적 슈퍼오퍼 ON이 OFF 대비 **유의미한 속도 개선**을 실증하고, `M3.1` 엔진별 ISA 치환·키 블라인딩(노드 스폰 시 1회 디코드)의 핫 루프 추가 비용이 `0 ns/op`(무회귀)임을 확인한다(구체 상한은 `M3.3` 1차 실측으로 확정).
+   - **크기 예산**: `fast` literal golden **완전 불변**, `balanced` 4픽스처 **min+gzip ≤ 12 KB**(목표 `≤ 10 KB`, `M3.1`~`M3.3` 1차 실측으로 확정), `hardened` 4픽스처 **min+gzip ≤ 20 KB**, selective 스텁 **min+gzip ≤ 6 KB** 유지.
+4. **축 ③ 정적 저항성 & Tier 1 역난독화 (`D31`)**:
+   - **평문 문자열·정적 프로퍼티 키 노출 0건 (`M3.1`)**: `mode: 'full'`(`HOT_SOURCE`, `KEY_EXPOSURE_FIXTURE`)의 `exposed`가 `literal`/`packed` 모두 **`[]`(0건)**, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`임을 `vitest` CI에서 단정.
+   - **2시드 방출 JS AST 구조 유사도 (정확한 정의)**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 전체 및 디스패처 구간별로 산출한다(상한은 `M3.3` 1차 실측으로 고정).
+   - **Packed 섀넌 엔트로피 (정확한 정의)**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
+   - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`과 `synchrony`를 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행해 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트를 커밋한다.
+
 ---
 
 ## 4. Phase별 전체 통과 게이트 요약
@@ -218,7 +238,7 @@ IR Bytecode → Compact Varint 직렬화
 | **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·스코프/TDZ/strict/`arguments` 기본 케이스·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크 + 비용 분해표 완료**, §2.3 절대·회귀 상한 통과 | 단일 시드 정상 컴파일 |
 | **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const`/`import`/strict `arguments`/`function-name`/`class` 내부 이름 `TypeError`, 외부 `arguments`/`this` 값 전달, 외부 TDZ/`typeof`, 인플레이스 `for(let)`, 예약어·`__vmify_run` 섀도잉 회피)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe(`nodeCount=8..12` CI 포함, 기본 설정은 미방문 노드 보장) + 혼돈 우회 오동작 증명 + `PreparedModule` schema v2 JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 기본 `K`(`3`/`4`) + `nodeCount` 상한(`D16`) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 + selective 스텁 크기 게이트 통과** + **프리셋 벤치 하네스(`bench:preset`) + `balanced` 무회귀 상한(`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`)** + **`synthesizeFromIR` `p50`/`p95` (`p95 ≤ 4 ms`)** | 구간별 2시드 해밍 거리(`(fnId, nodeIndex)` 실링 `node.code` ≥ 40%, 혼돈 `prog`/`ticket` 30%, `prog` 변이 100%), 동일 시드 결정성, 아키타입 핸들러 비중복률, 비진입 `y` 생략률 100%, **평문 프로퍼티 키 비회귀 스냅샷(`D17`, 블라인딩 구현은 `G-3`)** |
 | **`G-2.5`** *(보류)* | ~~Phase 2.5~~ *(Deferred)* | `StackBackend` 단독 구현 보류([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)) — `D18` 노드 리라이트 배선만 `G-3` 기반으로 흡수하고 `Phase 3`로 직행 | — | — |
-| **`G-3`** | Phase 3 종료 | 5개 랜덤 시드 × 슈퍼오퍼·MBA(`ADD_I32` 한정) 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN` 포함) | 슈퍼오퍼로 핫 루프 속도 개선 실증 + 크기 예산 통과 | 2시드 간 AST 구조 유사도, 섀넌 엔트로피, 노출 평문 문자열 0건 + **Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
+| **`G-3`** | Phase 3 종료 (`M3.0`~`M3.3`) | 5개 랜덤 시드 × `ChaosEngineRegistry`(`CombinatorSpine`·`InvertibleDag`·Kerckhoffs Judo 순수 연산 납치)·동적 슈퍼오퍼·핸들러 MBA(`ADD_I32`/`SUB_I32`/`BIT_XOR` 한정)·병합 핸들러·와이어 v5 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN`/env-bridge 포함) + 혼돈 우회 시 비즈니스 출력 훼손 증명 | 동적 슈퍼오퍼로 핫 루프 속도 회복 실증 + `fast` golden 불변 + `balanced ≤ 12 KB`(목표 10 KB) / `hardened ≤ 20 KB` | 평문 문자열·정적 프로퍼티 키 노출 **0건**(`[]`), 2시드 방출 JS AST 구조 유사도 상한, 섀넌 엔트로피 + **`packages/bench` 격리 Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |
 | **`G-5`** | Phase 5 종료 | 대표 실전 알고리즘(SHA-256, RC4/AES, JSON 파서 등) 브라우저(Playwright/CSP strict) 검증 | Vite/Rollup 번들 통합 실측 통과 | Tier 1 회귀 코퍼스 최종 통과 + (선택) 자동 LLM 디옵퍼스케이터 평가 하네스 기준선 수립 |
 

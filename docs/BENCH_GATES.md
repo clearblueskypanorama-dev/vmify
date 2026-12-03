@@ -144,13 +144,13 @@ IR Bytecode → Compact Varint 직렬화
   | `fast` Golden SHA-256 (`empty` / `small` / `medium`) | `fast` | `M2.2` 기준 출력 SHA-256과 100% 일치 | 구현 완료 |
   | `chaos-worst-case` (다수 교차 엣지 함수) | `balanced` / `hardened` | `balanced ≤ 10KB`, `hardened ≤ 20KB` (min+gzip) + 예산 축소 경로 동작 | 구현 완료 |
 - **`M2.4` 크기·golden 갱신 (2026-12-03)**:
-  - `fast` literal SHA-256 3종은 `M2.2`/`M2.3` 값과 **바이트 단위 동일**하다. `fast` packed는 v4 헤더(`version = 4`)와 `_u` 버전 검사(`!== 4`) 변경분으로 SHA-256을 재고정했다(번들 크기 증가 0 B).
+  - `fast` literal SHA-256 3종은 `M2.2`/`M2.3` 값과 **바이트 단위 동일**하다. `fast` packed는 v4 헤더(`version = 4`)와 `_u` 디코더 단계 분해로 raw SHA-256을 재고정했으며, minified SHA-256과 min+gzip 크기는 그대로다.
 
     | 픽스처 | packed SHA-256 (v4) |
     | :--- | :--- |
-    | `empty` | `c2cc31167c52cfc6…1cffaa0e` |
-    | `small` | `68f97a0f7e8f1509…b9f2078` |
-    | `medium` | `6dde7427f1ca15b7…fad695c0` |
+    | `empty` | `12eb2b496be72b78…e4c4c8be` |
+    | `small` | `e1b05a5b2460d4fe…8fc95262` |
+    | `medium` | `99093e903873e713…84ca7462` |
 
   - **포맷 리팩터링용 minified golden**: raw literal/packed SHA-256과 별도로 `minifyCode`(esbuild, lockfile 고정) 결과의 SHA-256을 `size-gate.test.ts`에 함께 고정한다. raw 해시는 방출 텍스트를 바이트 단위로 잠그고, minified 해시는 들여쓰기·개행만 바뀐 리팩터링에서 재고정 없이 토큰 변화만 검출한다. minified 해시는 esbuild 버전에 종속되므로 의존성 업그레이드 시 한 번 재고정한다.
 

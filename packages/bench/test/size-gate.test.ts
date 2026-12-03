@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { obfuscate, type ObfuscatePreset } from '@vmify/core';
 import { describe, expect, it } from 'vitest';
 import { measureCodeSize } from '../src/size.js';
@@ -37,6 +38,57 @@ const FIXTURES: readonly { name: string; code: string }[] = [
   { name: 'medium', code: MEDIUM },
 ];
 
+/** Many small branches across node boundaries: the chaos byte budget worst case. */
+const WORST_CASE = `
+function pick(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    if (i % 5 === 0) s = (s + i * 3) | 0;
+    else if (i % 5 === 1) s = (s - i) | 0;
+    else s ^= i;
+  }
+  return s;
+}
+function route(k) {
+  switch (k % 4) {
+    case 0: return pick(k);
+    case 1: return k + 1;
+    case 2: return pick(k - 1) - k;
+    default: return -k;
+  }
+}
+globalThis.__vmify_size_gate = route(64) + pick(16);
+`;
+
+const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
+  ...FIXTURES,
+  { name: 'worst', code: WORST_CASE },
+];
+
+/**
+ * `fast` byte baselines captured before `M2.3` landed
+ * (`docs/BENCH_GATES.md` §3.3). Any change here means chaos leaked into the
+ * unified-engine path.
+ */
+const FAST_GOLDEN: Readonly<Record<string, { literal: string; packed: string }>> = {
+  empty: {
+    literal: 'edfb955122699efbc7286db109ccf2baca8779a5ac6ea4bf614f234032aef09f',
+    packed: '87f0fd40935590d9a15e8fbf8025eef2cc8054b191974f9f0c263578ab45c173',
+  },
+  small: {
+    literal: '6524087854f955b45104bed80cfd7819f694bcf47beed4e58824418f0f04a7f8',
+    packed: '4e2119de74c1742c2c4334894279fcec2bb3fb3f9cc3253cbded9c4dcc2913a1',
+  },
+  medium: {
+    literal: '7d96a23500688c4a933445a6732daf0ca4cfcc16be62bf8c73c7ce5e25e2cadb',
+    packed: '164572655e202f4f6c3e2053a737cc39fe1674f5bac949f66ee966cc3ecb5794',
+  },
+};
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
 const PRESETS: readonly ObfuscatePreset[] = ['fast', 'balanced', 'hardened'];
 
 /** BENCH_GATES.md §3.2 upper bounds, in min+gzip bytes. */
@@ -54,7 +106,7 @@ describe('G-2 size gate: fixed fixtures', () => {
   for (const preset of PRESETS) {
     it(`${preset}: stays within the min+gzip budget for all fixtures`, () => {
       const runtimeOnly = measureCodeSize(compile(EMPTY, preset).code);
-      for (const fixture of FIXTURES) {
+      for (const fixture of SIZE_FIXTURES) {
         const result = compile(fixture.code, preset);
         const size = measureCodeSize(result.code);
         expect(size.rawBytes).toBeGreaterThan(0);
@@ -69,6 +121,27 @@ describe('G-2 size gate: fixed fixtures', () => {
       }
     });
   }
+
+  it('keeps the M2.2 fast baselines byte-identical', () => {
+    for (const fixture of FIXTURES) {
+      const golden = FAST_GOLDEN[fixture.name]!;
+      const literal = obfuscate(fixture.code, {
+        preset: 'fast',
+        mode: 'full',
+        sourceType: 'module',
+        seed: 1,
+      });
+      expect(sha256(literal.code), `${fixture.name} literal`).toBe(golden.literal);
+      const packed = obfuscate(fixture.code, {
+        preset: 'fast',
+        mode: 'full',
+        sourceType: 'module',
+        seed: 1,
+        packaging: 'packed',
+      });
+      expect(sha256(packed.code), `${fixture.name} packed`).toBe(golden.packed);
+    }
+  });
 
   it('keeps seed determinism and lets packaging override the preset default', () => {
     const run = (preset: ObfuscatePreset, seed: number, packaging?: 'literal' | 'packed') =>

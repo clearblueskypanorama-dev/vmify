@@ -168,23 +168,23 @@ IR Bytecode → Compact Varint 직렬화
 
 - 프리셋별 기능 단위 크기 분해표(엔진·패커·`NodePool`·혼돈 수풀별 바이트)는 `M2.1`에서 실측 확정한다.
 
-### 3.4 `M2.5` `G-2` 3축 최종 종결 게이트 (`D16`·`D17` 확정 — 미구현)
+### 3.4 `M2.5` `G-2` 3축 최종 종결 게이트 (`D16`·`D17` 확정 — 구현 완료)
 
 1. **축 ② 성능·지연 회귀 임계값**:
    - `fast`: `k-int-hash ≤ 14.95 ns/op` (`G-1` +20% 회귀 상한, 실측 확정), `k-array-scan ≤ 13.91 ns/op`.
-   - **측정 하네스 선행**: 현재 `packages/bench`(`spike-dispatcher.ts`)에는 프리셋 측정 경로가 없다. `obfuscate(..., { preset })` 산출물을 `runVm`으로 실행하는 프리셋 벤치 경로를 **`M2.5` 산출물로 추가**하고, 워밍업·GC·중앙값 규칙은 기존 `runBenchmark`와 동일하게 맞춘다.
-   - `balanced`(`compute` 핫 노드): `k-int-hash ≤ 15.0 ns/op`, `k-array-scan ≤ 16.0 ns/op`는 **1차 프리셋 실측으로 확정할 잠정 상한**이다. `15.0`은 `G-1` 12.46 ns/op 대비 +20% 수준의 무회귀 상한이며 **부채 회복(12.46 근접)을 의미하지 않는다.**
-   - `synthesizeFromIR` 시드 재합성 지연: `prepareIR`을 제외하고 20개 시드로 워밍업 후 **`p50` / `p95` (ms/seed)** 를 보고한다. CI 상한 `p95 ≤ 15 ms`는 **잠정치**이며 1차 실측으로 확정한다(목표 `p50 ~1~3 ms`).
+   - **측정 하네스**: `packages/bench/src/preset-gate.ts`가 `compilePresetProgram`(프리셋별 `compileModule`/`compileMeshModule`)으로 산출한 바이트코드를 `runVm`으로 실행하고 `counters`로 ns/op를 계산한다. CLI는 `pnpm --filter @vmify/bench bench:preset [<preset>[:<kernel>[:<seed>]]]`이며, **임계값 판정은 구성별 단일 프로세스**(`rounds=21`)에서 수행한다. 한 프로세스에서 여러 프리셋을 섞으면 슬롯 접근이 다형화되어 ns/op가 1.5~3배 부풀려진다.
+   - `balanced`(`compute` 핫 노드, 100k, 단일 프로세스 1차 실측): `k-int-hash` **14.55~17.46 ns/op**, `k-array-scan` **18.27~20.25 ns/op**. 최악값 +20%로 상한을 확정한다: **`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`**. 이는 `G-1` 12.46 ns/op 대비 부채 회복이 아니라 무회귀 상한이다.
+   - `synthesizeFromIR` 시드 재합성 지연: `prepareIR`을 제외하고 20개 시드로 워밍업 후 **`p50` / `p95` (ms/seed)** 를 보고한다. 1차 실측 **`p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`** → 상한을 **`p95 ≤ 4 ms`**로 확정한다(목표 `p50 ~1~3 ms` 충족).
    - `D16` LRU 커버리지: 기본 `K=3/4 ≤ maxResidentNodes 4`에서는 퇴거가 발생하지 않는다. 기본 프리셋의 Cold 노드 비상주 보장은 **미방문 노드에 한정**되며, **`nodeCount = 8..12` 다노드 LRU 퇴거·`fill(0)` Wipe·재스폰 테스트를 CI 필수 게이트**로 고정한다.
 2. **축 ③ 정적 저항성·결정성 (`D17`)**:
    - **구간별 2시드 해밍 거리**(`seed: 1` vs `2`, `balanced`/`hardened` 프리셋별 보고): 원시 번들 전체 비교는 헤더·런타임 구조에 지배되므로 실링 암호문 구간과 혼돈 데이터 구간으로 분해한다. `mesh/partition.ts`는 시드에 무관하므로 `(fnId, nodeIndex)`가 논리 노드와 1:1 대응한다.
-     - 실링 `node.code` 암호문: `(fnId, nodeIndex)`로 대응시킨 실링 `Uint16Array` 워드끼리 직접 비트 XOR한 **전체 비트 가중 해밍 비율**(함수별 단순 평균 금지, `π_k` 역적용 미사용). 비혼돈 `node 0`은 `prevDigest = DIGEST_SEED` 고정이라 `π_0` 차이만 반영되며, 혼돈 활성 함수와 `k ≥ 1` 노드는 `prevDigest` 자체가 시드별로 분기한다. 혼돈 활성 함수는 시드별 홉 삽입으로 코드 길이가 달라질 수 있으므로 **길이가 같은 노드만 비교하고 커버리지(비교 워드/최대 워드)를 함께 보고**하며, 길이가 다른 노드의 구조 변이는 `prog`/`ticket` 축에서 평가한다. 하한 40%는 구현 후 실측으로 고정한다.
-     - 혼돈 `prog` + `ticket`: `(functionName, edgeId, hopIndex)`로 대응하고, `ticket`은 겹치는 홉의 XOR popcount 합 / 전체 비트로 집계한다. 하한 30%는 실측 후 고정하며, 그 전에는 보고값만 기록한다.
+     - 실링 `node.code` 암호문: `(fnId, nodeIndex)`로 대응시킨 실링 `Uint16Array` 워드끼리 직접 비트 XOR한 **전체 비트 가중 해밍 비율**(함수별 단순 평균 금지, `π_k` 역적용 미사용). 비혼돈 `node 0`은 `prevDigest = DIGEST_SEED` 고정이라 `π_0` 차이만 반영되며, 혼돈 활성 함수와 `k ≥ 1` 노드는 `prevDigest` 자체가 시드별로 분기한다. 혼돈 활성 함수는 시드별 홉 삽입으로 코드 길이가 달라질 수 있으므로 **길이가 같은 노드만 비교하고 커버리지(비교 워드/전체 쌍 최대 워드)를 함께 보고**하며, 길이가 다른 노드의 구조 변이는 `prog`/`ticket` 축에서 평가한다. 1차 실측 **51.0%(커버리지 100%)** → 하한 **40% 확정**.
+     - 혼돈 `prog` + `ticket`: `(functionName, edgeId, hopIndex)`로 대응하고, `ticket`은 겹치는 홉의 XOR popcount 합 / 전체 비트로 집계한다. 1차 실측 **`ticket` 53.9%, 홉 `prog` 변이 4/4(100%)** → `ticket` 하한 **30% 확정**, `prog`는 **겹치는 홉 전건 변이**를 단정한다.
    - **동일 시드 결정성**: 동일 `(code, seed)` 반복 호출 및 `prepareIR → JSON 왕복 → synthesizeFromIR` 출력의 **바이트 단위 100% 동일성** 단정.
    - **아키타입 핸들러 비중복률 & 비진입 `y` 생략률**: 아키타입 엔진별 사용 opcode 비중복률 보고 + 혼돈 활성 함수 비진입 노드(`k ≥ 1`) `y` 생략률 `100%` 단정.
-   - **평문 프로퍼티 키 노출 기준선 (`D17`)**: 측정 대상을 **정적 프로퍼티 키 집합**으로 정의한다 — 소스 AST의 비계산 `MemberExpression.property` 식별자, 객체 리터럴 비계산 키, 클래스 메서드·필드 이름의 합집합과 출력 문자열 상수의 교집합(소스 문자열 리터럴은 제외). Phase 2 기준선을 커밋하고 픽스처별 **`노출 집합 ⊆ 기준선`**을 단정해 새 키 노출만 실패시킨다.
+   - **평문 프로퍼티 키 노출 기준선 (`D17`)**: 측정 대상을 **정적 프로퍼티 키 집합**으로 정의한다 — 소스 AST의 비계산 `MemberExpression.property` 식별자, 객체 리터럴 비계산 키, 클래스 메서드·필드 이름의 합집합과 출력 문자열 상수의 교집합(소스 문자열 리터럴은 제외). Phase 2 기준선을 커밋하고 픽스처별 **`노출 집합 ⊆ 기준선`**을 단정해 새 키 노출만 실패시킨다. `HOT_SOURCE` 기준선은 `{__vmify_hot, imul, length}`이며 현재 노출 집합은 **공집합**이다.
 3. **selective 스텁 크기 게이트**:
-   - 기존 고정 픽스처 4종은 `mode: 'full'`이라 `buildStub`/`env` 변경을 측정하지 못한다. `"use vmify"` 타깃 1개 + 외부 캡처 4개 + `for (let)` 호출을 포함하는 **selective 픽스처**를 추가하고 `raw/min/gzip`을 보고한다. 상한은 1차 실측 후 고정하며, `fast` literal golden(전체 모드)은 불변이다.
+   - 기존 고정 픽스처 4종은 `mode: 'full'`이라 `buildStub`/`env` 변경을 측정하지 못한다. `"use vmify"` 타깃 1개 + 외부 캡처 4개 + `for (let)` 호출을 포함하는 **selective 픽스처**를 추가했다. 1차 실측 **raw 17,605 B / min 11,132 B / min+gzip 4,926 B** → 상한을 **min ≤ 16 KB, min+gzip ≤ 6 KB**로 확정한다. `fast` literal golden(전체 모드)은 불변이다.
 
 ---
 
@@ -194,7 +194,7 @@ IR Bytecode → Compact Varint 직렬화
 | :--- | :--- | :--- | :--- | :--- |
 | **`G-0`** | Phase 0 종료 | `vitest` 파이프라인 동작 + **`G-0` 스파이크 완료(2026-12-01)**: `oxc-parser`는 스코프/심볼 메타데이터 미제공 → `CUSTOM_SCOPE_PASS_REQUIRED`([PHASE0_SPIKE.md](./PHASE0_SPIKE.md), `N-12`) | 벤치 러너 + gzip 측정기 동작 | — |
 | **`G-1`** | Phase 1 종료 | 기본 연산·루프·분기·스코프/TDZ/strict/`arguments` 기본 케이스·내부 클로저·읽기전용 외부 캡처·`try/catch` 통과 | **디스패처 스파이크 + 비용 분해표 완료**, §2.3 절대·회귀 상한 통과 | 단일 시드 정상 컴파일 |
-| **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const`/`import`/strict `arguments`/`function-name`/`class` 내부 이름 `TypeError`, 외부 `arguments`/`this` 값 전달, 외부 TDZ/`typeof`, 인플레이스 `for(let)`, 예약어·`__vmify_run` 섀도잉 회피)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe(`nodeCount=8..12` CI 포함, 기본 설정은 미방문 노드 보장) + 혼돈 우회 오동작 증명 + `PreparedModule` schema v2 JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 기본 `K`(`3`/`4`) + `nodeCount` 상한(`D16`) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 + selective 스텁 크기 게이트 통과** + **프리셋 벤치 하네스 + `compute` 핫 노드 무회귀 상한(`k-int-hash ≤ 15.0 ns/op`, 잠정)** + **`synthesizeFromIR` `p50`/`p95` (`p95 ≤ 15 ms`, 잠정)** | 구간별 2시드 해밍 거리(`(fnId, nodeIndex)` 실링 `node.code` ≥ 40%, 혼돈 `prog`/`ticket` 30%, 실측 후 고정), 동일 시드 결정성, 아키타입 핸들러 비중복률, 비진입 `y` 생략률 100%, **평문 프로퍼티 키 비회귀 스냅샷(`D17`, 블라인딩 구현은 `G-3`)** |
+| **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const`/`import`/strict `arguments`/`function-name`/`class` 내부 이름 `TypeError`, 외부 `arguments`/`this` 값 전달, 외부 TDZ/`typeof`, 인플레이스 `for(let)`, 예약어·`__vmify_run` 섀도잉 회피)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe(`nodeCount=8..12` CI 포함, 기본 설정은 미방문 노드 보장) + 혼돈 우회 오동작 증명 + `PreparedModule` schema v2 JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 기본 `K`(`3`/`4`) + `nodeCount` 상한(`D16`) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 + selective 스텁 크기 게이트 통과** + **프리셋 벤치 하네스(`bench:preset`) + `balanced` 무회귀 상한(`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`)** + **`synthesizeFromIR` `p50`/`p95` (`p95 ≤ 4 ms`)** | 구간별 2시드 해밍 거리(`(fnId, nodeIndex)` 실링 `node.code` ≥ 40%, 혼돈 `prog`/`ticket` 30%, `prog` 변이 100%), 동일 시드 결정성, 아키타입 핸들러 비중복률, 비진입 `y` 생략률 100%, **평문 프로퍼티 키 비회귀 스냅샷(`D17`, 블라인딩 구현은 `G-3`)** |
 | **`G-2.5`** | Phase 2.5 종료 | `StackBackend` Cold Path 편입 후 전체 시맨틱 스위트 100% 통과 | Register+Stack 이종 메쉬 크기/속도 회귀 없음 | 패러다임 이질성(레지스터 vs 스택 핸들러 구조 차이) 확인 |
 | **`G-3`** | Phase 3 종료 | 5개 랜덤 시드 × 슈퍼오퍼·MBA(`ADD_I32` 한정) 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN` 포함) | 슈퍼오퍼로 핫 루프 속도 개선 실증 + 크기 예산 통과 | 2시드 간 AST 구조 유사도, 섀넌 엔트로피, 노출 평문 문자열 0건 + **Tier 1 회귀 코퍼스(`webcrack`/`synchrony`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |

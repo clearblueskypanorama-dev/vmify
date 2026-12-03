@@ -178,7 +178,7 @@ export interface ExceptionEntry {
      - **불변 바인딩 쓰기 보호 (`A6`)**: `const`, `import`, strict `arguments`, `function-name` 스코프의 명명 함수식 이름, `class` 스코프의 클래스 본문 내부 이름은 **`assignable: false`**(getter 전용, `configurable: false, enumerable: true`)로 전달해 쓰기 시 `TypeError("Assignment to constant variable.")`를 유지한다. 외부 `class Foo {}` 선언 자체(`scope.kind !== 'class'`)는 `let`-like로 `assignable: true`다.
      - **불투명 값 전달 (`arguments` / `this`, `A1`)**: ESM은 항상 strict이므로 외부 함수의 `arguments`(화살표 타깃이 캡처하는 경우)는 비앨리어싱 객체이며 `arguments.callee`는 네이티브도 `TypeError`다. 거부하지 않고 **읽기 전용 불투명 값**(`assignable: false`)으로 전달한다. 외부 `arguments`를 캡처하는 화살표 타깃은 `function __vmify_factory()` 대신 `const __vmify_factory = () => (${stripped});` 형태로 lowering해 `fn1`/`fn2` 인덱스를 보존한다(외부 `this`는 `isArrow` creation-time `thisVal` 경유로 동일).
      - **`delete` / `in` / `for-in` 경계 (`A2`)**: `configurable: false, enumerable: true`로 정의해 접근자 삭제 시 strict `TypeError`를 보장하며, `env` 객체 자체는 사용자 코드에 노출되지 않는다.
-     - **명시적 미지원 및 거부**: 외부 `var` 호이스팅 재선언 충돌, 타깃 범위를 감싸는 `with` 문·타깃 서브트리의 직접 `eval(...)` 호출은 명시적 미지원으로 규정하고 `selector.ts` 및 lowering에서 거부한다(모듈 다른 위치의 `with`는 거부하지 않는다).
+     - **명시적 미지원 및 거부**: 타깃 범위를 감싸는 `with` 문·타깃 서브트리의 직접 `eval(...)` 호출은 명시적 미지원으로 규정하고 `selector.ts`에서 거부한다(모듈 다른 위치의 `with`/`eval`은 거부하지 않는다).
 
 ### 4.5 스코프 분석 산출물 (`ir/scope.ts`)
 
@@ -451,7 +451,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.14 `M2.5` 양방향 `env` 브릿지 및 `G-2` 종결 계약 (`P2-9`, `D15`~`D17` 확정)
 
-> **상태**: 설계 확정 — **미구현(`M2.5` 착수 시 반영)**. 계약 범위는 **ESM(항상 strict)과 `"use strict"` 스크립트**다. sloppy 스크립트는 selective 타깃을 strict 모듈로 lowering하므로 조용한 쓰기 실패와 `this` 박싱이 보존되지 않는다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §3.1).
+> **상태**: 구현 완료 — `env` 접근자·`PreparedModule` v2·`runtimeFnName`·불변 쓰기 `TypeError`·`with`/직접 `eval` 거부를 반영했다. 계약 범위는 **ESM(항상 strict)과 `"use strict"` 스크립트**다. sloppy 스크립트는 selective 타깃을 strict 모듈로 lowering하므로 조용한 쓰기 실패와 `this` 박싱이 보존되지 않는다([RUNTIME_CONTRACT.md](./RUNTIME_CONTRACT.md) §3.1).
 
 1. **외부 바인딩 쓰기 분류 및 불투명 값 전달 (`A1`, `A6`)**:
    - `frontend/selector.ts`는 `ScopeGraph`에서 타깃 서브트리 외부에 선언된 확정 바인딩(`ref.bindingId !== null && !subtree.has(binding.scopeId)`)을 수집한다.
@@ -470,7 +470,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
      - `arguments`는 **strict에서만 불변**이다. ESM/strict에서 `arguments = ...`는 SyntaxError이고, sloppy에서는 정상 대입이므로 `scope.strict` 조건을 둔다.
      - 외부 `class Foo {}` 선언(`scope.kind !== 'class'`)은 `let`-like로 `assignable: true`, 클래스 본문 내부의 자체 이름(`scope.kind === 'class'`)은 `function-name`과 함께 `assignable: false`로 묶는다(`A6`).
    - **`arguments` / `this` 불투명 값 전달 (`A1`)**: 화살표 타깃이 외부 네이티브 함수의 `arguments`를 캡처하면 거부하지 않고 `assignable: false` 불투명 값으로 전달한다. `standaloneSource`가 `function __vmify_factory()`로 감싸면 팩토리 자신의 `arguments` 바인딩이 캡처를 오염시키므로, 외부 `arguments`를 캡처하는 **화살표 타깃 전용**으로 **`const __vmify_factory = () => (${stripped});` 형태를 고정**한다. 이 형태는 `fn0`(모듈) / `fn1`(화살표 팩토리) / `fn2`(타깃) 인덱스를 유지해 `mergeSelectivePrograms`의 `sub.functions[2]` 불변식을 보존하며, 감싸지 않는 "최상위 화살표" 형태는 타깃을 `fn1`로 옮기므로 금지한다. `arguments`는 별도 특례 없이 `_lg(ctx, "arguments")`의 own-property 조회로 해석하고, env에 없으면 기존 전역 경로가 `ReferenceError`를 던진다(모듈 최상위 `arguments` 보존). `this`는 `isArrow` creation-time `thisVal` 경로를 유지한다. 필수 테스트: `arguments`+`this` 동시 캡처, 중첩 화살표, `callee` `TypeError`, 모듈 최상위 `arguments` `ReferenceError`.
-   - **명시적 거부 (`UnsupportedSyntaxError`)**: `with`는 `ScopeDiagnostic`에 `end`를 추가해 **타깃 범위를 감싸는 `WithStatement`만** 거부한다(모듈 다른 위치의 `with`로 과잉 거부하지 않는다). 직접 `eval(...)` 호출(`callee.type === 'Identifier' && callee.name === 'eval'`)은 타깃 서브트리에서만 거부한다. 동일 스코프 내 중복 `var` 재선언 충돌은 기존 Phase 1 규칙을 유지한다.
+   - **명시적 거부 (`UnsupportedSyntaxError`)**: `with`는 `ScopeDiagnostic`에 `end`를 추가해 **타깃 범위를 감싸는 `WithStatement`만** 거부한다(모듈 다른 위치의 `with`로 과잉 거부하지 않는다). 직접 `eval(...)` 호출(`callee.type === 'Identifier' && callee.name === 'eval'`)은 타깃 서브트리에서만 거부한다. 그 밖의 외부 `var` 재선언은 스코프 분석이 이미 확정한 바인딩을 그대로 사용하므로 별도 거부 규칙을 두지 않는다.
 
 2. **`env` 접근자 서술자, 이름 충돌 단일 소스, 인플레이스 생성 (`A2`, `A3`, `A4`)**:
    - **접근자 서술자 (`A2`)**: 스텁이 생성하는 `env` 객체는 반드시 `Object.defineProperties(Object.create(null), { ... })`로 생성하며 모든 항목에 **`enumerable: true, configurable: false`**를 부여한다(`delete env.x`가 strict에서 `TypeError`를 던지도록 보장하고 `Object.prototype` 충돌을 차단). `assignable: true`면 **`get: () => x, set: (__v) => { x = __v; }`**, `assignable: false`면 **`get: () => x`**만 정의한다. **화살표 접근자를 강제**한다 — 메서드 단축 문법(`get() { return arguments; }`)은 게터 자신의 빈 `arguments`를 바인딩해 외부 `arguments` 캡처(`A1`)를 깨뜨리기 때문이다. **`writable`은 접근자 서술자 필드가 아니므로 방출하지 않는다**(`assignable`은 스키마 플래그 이름일 뿐이다).
@@ -498,6 +498,13 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
      2. **동일 시드 결정성**: 반복 호출 및 `prepareIR → JSON 왕복 → synthesizeFromIR`의 바이트 동일성 강제.
      3. **아키타입 핸들러 비중복률 & 비진입 `y` 생략률(`100%`)** 보고.
      4. **평문 프로퍼티 키 노출 기준선 (`D17`)**: 측정 대상을 **정적 프로퍼티 키 집합**으로 정의한다 — 소스 AST의 비계산 `MemberExpression.property` 식별자, 객체 리터럴 비계산 키, 클래스 메서드·필드 이름의 합집합과 출력의 문자열 상수 교집합(소스 문자열 리터럴은 제외). Phase 2 기준선을 커밋하고 픽스처별로 **`노출 집합 ⊆ 기준선`**을 단정해 새 키 노출만 실패시킨다. `G-3` 키 블라인딩 착수 전까지 유지한다.
+
+> **구현 메모 (`M2.5`)**:
+> - `env` 접근자는 전부 화살표(`get: () => x`, `set: (__v) => { x = __v; }`)로 방출한다. 스텁 메타데이터 파라미터(`_0..`)·rest(`__a`)·setter 값(`__v`)이 캡처 이름과 겹치면 결정적 접미사로 회피하고, `runtimeFnName`도 `prepareIR`에서 1회 확정한다.
+> - `_sg`의 env 저장 경로는 **선택적 타깃이 외부 바인딩을 캡처할 때만** 방출한다. `fast` 전체 모드 literal 바이트와 기존 G-1 golden을 보존하기 위해서다.
+> - 외부 바인딩의 `++`/`--`는 `LOAD_GLOBAL`/`STORE_GLOBAL`로 lowering한다(`lowerUpdate`).
+> - `D17` 1차 실측(`balanced`, seed 1 vs 2, `nodeCount=3`): 실링 51.0%(커버리지 100%), 혼돈 `ticket` 53.9%, 홉 `prog` 변이 4/4. 하한 40%/30%는 그대로 확정한다.
+> - `synthesizeFromIR` 20시드 `p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`(이 개발 머신, 20회 워밍업 후).
 
 ---
 

@@ -94,9 +94,3 @@ export function permuteCode(code: Uint16Array, permutation: readonly number[]): 
   return out;
 }
 
-/**
- * Maps a frame's slots from `π_from` to `π_to`; identity when absent.
- * Kept separate from the codegen helpers because typed slot files need their
- * own allocation path.
- */
-

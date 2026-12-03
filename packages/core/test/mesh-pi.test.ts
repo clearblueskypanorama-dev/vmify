@@ -226,4 +226,22 @@ describe('mesh slot permutation and integrity (M2.2)', () => {
     ) as () => (id: number, args: unknown[], thisValue: unknown) => unknown;
     expect(() => run()(0, [], undefined)).toThrow(/integrity/);
   });
+
+  it('remaps slots before writing catchSlot on a cross-node catch with pi', async () => {
+    const item = CORPUS[2]!;
+    const native = await nativeOutcome(item.code);
+    const program = compileMeshModule(lowerModule(item.code), {
+      archetypes: false,
+      nodeCount: 2,
+      pi: true,
+      integrity: true,
+      seed: 0x1234,
+    });
+    const hasCrossCatch = program.functions.some((fn) =>
+      fn.nodes?.some((node) => node.handlers.some((h) => h.catchNode !== undefined)),
+    );
+    expect(hasCrossCatch).toBe(true);
+    await expect(runInterpreter(program)).resolves.toEqual(native);
+    expect(await runEmitted(program)).toEqual(native.out);
+  });
 });

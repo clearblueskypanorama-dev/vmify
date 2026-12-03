@@ -15,14 +15,18 @@ export interface ExpansionMetrics {
   expansionRatio: number;
 }
 
-export function measureCodeSize(code: string): SizeMetrics {
-  const rawBytes = Buffer.byteLength(code, 'utf8');
-  const minified = transformSync(code, {
+export function minifyCode(code: string): string {
+  return transformSync(code, {
     loader: 'js',
     minify: true,
     target: 'es2022',
     format: 'esm',
   }).code;
+}
+
+export function measureCodeSize(code: string): SizeMetrics {
+  const rawBytes = Buffer.byteLength(code, 'utf8');
+  const minified = minifyCode(code);
   const minifiedBuf = Buffer.from(minified, 'utf8');
   const gzippedBuf = gzipSync(minifiedBuf, { level: 9 });
 

@@ -152,6 +152,8 @@ IR Bytecode → Compact Varint 직렬화
     | `small` | `68f97a0f7e8f1509…b9f2078` |
     | `medium` | `6dde7427f1ca15b7…fad695c0` |
 
+  - **포맷 리팩터링용 minified golden**: raw literal/packed SHA-256과 별도로 `minifyCode`(esbuild, lockfile 고정) 결과의 SHA-256을 `size-gate.test.ts`에 함께 고정한다. raw 해시는 방출 텍스트를 바이트 단위로 잠그고, minified 해시는 들여쓰기·개행만 바뀐 리팩터링에서 재고정 없이 토큰 변화만 검출한다. minified 해시는 esbuild 버전에 종속되므로 의존성 업그레이드 시 한 번 재고정한다.
+
   - **실측(min+gzip, seed 1, sealed `balanced`/`hardened`)**:
 
     | 픽스처 | `fast` | `balanced` | `hardened` |

@@ -132,10 +132,10 @@ IR Bytecode → Compact Varint 직렬화
 
     | 픽스처 | `fast` | `balanced` | `hardened` |
     | :--- | ---: | ---: | ---: |
-    | `empty` | 638 | 1603 | 1603 |
-    | `small` | 1654 | 3823 | 4165 |
-    | `medium` | 2351 | 5463 | 6623 |
-    | `worst` | 2112 | 4914 | 5745 |
+    | `empty` | 638 | 1515 | 1515 |
+    | `small` | 1654 | 3779 | 4124 |
+    | `medium` | 2351 | 5744 | 7235 |
+    | `worst` | 2112 | 5252 | 6288 |
 
     모든 값이 `fast ≤ 5KB` / `balanced ≤ 10KB` / `hardened ≤ 20KB` 안에 있다.
 

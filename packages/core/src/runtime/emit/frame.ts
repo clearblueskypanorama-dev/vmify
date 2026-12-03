@@ -14,10 +14,11 @@ export interface FrameEmitOptions {
 
 /** Frame construction plus the threaded dispatch loop. */
 export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions): string[] {
-  const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, hasIntegrity } = features;
+  const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, needsSlotRemap, hasIntegrity } =
+    features;
   const lines: string[] = [];
 
-  if (hasPermutation) {
+  if (needsSlotRemap) {
     lines.push(
       '  const _mv = (s, a, b, n) => { if (a === void 0 || b === void 0 || a === b) return s; const o = new Array(n); for (let i = 0; i < n; i++) o[b[i]] = s[a[i]]; return o; };',
     );
@@ -91,7 +92,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
           '          const bid = _bi(f.fn, f.nd, pc), h = bid === void 0 ? void 0 : _ha(f.fn, f.nd, bid);',
         );
         const remap =
-          hasPermutation
+          needsSlotRemap
             ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;'
             : '';
         const engine = hasEngines ? 'f.en = nn.e | 0;' : '';

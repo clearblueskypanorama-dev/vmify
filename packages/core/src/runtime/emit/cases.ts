@@ -38,7 +38,7 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
     add(
       Op.MESH_JUMP,
       `const nd = c[pc+1], np = c[pc+2], nn = f.fn.n[nd];
-       ${features.hasPermutation ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;' : ''}
+       ${features.needsSlotRemap ? 's = _mv(s, f.fn.n[f.nd].y, nn.y, f.fn.s); f.sl = s;' : ''}
        f.nd = nd; f.en = nn.e | 0; f.c = nn.c; f.k = nn.k; c = nn.c; k = nn.k; pc = np;`,
     );
   }

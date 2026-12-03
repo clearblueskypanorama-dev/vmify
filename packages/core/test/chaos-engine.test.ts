@@ -103,6 +103,35 @@ describe('chaos hop round trip', () => {
       ).not.toThrow();
     }
   });
+
+  it('exercises both positive (σ_g) and inverse (σ_g⁻¹) braid generators', () => {
+    const length = 12;
+    const from = shuffle(length, 7);
+    const to = shuffle(length, 13);
+    const target = 0x03020104;
+    const salt = 0x4242;
+    const hop = synthesizeChaosHop(0, length, from, to, target, salt, 99);
+    const hasPositive = Array.from(hop.prog).some((byte) => ((byte << 24) >> 24) >= 0);
+    const hasNegative = Array.from(hop.prog).some((byte) => ((byte << 24) >> 24) < 0);
+    expect(hasPositive).toBe(true);
+    expect(hasNegative).toBe(true);
+    const slots = makeSlots(length) as SlotFile;
+    const result = runChaosHop(0, slots, hop.ticket, salt, hop.prog);
+    expect(result.out32).toBe(target >>> 0);
+    expect(result.slots).toEqual(remapSlots(slots, from, to));
+  });
+
+  it('runs MapQueue at N=160 via single forEach live re-insertion without O(N³) blowup', () => {
+    const length = 160;
+    const from = shuffle(length, 21);
+    const to = shuffle(length, 37);
+    const target = 0x00020045;
+    const hop = synthesizeChaosHop(1, length, from, to, target, 0x1111, 5);
+    const slots = makeSlots(length) as SlotFile;
+    const result = runChaosHop(1, slots, hop.ticket, 0x1111, hop.prog);
+    expect(result.out32).toBe(target >>> 0);
+    expect(result.slots).toEqual(remapSlots(slots, from, to));
+  });
 });
 
 describe('engine support limits', () => {

@@ -191,7 +191,7 @@ export function planChaosEdges(
   options: ChaosPlannerOptions,
 ): ChaosPlan | null {
   const sites = collectSites(nodes);
-  if (sites === null || sites.length === 0) return null;
+  if (sites === null || sites.length === 0 || sites.length > 0xffff) return null;
   const ordered = [...sites].sort(
     (left, right) => left.node - right.node || left.blockId - right.blockId || left.pc - right.pc,
   );
@@ -199,7 +199,11 @@ export function planChaosEdges(
   if (full !== null) return full;
   if (options.maxHops === 1) return null;
   // Budget overflow collapses the hop count before giving up on chaos entirely.
-  return buildPlan(ordered, { ...options, maxHops: 1 });
+  const reduced: ChaosPlannerOptions =
+    options.forcedEngines === undefined
+      ? { ...options, maxHops: 1 }
+      : { ...options, maxHops: 1, forcedEngines: options.forcedEngines.slice(0, 1) };
+  return buildPlan(ordered, reduced);
 }
 
 /** Rewrites the planned sites to `CHAOS_JUMP` and returns fresh node objects. */

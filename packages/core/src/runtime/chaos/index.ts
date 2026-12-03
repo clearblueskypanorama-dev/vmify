@@ -148,14 +148,14 @@ function runMapQueue(slots: SlotFile, s0: number, prog: Uint8Array): ChaosRunRes
   if (QUEUE_CAPTURED) {
     const queue = new Map<number, number>();
     for (let i = 0; i < n; i++) MAP_SET.call(queue, i, i);
-    for (let step = 0; step < bitCount && w < n; step++) {
+    let step = 0;
+    // ECMA-262 §24.1.3.6 guarantees entries deleted and re-inserted during
+    // `Map.prototype.forEach` are visited at the tail, turning one `forEach`
+    // call into an O(N²) FIFO tag-system bounded by `bitCount`.
+    MAP_FOR_EACH.call(queue, (_value, first) => {
+      if (step >= bitCount || w >= n) return;
       h = Math.imul((h ^ queueMix(w, r)) >>> 0, FNV_PRIME) >>> 0;
-      const bit = queueBit(prog, step);
-      let first = -1;
-      MAP_FOR_EACH.call(queue, (_value, key) => {
-        if (first < 0) first = key;
-      });
-      if (first < 0) break;
+      const bit = queueBit(prog, step++);
       MAP_DELETE.call(queue, first);
       if (bit === 1) {
         out[w++] = slots[first]!;
@@ -164,7 +164,7 @@ function runMapQueue(slots: SlotFile, s0: number, prog: Uint8Array): ChaosRunRes
         MAP_SET.call(queue, first, first);
         r++;
       }
-    }
+    });
   } else {
     const order: number[] = [];
     for (let i = 0; i < n; i++) order.push(i);
@@ -294,7 +294,7 @@ export function layoutOrder(
 }
 
 function nextRandom(state: number): number {
-  let x = state >>> 0;
+  let x = state >>> 0 || 0x6d2b79f5;
   x ^= x << 13;
   x ^= x >>> 17;
   x ^= x << 5;
@@ -316,12 +316,6 @@ function encodeBraid(slotCount: number, order: readonly number[], seed: number):
   }
   if (slotCount >= 2) {
     let state = nextRandom(seed ^ 0xb7a1d3);
-    // σ_g² leaves slots unchanged but moves the quandle lanes, so deleting it
-    // breaks the route instead of just shortening the word.
-    const g = state % (slotCount - 1);
-    const at = (state >>> 8) % (bytes.length + 1);
-    bytes.splice(at, 0, g, g);
-    state = nextRandom(state);
     if ((state & 3) === 0) {
       for (let i = 0; i + 2 < bytes.length; i++) {
         const a = bytes[i]!;
@@ -333,6 +327,20 @@ function encodeBraid(slotCount: number, order: readonly number[], seed: number):
         }
       }
     }
+    // Mix positive (σ_g) and inverse (σ_g⁻¹ = ~g & 255) braid generators so
+    // both quandle branches (3 and 171) stay active; slot swaps are identical.
+    for (let i = 0; i < bytes.length; i++) {
+      state = nextRandom(state);
+      if ((state & 1) === 1) bytes[i] = ~bytes[i]! & 255;
+    }
+    // Both σ_g² and (σ_g⁻¹)² leave slots unchanged while shifting c[a] by
+    // 4 mod 8 (zero fixed points on (Z/256)^4), so deleting the pair breaks
+    // the route instead of merely shortening the word.
+    state = nextRandom(state);
+    const g = state % (slotCount - 1);
+    const at = (state >>> 8) % (bytes.length + 1);
+    const sq = ((state >>> 16) & 1) === 1 ? ~g & 255 : g;
+    bytes.splice(at, 0, sq, sq);
   }
   return Uint8Array.from(bytes);
 }

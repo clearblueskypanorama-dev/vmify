@@ -679,55 +679,95 @@ const FIXTURES: readonly Fixture[] = [
     })(),
     expected: { value: 42 },
   },
-  ...([0, 1, 2] as const).map((engine) => ({
-    name: `CHAOS_JUMP engine ${String(engine)}`,
-    program: chaosProgram(engine),
-    expected: { value: 'done' },
+  ...([[0], [1], [2], [0, 2], [0, 1, 2]] as const).map((chain) => ({
+    name: `CHAOS_JUMP chain [${chain.join(',')}]`,
+    program: chaosProgram(chain),
+    expected: { value: 910 },
   })),
 ];
 
 /**
- * Minimal chaos function: node 0 jumps through one hop to node 1, which
- * returns its own constant. It keeps the trampoline independent of the mesh
- * compiler so the emitter arm is exercised directly.
+ * Multi-slot chaos fixture: node 0 writes six distinct constants into physical
+ * layout `from` (with 2 scratch slots), jumps through `chain` (1..3 hops,
+ * exercising σ_g/σ_g⁻¹, MapQueue live requeue, and GenPingPong cross-slot swaps),
+ * and node 1 folds physical layout `to` with position-dependent weights
+ * (`1*10+2*20+...+6*60 = 910`).
  */
-function chaosProgram(engine: 0 | 1 | 2): VmProgram {
+function chaosProgram(chain: readonly (0 | 1 | 2)[]): VmProgram {
+  const slotCount = 8;
   const salt16 = 0x1234;
-  const hop = synthesizeChaosHop(
-    engine,
-    1,
-    undefined,
-    undefined,
-    (1 << 16) | 0,
-    salt16,
-    0x51ed,
-  );
+  const from = [2, 5, 0, 4, 1, 3, 6, 7];
+  const midA = [5, 0, 3, 2, 4, 1, 7, 6];
+  const midB = [1, 4, 2, 5, 0, 3, 6, 7];
+  const to = [4, 1, 3, 0, 5, 2, 7, 6];
+  const intermediates = [midA, midB];
+
+  const hops = [];
+  let salt = salt16 >>> 0;
+  let currentFrom: readonly number[] = from;
+  for (let i = 0; i < chain.length; i++) {
+    const last = i === chain.length - 1;
+    const engine = chain[i]!;
+    const currentTo = last ? to : intermediates[i % intermediates.length]!;
+    const targetOut32 = last ? ((1 << 16) | 0) >>> 0 : (0x9e370001 + i * 0x1111) >>> 0;
+    const hop = synthesizeChaosHop(
+      engine,
+      slotCount,
+      currentFrom,
+      currentTo,
+      targetOut32,
+      salt,
+      0x51ed + i * 17,
+    );
+    hops.push({ engine, ticket: hop.ticket, prog: hop.prog });
+    salt = targetOut32;
+    currentFrom = currentTo;
+  }
+
+  const entryCode: number[] = [];
+  for (let logical = 0; logical < 6; logical++) {
+    entryCode.push(Op.CONST, from[logical]!, logical);
+  }
+  entryCode.push(Op.CHAOS_JUMP, 0, salt16, Op.RET, from[0]!);
   const entry: VmNodeCode = {
     nodeId: 0,
-    code: new Uint16Array([Op.CONST, 0, 0, Op.CHAOS_JUMP, 0, salt16, Op.RET, 0]),
-    consts: ['entry'],
+    code: new Uint16Array(entryCode),
+    consts: [10, 20, 30, 40, 50, 60],
     blocks: [],
     handlers: [],
+    permutation: from,
   };
+
+  // Scratch slots: acc = to[6], tmp = to[7]. Consts: [0, 1, 2, 3, 4, 5, 6].
+  const acc = to[6]!;
+  const tmp = to[7]!;
+  const targetCode: number[] = [Op.CONST, acc, 0];
+  for (let logical = 0; logical < 6; logical++) {
+    targetCode.push(Op.CONST, tmp, logical + 1);
+    targetCode.push(Op.MUL_I32, tmp, to[logical]!, tmp);
+    targetCode.push(Op.ADD_I32, acc, acc, tmp);
+  }
+  targetCode.push(Op.RET, acc);
   const target: VmNodeCode = {
     nodeId: 1,
-    code: new Uint16Array([Op.CONST, 0, 0, Op.RET, 0]),
-    consts: ['done'],
+    code: new Uint16Array(targetCode),
+    consts: [0, 1, 2, 3, 4, 5, 6],
     blocks: [],
     handlers: [],
   };
+
   return {
     functions: [
       {
         code: entry.code,
         consts: entry.consts,
-        slotCount: 1,
+        slotCount,
         paramCount: 0,
         capturedSlots: [],
         blocks: [],
         handlers: [],
         nodes: [entry, target],
-        chaos: [{ hops: [{ engine, ticket: hop.ticket, prog: hop.prog }] }],
+        chaos: [{ hops }],
       },
     ],
   };

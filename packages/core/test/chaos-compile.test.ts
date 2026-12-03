@@ -2,10 +2,14 @@ import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { compileMeshModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
+import { computeLoopDepths } from '../src/ir/loops.js';
 import { validateProgram } from '../src/isa/validate.js';
 import { Op, instructionSize } from '../src/isa/spec.js';
 import { planChaosEdges } from '../src/mesh/chaos.js';
-import { runChaosHop } from '../src/runtime/chaos/index.js';
+import { planMeshFunction } from '../src/mesh/partition.js';
+import { runChaosHop, synthesizeChaosHop } from '../src/runtime/chaos/index.js';
+import { emitStandaloneRuntime } from '../src/runtime/emit.js';
+import { computeDigestChain } from '../src/runtime/integrity.js';
 import type {
   ChaosEngineId,
   VmChaosEdge,
@@ -13,7 +17,7 @@ import type {
   VmNodeCode,
   VmProgram,
 } from '../src/runtime/types.js';
-import { runtime } from '../src/index.js';
+import { obfuscate, runtime } from '../src/index.js';
 
 const MIXED = `
   const row = { x: 3 };
@@ -200,9 +204,120 @@ describe('chaos compilation', () => {
     fn.chaos![0]!.hops[0]!.prog[0] = fn.chaos![0]!.hops[0]!.prog[0]! ^ 1;
     expect(() => runtime.runVm(program, 0, [], { globals: makeSandbox() })).toThrow(RangeError);
   });
+
+  it('rejects a tampered chaos byte in standalone _vf (including selective relocation)', () => {
+    const source = `
+      let outer = 3;
+      function compute(n) {
+        "use vmify";
+        const row = { x: outer };
+        let s = 0;
+        for (let i = 0; i < n; i++) s = (s + row.x + i) | 0;
+        return s;
+      }
+      globalThis.__chaos_vf_out = compute(8);
+    `;
+    const emitted = obfuscate(source, {
+      preset: 'balanced',
+      mode: 'selective',
+      seed: 5,
+      packaging: 'literal',
+    }).code;
+    // Flip the first byte inside the first chaos hop's `new Uint8Array([b0,...])`.
+    const tampered = emitted.replace(
+      /x:\[\[\[\d+,\d+,new Uint8Array\(\[(\d+)/,
+      (match, firstByte: string) => match.slice(0, -firstByte.length) + String(Number(firstByte) ^ 1),
+    );
+    expect(tampered).not.toBe(emitted);
+    expect(() => new Function(tampered)()).toThrow(RangeError);
+  });
+
+  it('survives Map.prototype monkey-patching after standalone init (Engine 1)', () => {
+    const program = compile(MIXED, { chaosPlan: [1] });
+    const runtimeCode = emitStandaloneRuntime(program, { runtimeFnName: '__vmify_run' });
+    const run = new Function(`${runtimeCode}\nreturn __vmify_run;`)() as (
+      id: number,
+      args: unknown[],
+      tv: unknown,
+      env: Record<string, unknown>,
+    ) => unknown;
+    const origForEach = Map.prototype.forEach;
+    const origDelete = Map.prototype.delete;
+    const origSet = Map.prototype.set;
+    try {
+      Map.prototype.forEach = () => {
+        throw new Error('forEach hijacked');
+      };
+      Map.prototype.delete = () => {
+        throw new Error('delete hijacked');
+      };
+      Map.prototype.set = () => {
+        throw new Error('set hijacked');
+      };
+      const sandbox = makeSandbox();
+      run(0, [], undefined, sandbox);
+      expect(sandbox.out).toBe(nativeOutcome(MIXED).out);
+    } finally {
+      Map.prototype.forEach = origForEach;
+      Map.prototype.delete = origDelete;
+      Map.prototype.set = origSet;
+    }
+  });
 });
 
 describe('chaos anti-analysis gates', () => {
+  it('breaks output when chaos slot remapping is bypassed while keeping routing intact', () => {
+    const rich = `
+      const row = { a: 3, b: 7, c: 11 };
+      let s = 0;
+      let t = 5;
+      for (let i = 0; i < 6; i++) {
+        s = (s + row.a + i) | 0;
+        t = (t + row.b) | 0;
+      }
+      out = s * 100 + t + row.c;
+    `;
+    const expected = nativeOutcome(rich);
+    let proved = false;
+    for (let seed = 1; seed <= 12 && !proved; seed++) {
+      const program = compile(rich, { chaosPlan: [0], seed });
+      expect(vmOutcome(program)).toEqual(expected);
+      const fn = program.functions.find((candidate) => candidate.chaos !== undefined);
+      if (fn === undefined || fn.nodes === undefined) continue;
+      // Rebuild each edge with an identity slot remap (empty prog) targeting the exact same route.
+      const saltByEdge = new Map<number, number>();
+      for (const node of fn.nodes) {
+        let pc = 0;
+        while (pc < node.code.length) {
+          if (node.code[pc] === Op.CHAOS_JUMP) {
+            saltByEdge.set(node.code[pc + 1]!, node.code[pc + 2]!);
+          }
+          pc += instructionSize(node.code[pc]!);
+        }
+      }
+      const bypassedEdges: VmChaosEdge[] = fn.chaos!.map((edge, edgeId) => {
+        const salt = (saltByEdge.get(edgeId) ?? 0) >>> 0;
+        const dummy = Array.from({ length: fn.slotCount }, (_, i) => i) as SlotFile;
+        let route = salt;
+        for (const hop of edge.hops) {
+          route = runChaosHop(hop.engine, dummy, hop.ticket, route, hop.prog).out32;
+        }
+        const identity = synthesizeChaosHop(0, 1, undefined, undefined, route, salt, seed);
+        return { hops: [{ engine: 0, ticket: identity.ticket, prog: identity.prog }] };
+      });
+      const digests = computeDigestChain(fn.nodes, bypassedEdges);
+      const bypassedNodes = fn.nodes.map((node, i) => ({ ...node, digest: digests[i]! }));
+      const bypassedProgram: VmProgram = {
+        functions: program.functions.map((f) =>
+          f === fn ? { ...f, nodes: bypassedNodes, chaos: bypassedEdges } : f,
+        ),
+      };
+      const outcome = vmOutcome(bypassedProgram);
+      if (outcome.threw !== null || outcome.out !== expected.out) proved = true;
+    }
+    expect(proved).toBe(true);
+  });
+
   function firstHop(program: VmProgram) {
     const fn = program.functions.find((candidate) => candidate.chaos !== undefined)!;
     const slots = Array.from({ length: fn.slotCount }, (_, index) => index);
@@ -241,14 +356,42 @@ describe('chaos anti-analysis gates', () => {
     expect(transplanted).not.toBe(original);
   });
 
-  it('keeps CHAOS_JUMP out of hot loops', () => {
+  it('keeps CHAOS_JUMP out of hot loops (static + dynamic)', () => {
     const hot = (iterations: number) => `
+      const row = { k: 3 };
       let s = 0;
-      for (let i = 0; i < ${String(iterations)}; i++) s = (s + i * 3) | 0;
+      for (let i = 0; i < ${String(iterations)}; i++) s = (s + i * row.k) | 0;
       out = s > 0 ? "a" : "b";
     `;
+    // Static check: no block with loopDepth >= 1 may contain a CHAOS_JUMP.
+    const parsed = parseSync('hot.mjs', hot(8), { sourceType: 'module', preserveParens: false });
+    const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
+    const irFn = module.functions[0]!;
+    const depths = computeLoopDepths(irFn.blocks);
+    const plan = planMeshFunction(irFn, { nodeCount: 3, archetypes: true });
+    const hotBlockCount = [...depths.values()].filter((d) => d >= 1).length;
+    expect(hotBlockCount).toBeGreaterThan(0);
+    // Every hot block must land in the same node as all of its loop edges (no cross-node jump inside loop).
+    for (const block of irFn.blocks) {
+      if ((depths.get(block.id) ?? 0) < 1) continue;
+      const owner = plan.assignments.get(block.id);
+      const t = block.terminator;
+      if (t.op === 'JMP' && (depths.get(t.targetBlock) ?? 0) >= 1) {
+        expect(plan.assignments.get(t.targetBlock)).toBe(owner);
+      } else if (t.op === 'JMP_IF_FALSE') {
+        if ((depths.get(t.thenBlock) ?? 0) >= 1) {
+          expect(plan.assignments.get(t.thenBlock)).toBe(owner);
+        }
+        if ((depths.get(t.elseBlock) ?? 0) >= 1) {
+          expect(plan.assignments.get(t.elseBlock)).toBe(owner);
+        }
+      }
+    }
+
+    // Dynamic check: chaos jump count is non-zero (boundaries exist) and invariant to loop iterations.
     const shortRun = runWithCounters(compile(hot(8), { chaosPlan: [1] }));
     const longRun = runWithCounters(compile(hot(400), { chaosPlan: [1] }));
+    expect(shortRun.chaos).toBeGreaterThan(0);
     expect(shortRun.chaos).toBeLessThan(8);
     expect(longRun.chaos).toBe(shortRun.chaos);
   });
@@ -302,7 +445,6 @@ function runWithCounters(program: VmProgram): { chaos: number } {
 }
 
 describe('chaos planner limits', () => {
-  const salt = 0x1234;
   function syntheticNodes(): VmNodeCode[] {
     return [
       {
@@ -360,7 +502,7 @@ describe('chaos planner limits', () => {
   });
 
   it('rejects a plan over the byte budget', () => {
-    const plan = planChaosEdges(syntheticNodes(300), {
+    const plan = planChaosEdges(syntheticNodes(), {
       seed: 1,
       functionId: 0,
       slotCount: 300,
@@ -370,5 +512,38 @@ describe('chaos planner limits', () => {
       budgetBytes: 1,
     });
     expect(plan).toBeNull();
+  });
+
+  it('drops forced multi-hop chain down to 1-hop when 3-hop exceeds budget', () => {
+    const full = planChaosEdges(syntheticNodes(), {
+      seed: 1,
+      functionId: 0,
+      slotCount: 8,
+      maxHops: 3,
+      layouts: [undefined, undefined],
+      forcedEngines: [0, 1, 2],
+    });
+    const oneHop = planChaosEdges(syntheticNodes(), {
+      seed: 1,
+      functionId: 0,
+      slotCount: 8,
+      maxHops: 1,
+      layouts: [undefined, undefined],
+      forcedEngines: [0],
+    });
+    expect(full).not.toBeNull();
+    expect(oneHop).not.toBeNull();
+    expect(full!.bytes).toBeGreaterThan(oneHop!.bytes);
+    const collapsed = planChaosEdges(syntheticNodes(), {
+      seed: 1,
+      functionId: 0,
+      slotCount: 8,
+      maxHops: 3,
+      layouts: [undefined, undefined],
+      forcedEngines: [0, 1, 2],
+      budgetBytes: oneHop!.bytes,
+    });
+    expect(collapsed).not.toBeNull();
+    expect(collapsed!.edges[0]!.hops.length).toBe(1);
   });
 });

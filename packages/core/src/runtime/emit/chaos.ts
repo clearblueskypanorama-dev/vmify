@@ -45,18 +45,15 @@ export function emitChaosSupport(engines: readonly ChaosEngineId[]): string[] {
       lines.push(`    ${head} (en === 1) {`);
       lines.push('      const q = new _cM(); for (let i = 0; i < o.length; i++) _cS.call(q, i, i);');
       lines.push('      const bc = pg.length < 2 ? 0 : pg[0] | (pg[1] << 8);');
-      lines.push('      let h = 2166136261, w = 0, r = 0;');
-      lines.push('      for (let st = 0; st < bc && w < o.length; st++) {');
+      lines.push('      let h = 2166136261, w = 0, r = 0, st = 0;');
+      lines.push('      _cF.call(q, (v, fk) => {');
+      lines.push('        if (st >= bc || w >= o.length) return;');
       lines.push(
         '        h = Math.imul((h ^ (((w << 16) | r) >>> 0)) >>> 0, 16777619) >>> 0;',
       );
-      lines.push('        let fk = -1; _cF.call(q, (v, kk) => { if (fk < 0) fk = kk; });');
-      lines.push('        if (fk < 0) break;');
-      lines.push('        _cD.call(q, fk);');
-      lines.push(
-        '        if ((pg[2 + (st >> 3)] >>> (st & 7)) & 1) { o[w++] = s[fk]; r = 0; } else { _cS.call(q, fk, fk); r++; }',
-      );
-      lines.push('      }');
+      lines.push('        const b = (pg[2 + (st >> 3)] >>> (st & 7)) & 1; st++; _cD.call(q, fk);');
+      lines.push('        if (b) { o[w++] = s[fk]; r = 0; } else { _cS.call(q, fk, fk); r++; }');
+      lines.push('      });');
       lines.push('      return { s: o, o: (h ^ s0) >>> 0 };');
       lines.push('    }');
     } else {

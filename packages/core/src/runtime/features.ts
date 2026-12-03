@@ -13,6 +13,7 @@ export interface RuntimeFeatures {
   readonly hasEngines: boolean;
   readonly hasChaos: boolean;
   readonly hasPermutation: boolean;
+  readonly needsSlotRemap: boolean;
   readonly hasIntegrity: boolean;
   readonly needsClass: boolean;
   readonly needsClosures: boolean;
@@ -51,6 +52,10 @@ export function detectRuntimeFeatures(
   const hasPermutation = nodesOf().some(
     (node) => node.permutation !== undefined && node.permutation.length > 0,
   );
+  const hasCrossCatch = nodesOf().some((node) =>
+    node.handlers.some((handler) => handler.catchNode !== undefined),
+  );
+  const needsSlotRemap = hasPermutation && (used.has(Op.MESH_JUMP) || hasCrossCatch);
   const hasIntegrity = nodesOf().some((node) => node.digest !== undefined);
   const needsClass = hasAny(used, [
     Op.MAKE_CLASS,
@@ -88,6 +93,7 @@ export function detectRuntimeFeatures(
     hasEngines,
     hasChaos,
     hasPermutation,
+    needsSlotRemap,
     hasIntegrity,
     needsClass,
     needsClosures,

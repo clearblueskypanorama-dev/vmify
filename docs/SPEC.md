@@ -124,6 +124,8 @@ flowchart TD
 | **핫 루프 속도 (네이티브 `1.0×` 대비, 워크로드별)** | 배열 스캔 **≤ 15×** / 정수 해시 **≤ 40×** (`G-1` 확정) | 배열 스캔 **15 ~ 25×** / 정수 해시 **35 ~ 50×** (잠정) | **30 ~ 80×+** (잠정) |
 
 > **`M2.1` 패키징 정책 (2026-12-03)**: `ObfuscateOptions.packaging?: 'literal' | 'packed'`가 프리셋 기본값을 덮어쓴다. 기본은 `fast` literal / `balanced`·`hardened` packed이다. 프리셋별 실측 기준선은 [BENCH_GATES.md](./BENCH_GATES.md) §3.2.
+>
+> **`M2.2` `K` 기본값 (2026-12-03, D2)**: `balanced`/`hardened`의 기본 논리 노드 수는 **존재하는 아키타입 수(3~4)**다. `nodeCount`는 상한만 노출하며(`balanced` 16, `hardened` 32), 같은 아키타입 노드 확대는 혼돈 수풀(`M2.3`)·`NodePool`(`M2.4`) 이후로 미룬다. 표의 `4~16`/`8~32+`는 상한 범위다.
 
 ### 4.2 보안·시맨틱·도구 호환성 축 (Security & Compatibility Axis)
 
@@ -192,10 +194,11 @@ flowchart TD
   - **공식 게이트 `G-1`**: 디스패처 스파이크 벤치 및 `decode/dispatch/slot/key` 비용 분해표 산출 → [BENCH_GATES.md](./BENCH_GATES.md) §2.3 상한 통과, 프리셋 목표치 확정.
 - **Phase 2 (`G-2`) — 역할 특화 아키타입 메쉬 + 혼돈의 수풀 + 동적 `NodePool` + 양방향 클로저 ([ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md), [Round 3 검토](./reviews/2026-12-02-phase2-design.md))**
   - **M2.0 (메쉬 배선 격리 — `P2-1`)**: 2노드 메쉬, 단일 `π`, edge-closed region 분할 + 블록 참조 5종 재작성(`JMP`/`JMP_IF_FALSE`→`MESH_JUMP(nodeId, pc)`, `ExceptionEntry`, `finally`, `AWAIT`, `CALL` 반환 `(nodeId, pc)` 복원), 교차 JMP·예외·`finally`·`await` 차등 코퍼스 통과.
-    - **구현(2026-12-02)**: `mesh/partition`·`rewrite` + `compileMeshModule`, `VmFunction.nodes[]`/`Frame.nodeIndex`, `MESH_JUMP` opcode(`id 87`). 진입 블록 노드는 항상 0, 교차 조건·`AWAIT`는 브릿지 블록, 교차 `catch`는 `catchNodeId`로 기록. `compileModule`/`obfuscate()` 기본 경로는 단일 노드 유지.
+    - **구현(2026-12-02)**: `mesh/partition`·`rewrite` + `compileMeshModule`, `VmFunction.nodes[]`/`Frame.nodeIndex`, `MESH_JUMP` opcode(`id 87`). 진입 블록 노드는 항상 0, 교차 조건·`AWAIT`는 브릿지 블록, 교차 `catch`는 `catchNodeId`로 기록. M2.0 시점의 `compileModule`/`obfuscate()` 기본 경로는 단일 노드였다(M2.2에서 `balanced`/`hardened`가 메쉬로 전환).
   - **M2.1 (패커·크기 게이트·직렬화 — `P2-5`/`P2-6`/`P2-7`)**: 동기 바이트코드 패커(`Varint → [>1KB LZSS] → Rolling XOR(H) → Base64`) 라운드트립/퍼즈, `obfuscate()` 고정 픽스처 3종 크기 게이트 및 프리셋별 상한 단정문 연결, 패스별 독립 서브시드(`deriveSubSeed`) 및 `PreparedModule`(`schemaVersion: 1`) JSON 왕복 바이트 동일성 검증.
     - **구현(2026-12-03)**: 패커·`deriveSubSeed`·`packaging` 정책(`fast` literal / `balanced`·`hardened` packed)과 `packages/bench/test/size-gate.test.ts` 게이트를 연결했다. `prepareIR`/`synthesizeFromIR`와 `PreparedModule`(`schemaVersion: 1`, JSON-safe 상수)을 분리했고, JSON 왕복 후 `synthesizeFromIR` 출력의 바이트 동일성을 테스트로 고정했다.
   - **M2.2 (아키타입 분할·`π_k`·경계 브릿지·opcode 완전 분할 — `P2-4`/`P2-8`/`P2-10`/`P2-11`)**: **`M2.2` 착수 조건으로 `OPS` 전 키 + `IrTerminator` 7종 1:1 아키타입 커버리지 테스트와, 노드 엔진이 배정 블록의 사용 opcode 핸들러를 모두 포함하는지(superset 의무) 검사 추가**, 프리셋 유도 엔진(`fast` 단일 통합 레지스터 / `balanced` `compute`·`data`·`control` / `hardened` 4종) + `(아키타입, 실제 사용 opcode)` superset 트리셰이킹, 데이터 한정 논리 노드(`K` 실측 확정, `nodeCount` 상한), 노드별 슬롯 퍼뮤테이션(`π_k`) & ISA/피연산자 셔플, `INV-C1` DAG 정적 다이제스트 체인.
+    - **구현(2026-12-03)**: `mesh/archetypes.ts`(93개 서로소 분할), `mesh/regions.ts`(SCC·`try/finally`·`AWAIT` 원자 region), `mesh/partition.ts`(region 아키타입 배정), `mesh/permute.ts`(`π_k`·연속 슬롯 윈도 identity), `mesh/digest.ts`/`runtime/integrity.ts`(`INV-C1` 1회 검증)를 추가했다. `VmNodeCode.engine`/`permutation`/`digest`와 `VmFunction.engine`을 직렬화·패커(version 2)에 반영했고, 런타임은 엔진별 중첩 `switch` + 경계 `π_A→π_B` 리맵을 쓴다. **결정 D2**: M2.2 기본 `K`는 존재하는 아키타입 수(3~4)이며 `nodeCount` 명시 상한(`balanced` 16, `hardened` 32)만 노출한다. `fast`는 바이트·속도 기준선을 그대로 유지한다.
   - **M2.3 (Chaos Canopy v1 — `P2-3`)**: 교차 1회용 무상태 혼돈 VM(`RingQueue-VM` + `SwapMix-VM`, 전문화 VM 비인지, `π_A→π_B` 브릿지 & 동적 라우트 산출) 및 **혼돈 VM 우회 시 오동작 증명(DCE 불가 검증)**.
   - **M2.4 (`NodePool` — `P2-2`)**: 0→지연 스폰, 노드 단위 `pins: number` 수명 관리(`pins === 0` LRU Wipe, soft-cap 일시 초과, 재개 경로 `ensureNode` 불변식, `perCallDecode` `CallFrame` 격리).
   - **M2.5 (양방향 `env` 브릿지 & 2단계 서버 경로 & `G-2` 종결 — `P2-9`)**: `ScopeGraph` 확인 외부 바인딩 전용 `env` 라이브 getter/setter 브릿지(`const` `TypeError` 테스트, 미지원 경계 거부), 2단계 서버/엣지 합성 경로(`prepareIR`/`synthesizeFromIR` 자체는 `M2.1c`에서 선행), `G-2` 3축 최종 검증(`k-int-hash` 속도 회복, 프리셋별 크기 예산 확정, 2시드 해밍 거리/핸들러 비중복률/키 블라인딩 리포트).

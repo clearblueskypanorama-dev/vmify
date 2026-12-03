@@ -118,6 +118,7 @@ interface CallFrame {
 1. **프레임 커서**: 두 런타임 모두 `CallFrame.code`/`consts`에 **현재 노드**의 코드·상수 풀을 캐시하고, `CALL` 복귀·예외 언와인드·`MESH_JUMP`·교차 `catch`에서만 재바인딩한다. `fn.nodes[nodeId]` 재해석은 전이 경로에 두지 않는다.
 2. **전역 접근의 대칭성**: standalone 런타임은 `run(id, args, this, env)`의 `env`를 `runVm`의 `globals` 옵션과 동일하게 취급한다. `LOAD_GLOBAL`은 `env` → `globalThis` 순으로 해석하고, `STORE_GLOBAL`도 `env`에 이름이 있으면 그쪽에 쓴다. `env`가 없으면(프로덕션 번들) `globalThis`만 사용한다.
 3. **패리티 강제**: `packages/core/test/emitter-parity.test.ts`가 `OPS` 전건을 두 런타임에서 실행해 결과·예외 타입을 비교하고, 픽스처가 모든 opcode를 덮는지 검사한다. 예외는 벤치 전용 사이드 테이블을 쓰는 `LEN`/`LOAD_IDX` 두 개뿐이며, 이 목록도 테스트가 고정한다.
+4. **`π_k` 경계**: `M2.2`부터 노드 코드의 슬롯 피연산자는 그 노드의 `π_k` 공간에 있다. 두 런타임 모두 프레임 진입 시 인자·캡처 셀을 진입 노드 π로 설치하고, `MESH_JUMP`·교차 `catch`에서 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵한다. `CALL` 복귀는 호출자의 노드가 바뀌지 않으므로 `retDst`를 그대로 쓴다. `preset-mesh.test.ts`와 `mesh-pi.test.ts`가 두 경로의 동등성을 고정한다.
 
 ---
 

@@ -201,6 +201,8 @@ hardened  raw 5,113 B / gzip 1,805 B
 
 **반영 결과 (2026-12-02)**: [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md), [SPEC.md §1·§3.1·§4.1](../SPEC.md), [BENCH_GATES.md §3.2](../BENCH_GATES.md)에 프리셋 유도 아키타입(`fast`: `compute` 단일 / `balanced`: 3종 / `hardened`: 4종, IR 트리셰이킹)과 Phase 1 기준선(`gzip 1,805 B`)을 반영했다.
 
+**M2.2 구현 결과 (2026-12-03)**: `fast`는 **단일 통합 엔진**(모든 사용 opcode를 하나의 `switch`에 트리셰이킹)으로 정정했고, `mesh/archetypes.ts`의 93개 서로소 분할 + `archetypes.test.ts`가 누락·중복을 빌드 실패로 만든다. 각 노드 엔진은 배정 노드들의 사용 opcode **합집합**을 포함하며, `mesh-engine.test.ts`가 `engine id → 핸들러 집합 ⊇ 노드 사용 opcode`를 검사한다.
+
 ---
 
 ### P2-6. `synthesizeFromIR`의 결정성 계약 부재
@@ -352,6 +354,8 @@ P2-10의 분할표는 이를 `async` 아키타입에 배정했고, `balanced`(�
 - [IR.md §4.8](../IR.md)에서 `REQUIRE_OBJECT`를 `control`로 이동했다(`control` 27 + 1 + 4 = **32**, `async` 0 + 0 + 1 = **1**, 합계 93 유지).
 - [IR.md §4.7](../IR.md) §3과 [ADR-0005 §1](../adr/0005-role-archetypes-and-chaos-canopy.md)의 superset 규칙을 **의무**로 전환하고, "동기 코드가 `async` 소속 opcode를 쓰는 경우도 흡수한다"는 문장을 추가했다.
 - `async` 아키타입의 담당 연산을 `AWAIT` 하나로 줄여 "동기 번들 크기 0 증가" 주장과 일치시켰다.
+
+**M2.2 구현 결과 (2026-12-03)**: `REQUIRE_OBJECT`는 `control`로 유지되며, `mesh/archetypes.ts`의 분할표가 이를 고정한다. `for-of break`/`continue`를 포함한 동기 코퍼스가 `balanced`/`hardened` literal·packed 양쪽에서 통과한다(`preset-mesh.test.ts`).
 
 ---
 

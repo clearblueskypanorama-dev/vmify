@@ -102,7 +102,17 @@ IR Bytecode → Compact Varint 직렬화
 > | small | 5,589 / 3,834 / 1,654 | 8,118 / 5,491 / 2,470 | 8,118 / 5,491 / 2,470 |
 > | medium | 8,613 / 6,115 / 2,351 | 10,841 / 7,470 / 3,310 | 10,841 / 7,470 / 3,310 |
 >
-> `fast`는 literal, `balanced`/`hardened`는 packed(Base64+XOR+선택 LZSS)이다. `hardened`는 아직 `balanced`와 같은 단일 노드 런타임이라 크기가 같고, 엔진 분화는 `M2.2`에서 일어난다.
+> `fast`는 literal, `balanced`/`hardened`는 packed(Base64+XOR+선택 LZSS)이다. 이 표는 `M2.1b` 시점이며 `hardened`는 아직 `balanced`와 같은 단일 노드 런타임이었다.
+>
+> **`M2.2` 크기 기준선 (2026-12-03, Node v26.13.0, `mode: 'full'`, `sourceType: 'module'`, `seed: 1`, 기본 `nodeCount` 3/4)**
+>
+> | 픽스처 | `fast` raw / min / gzip | `balanced` raw / min / gzip | `hardened` raw / min / gzip |
+> | :--- | :---: | :---: | :---: |
+> | empty | 1,699 / 1,058 / 638 | 4,767 / 3,038 / 1,515 | 4,767 / 3,038 / 1,515 |
+> | small | 5,589 / 3,834 / 1,654 | 10,744 / 7,116 / 3,035 | 10,744 / 7,116 / 3,035 |
+> | medium | 8,613 / 6,115 / 2,351 | 15,524 / 10,471 / 4,378 | 15,588 / 10,535 / 4,428 |
+>
+> `fast`는 M2.1b와 **바이트 단위로 동일**하다(통합 엔진·literal). `balanced`/`hardened`는 아키타입 엔진·`π_k`·`INV-C1` 데이터가 더해져 gzip이 약 1.1~1.3KB 늘었고, 상한(`≤ 10KB` / `≤ 20KB`) 안에 있다. `hardened`의 소형 픽스처 차이는 region 수가 4 미만이라 기본 `K=4`가 실제로 쓰이지 않는 경우다.
 
 ### 3.3 크기 게이트 연결 규약 (`M2.1`, `P2-7`)
 - `measureCodeSize`(`gzipSync(level 9)`)를 공용 측정 경로로 연결해 실제 `obfuscate()` 산출물을 자동 검증한다.

@@ -110,6 +110,7 @@ Phase 1(`G-1`) 완료 이후 Phase 2(수평 이종 메쉬) 상세 설계를 검�
     | `synthesizeFromIR` | `seed`, `preset`, `nodeCount`, `preserveMetadata`, `packaging` |
 
   - **`PreparedModule` 스키마 (`schemaVersion: 1`, `M2.1c`)**: `{ schemaVersion, sourceType, mode, source, runtimeInsertOffset, module, targets[], maxCallDepth }`. `module`/`targets[].module`의 상수는 JSON-safe 태그로 인코딩하며, `number.value`는 문자열로 `NaN`/`Infinity`/`-Infinity`/`-0`을 보존한다. `prepareIR`는 AST/`ScopeGraph`를 저장하지 않고, `synthesizeFromIR`는 **JSON 왕복본에서도 동일 바이트**를 낸다. 구현은 `packages/core/src/prepared.ts`이며 `obfuscate = synthesizeFromIR(prepareIR(...))`다.
+  - **`M2.2` 구현과 `K` 결정(D2)**: `balanced`/`hardened`는 region 우선 아키타입 파티셔너(`mesh/regions.ts`), 아키타입별 엔진(`VmNodeCode.engine`), 노드별 `π_k`(`mesh/permute.ts`), `INV-C1` 체인(`runtime/integrity.ts`)을 사용한다. **기본 `K`는 존재하는 아키타입 수(3~4)**로 두고, `nodeCount`는 상한(`balanced` 16, `hardened` 32)만 노출한다. 같은 아키타입 노드를 늘려도 코드 차이는 금지되어 데이터만 늘므로, 혼돈 수풀(`M2.3`)과 `NodePool`(`M2.4`)이 붙기 전에는 `K` 확대 이득이 없다. `fast`는 단일 통합 엔진·literal 바이트를 그대로 유지한다.
 
 - **운용 제약 (`INV-T1`)**: 2단계 서버/엣지 합성은 엄격 CSP(`script-src 'self'`/`'nonce-...'`)를 100% 통과하며 V8 풀스피드를 유지한다. 단, HTTP 로드(`import()`/`<script>`)는 비동기이므로 **동기 함수는 세션 초기 번들 서빙 또는 백그라운드 프리페치**로만 갱신하고, 실행 중 온디맨드 페치는 `async` 함수(`await` 이후)에만 허용한다.
 

@@ -262,20 +262,33 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 - **백엔드**: `compileMeshModule`(기본 경로 아님)이 노드별 `Assembler`를 만들고, 모든 라벨을 배치한 뒤 교차 노드 대상 `pc`를 패치한다. `superops`의 슬롯 읽기 횟수는 **함수 전체** 기준이다(노드별 집계는 다른 노드의 마지막 사용을 놓쳐 융합이 비건전해진다).
 - **런타임**: `VmFunction.nodes[]`가 노드별 `code`/`consts`/`blocks`/`handlers`를 소유하고, `Frame.nodeIndex`가 현재 노드를, `Frame.code`/`Frame.consts`가 **프레임 커서**를 가진다. `RET`·예외 복귀·`MESH_JUMP`·교차 `catch`는 커서를 1회 재바인딩하며, standalone 런타임도 동일한 커서를 쓴다(`RUNTIME_CONTRACT.md §2.5`). M2.0의 `nodeIndex`는 **함수 내 노드 인덱스**이며, 전역 `nodeId`(`NodePool`)는 M2.4에서 매핑한다.
 - **검증 범위**: 메쉬 노드 코드는 다른 노드에서 진입한 슬롯 상태를 국소적으로 증명할 수 없으므로 구조 검증(명령 경계·Mesh 대상·슬롯/상수 범위)만 수행하고, definite-assignment 데이터플로 검증은 단일 노드 코드에만 적용한다. 동작 동등성은 차등 코퍼스가 담당한다.
-- **기본 경로 불변**: `compileModule`/`obfuscate()`는 단일 노드 그대로이며, 메쉬는 `compileMeshModule`로만 진입한다. 단일 노드 직렬화 출력에는 `nodes`/`_nz`가 추가되지 않는다.
+- **기본 경로 불변**: `compileModule`은 단일 노드 그대로이며 `fast` 프리셋이 이 경로를 쓴다. `balanced`/`hardened`는 `compileMeshModule`로 진입한다. 단일 노드 직렬화 출력에는 `nodes`가 추가되지 않는다.
+
+### 4.11 `M2.2` 아키타입·`π_k`·경계 브릿지 구현 계약
+
+`M2.2`는 `packages/core/src/mesh/`와 런타임을 다음 형태로 고정했다.
+
+- **분할표**: `mesh/archetypes.ts`가 `OPS` 82(비종료) + `IrOp` 전용 4 + `IrTerminator` 7 = **93개 서로소 분할**(compute 47 / data 13 / control 32 / async 1)을 소유한다. `archetypes.test.ts`가 누락·중복을 빌드 실패로 만든다.
+- **Region 우선 배정**: `mesh/regions.ts`가 CFG SCC(자연 루프), `try`/`catch`/`finally` 구간, `AWAIT` 재개점을 union-find로 **원자 region**으로 묶는다. 파티셔너는 region을 쪼개지 않으므로 핫 루프와 `finally`가 노드 경계를 넘지 않는다. region의 아키타입은 opcode 히스토그램(`CONST`/`MOV`/`LOAD_UNINIT`/`CHECK_TDZ` 무가중, `AWAIT` 가중 8, `data` 3, 그 외 2)의 최댓값이며 동률은 `compute`다.
+- **프리셋 유도**: `fast`는 단일 통합 엔진(현행 `switch`, 모든 사용 opcode 트리셰이킹) + `0-hop`. `balanced`는 `compute`·`data`·`control`, `hardened`는 4종(`async`는 `AWAIT` 존재 시에만)이다. 기본 `nodeCount`는 `balanced` 3, `hardened` 4이며 옵션 상한은 각각 16, 32다(`fast`는 2).
+- **엔진**: `VmNodeCode.engine`(노드) 또는 `VmFunction.engine`(단일 노드 함수)이 아키타입 엔진 id를 가진다. 런타임은 `switch (f.en)`으로 엔진을 고르고 엔진 내부 루프에서 opcode를 디스패치한다. 각 엔진은 그 엔진에 배정된 **모든 노드의 사용 opcode 합집합**을 포함한다(§4.7 superset 의무). 프레임/노드가 바뀌는 op만 엔진 루프를 빠져나가므로 핫 루프에는 엔진 선택 비용이 없다.
+- **`π_k`**: `mesh/permute.ts`가 노드별 `π[logical] = physical`을 만든다. 연속 슬롯 윈도(`CALL*` 인자, `ARR_NEW`, `MAKE_CLOSURE`)는 identity로 고정하고 나머지만 셔플한다. 어셈블리 후 슬롯 피연산자와 `handler.catchSlot`(catch 노드의 π)만 치환한다. `MESH_JUMP`·교차 `catch`에서 `next[π_B[i]] = slots[π_A[i]]`로 1회 리맵하며, 이 지점은 M2.3 혼돈 트램펄린이 대체할 단일 경계다. 프레임 인자·캡처 셀은 진입 노드의 π로 설치한다.
+- **`INV-C1`**: `mesh/digest.ts`/`runtime/integrity.ts`가 노드별 `H(engine, code, π, prev)` 체인을 계산해 `VmNodeCode.digest`에 넣는다. 런타임은 함수 첫 활성화 시 1회 검증하고 불일치 시 `RangeError`를 던진다. 이는 무결성 지문이며 기밀성이 아니다. `π`/digest는 분할된 함수에만 붙고 `fast`·단일 노드 함수는 0바이트를 추가한다.
+- **직렬화**: literal은 노드에 `e`/`y`/`d`, 단일 노드 함수에 `e`를 추가한다. packed 포맷은 §4.10의 version 2를 따른다. 선택 모드에서 함수 id 재배치 후에는 digest 체인을 재계산한다.
 
 ### 4.10 동기 패커 와이어 포맷 (`M2.1a`)
 
 `pack/serialize.ts`가 `VmProgram`을 다음 바이트 스트림으로 직렬화하고, `runtime/emit/unpack.ts`가 같은 포맷을 standalone 런타임에서 재구성한다. `unpackProgram`은 테스트용 참조 디코더다.
 
-- **헤더**: `u8 version=1`, `varint functionCount`.
-- **함수**: `varint slotCount`, `paramCount`, `capturedSlots.length` + 각 슬롯, `u8 flags`(bit0 `isAsync`, bit1 `isArrow`, bit2 `nodes`).
+- **헤더**: `u8 version=2`, `varint functionCount`.
+- **함수**: `varint slotCount`, `paramCount`, `capturedSlots.length` + 각 슬롯, `u8 flags`(bit0 `isAsync`, bit1 `isArrow`, bit2 `nodes`, bit3 `engine`) + 선택적 `varint engine`.
   - 단일 노드: `code`, `consts`, `blocks`, `handlers`.
-  - 메쉬: `varint nodeCount` + 노드별 `code`, `consts`, `blocks`, `handlers`.
+  - 메쉬: `varint nodeCount` + 노드별 `code`, `consts`, `blocks`, `handlers`, `u8 nodeFlags`(bit0 `engine`, bit1 `permutation`, bit2 `digest`) + 선택적 `varint engine` / `varint π.length` + π 항목 / `varint digest`.
 - **`code`**: `varint wordCount` + 워드별 `varint`.
 - **`blocks`**: `varint count` + `(varint id, varint offset)`.
 - **`handlers`**: `varint count` + `(tryStart, tryEnd, catchOffset, catchSlot+1, catchNode+1)`. `catchSlot+1 == 0`은 `null`, `catchNode+1 == 0`은 필드 없음.
 - **`consts`**: 태그(`undefined`/`null`/`false`/`true`/`number`/`string`/`bigint`/`regexp`) + 값. 숫자는 IEEE754 little-endian 8바이트로 `NaN`/`Infinity`/`-0`을 보존하고, 문자열은 UTF-16 코드 단위 `varint` 배열로 lone surrogate까지 보존한다.
+- **M2.2 확장**: version 2는 함수/노드 `engine`, 노드 `π`, `INV-C1` digest를 선택 필드로 추가한다. 필드가 없으면 M2.1과 동일한 바이트 해석을 유지한다.
 
 파이프라인은 `serialize → [> 1024B ? LZSS] → XOR(xorshift32, key=`deriveSubSeed(seed, 'pack')`, 0은 비영 초기값으로 보정) → Base64`다. LZSS는 8토큰 플래그 바이트, 12비트 거리(≤4095), 4비트 길이(3..18)를 쓰며, 압축 결과가 원본보다 작을 때만 채택한다. 디코더는 동기·CSP-safe이고 `_P = _u(payload, key)`로 함수 테이블을 만들며, LZSS 디코딩 루프는 실제로 압축된 페이로드에만 조건부 출력한다. `packed` 옵션이 없으면 기존 literal 출력 경로를 그대로 쓴다.
 

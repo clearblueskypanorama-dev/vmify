@@ -31,8 +31,14 @@ export interface NodeRewriteContext {
   readonly nodeIndex: number;
   readonly archetype: number;
   readonly variantSeed: number;
+  /** 전체 함수 CFG 기준 자연 루프(hot) 블록 id 집합. */
+  readonly hotBlocks: ReadonlySet<number>;
+  /** 전체 함수 기준 슬롯별 총 읽기 횟수 (`countSlotReads(fn)`). */
+  readonly slotReads: ReadonlyMap<number, number>;
 }
+```
 
+```ts
 export interface VmBackend {
   readonly paradigm: BackendParadigm;
 
@@ -58,6 +64,7 @@ export interface VmBackend {
 
 - `RegisterBackend.engineId(archetype)`는 `archetype`을 그대로 반환하고, `rewriteNode`는 identity다.
 - `StackBackend.engineId()`는 항상 `STACK_ENGINE_ID = 4`를 반환한다. `StackBackend.compileNode`는 `rewriteNode` 결과를 공유 어셈블러로 조립해 아티팩트를 만들 수 있으며, 내장 경로는 호출하지 않는다.
+- `compileMeshFunction`은 스택 백엔드가 리라이트한 노드를 `emitBlocks`로 넘길 때 레지스터 peephole `superops`를 건너뛴다(`reads: undefined`, 기존 `countSlotReads(fn)`은 리라이트 전 기준이므로 스택 노드에 적용하지 않는다).
 - `CompiledNodeArtifact`는 향후 `WasmBackend` 같은 자기 직렬화 백엔드의 경계로 남긴다. 이번 단계에서 삭제하지 않는다.
 
 ### D19. `data` 노드 전용 스택 서브 ISA를 추가한다
@@ -78,22 +85,25 @@ export interface VmBackend {
 
 - **분할 영향**: `OPS` 89개 → **98개**, §4.8 서로소 합계 94개 → **103개**, `data` 13개 → **22개**. 나머지 아키타입 수는 변하지 않는다.
 - `PUSH`/`POP`은 슬롯 피연산자(`R`/`W`)이므로 `π_k` 치환·`validateProgram`의 슬롯 범위 검사 대상이다. 스택 연산 opcode는 슬롯 피연산자가 없어 `π_k` 영향을 받지 않는다.
-- `GET_PROP_S`/`SET_PROP_S`/`DEL_PROP_S`/`IN_S`는 기존 레지스터 핸들러와 **동일한 예외 타입·메시지·`Reflect` 순서**를 사용한다. `SET_PROP_S`/`DEL_PROP_S`의 strict 플래그는 기존처럼 즉시값 `I`로 전달한다.
+- `GET_PROP_S`/`SET_PROP_S`/`DEL_PROP_S`/`IN_S`는 기존 레지스터 핸들러와 **동일한 예외 타입·메시지·`Reflect` 순서**를 사용한다. `SET_PROP_S`/`DEL_PROP_S`의 strict 플래그는 기존처럼 즉시값 `I`로 전달한다. `IN_S`는 IR의 `(key, obj)` 필드 순서와 혼동되지 않도록 **top=`key`, 아래=`obj`**(`const key = st.pop(), obj = st.pop(); st.push(Reflect.has(obj, key))`)로 고정한다.
 - `LEN`/`LOAD_IDX`는 lowering이 방출하지 않고 손 조립 커널·참조 VM 전용이므로 스택 형태를 추가하지 않는다. `OBJ_NEW`/`ARR_NEW`/`NEW_REGEXP`/`ARRAY_REST`/`OBJECT_REST`도 레지스터 형태를 유지한다(스택 노드 내 혼합 허용).
 - `fast`는 스택 노드를 생성하지 않으므로 새 opcode가 출력에 등장하지 않는다. literal golden과 packed 바이트는 불변이다.
 
-### D20. 블록 로컬 값 스택 스케줄러를 사용한다
+### D20. 블록 로컬 단일 사용 값 스택 스케줄러와 `PUSHC` 퓨전
 
-`StackBackend`는 노드의 각 기본 블록을 순서대로 순회하며 **블록 로컬 값 캐시**를 유지한다. 스택은 노드 간·블록 간 상태가 아니며, 모든 경계에서 높이 0이다.
+`StackBackend`는 노드의 각 기본 블록을 순서대로 순회하며 **블록 로컬 단일 사용 값 캐시**를 유지한다. 스택은 노드 간·블록 간 상태가 아니며, 모든 경계에서 높이 0이다.
 
-- 상태 `S`는 스택 bottom→top의 **슬롯 id 배열**이다. 같은 슬롯은 최대 한 번만 `S`에 존재한다.
-- `ensure(slot)`: `slot`이 top이면 no-op, `S`에 있으면 그 위 항목을 역순으로 `POP`해 슬롯에 내린 뒤 top으로 만든다. 없으면 `PUSH slot`하고 `S`에 추가한다.
-- 화이트리스트 데이터 op(`GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`)는 `ensure` 후 스택 형태로 방출한다. 결과가 있는 op(`GET_PROP`, `DEL_PROP`, `IN`)은 결과를 top에 남기고 `dst`를 `S`에 추가한다.
-- 비화이트리스트 op(레지스터 형태)를 방출하기 전에, 그 op가 읽는 슬롯이 `S`에 있으면 `POP`으로 먼저 내린다. 그 op가 쓰는 슬롯은 `S`에서 제거한다. `OBJ_NEW`/`ARR_NEW` 결과를 이후 스택 op가 읽으면 `PUSH`한다.
-- **블록 종료 규칙**: terminator(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`, `MESH_JUMP`, `CHAOS_JUMP`, `END_FINALLY`)를 방출하기 전에 `S`를 역순으로 `POP`해 높이 0으로 만든다. 따라서 교차 노드 전이·핸들러 진입·`await` 재개 시 스택 상태를 전달하지 않는다.
-- **결정성**: `S`의 순서와 `POP` 순서는 슬롯 id 오름차순 규칙으로 고정한다. 동일 `(IR, seed)`는 동일 바이트를 낸다.
+- **단일 사용 상주 규칙(다중 사용 파괴 방지)**: 상태 `S`는 스택 bottom→top의 **슬롯 id 배열**이며, **`context.slotReads.get(slot) === 1`이고 같은 블록 내에서만 소비되는 임시 슬롯만** unspilled 상태로 `S`에 남긴다. 결과가 있는 화이트리스트 op(`GET_PROP`, `DEL_PROP`, `IN`)의 `dst`가 `slotReads > 1`이거나 다른 블록·`catch`에서 읽힐 수 있으면(동일 블록 내 단일 소비가 증명되지 않으면) 결과 직후 **`POP dst`로 즉시 슬롯에 물질화**한다.
+- **`LOAD_CONST → PUSHC` 퓨전(비용 모델 통과 핵심)**: 블록 내 `LOAD_CONST dst, constIdx`가 `slotReads.get(dst) === 1`이고 같은 블록의 후속 화이트리스트 데이터 op 피연산자로만 소비되면(중간에 `dst` 재정의·예외 전 읽기 없음), 3워드 `LOAD_CONST` 방출을 보류하고 소비 지점에 **2워드 `PUSHC constIdx`**를 직접 방출한다. 보류된 상수가 비화이트리스트 op·블록 종료·중복 사용을 만나면 그 직전에 원래 `LOAD_CONST`로 물질화한다.
+- **다중 피연산자 push 규칙(역순 파괴·중복 피연산자 방지)**: 2~3항 화이트리스트 op의 피연산자 튜플 `[op_0, …, op_{k-1}]`(bottom→top)을 준비할 때:
+  1. 튜플 중 어느 피연산자라도 `S`의 top 아래에 매몰되어 있거나, **같은 슬롯이 튜플 안에 중복 등장**(`obj[obj]`, `a[a] = a`, `arr.push(arr)`)하면서 `S`에 들어 있으면, push를 시작하기 전에 해당 슬롯까지 역순 `POP`으로 먼저 슬롯에 내린다.
+  2. 첫 피연산자 `op_0`가 `S`의 top이고 뒤 피연산자(`op_1..`)와 중복되지 않으면 in-place 소비한다(`S.pop()`, 0워드). 그 외 모든 피연산자는 순서대로 보류 상수면 `PUSHC`, 아니면 `PUSH slot`으로 올린다.
+  3. 이렇게 하면 뒤 피연산자를 올리다가 앞서 올린 피연산자를 `POP`하거나 중복 피연산자를 1회만 올려 언더플로하는 경로가 원천 차단된다.
+- **비화이트리스트 op 경계**: 비화이트리스트(레지스터 형태) op를 방출하기 전에 `S`에 남은 unspilled 항목을 역순 `POP`으로 높이 0까지 비우고 보류 상수가 해당 op에 읽히면 `LOAD_CONST`로 물질화한다(`CALL`·예외·사이드이펙트 경계 단순화).
+- **블록 종료 규칙**: terminator(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`, `MESH_JUMP`, `CHAOS_JUMP`, `END_FINALLY`)를 방출하기 전에 `S`를 역순으로 `POP`해 높이 0으로 만들고 보류 상수를 물질화한다. 따라서 교차 노드 전이·핸들러 진입·`await` 재개 시 스택 상태를 전달하지 않는다.
+- **결정성**: 보류 상수·`S`·`POP` 순서는 IR 명령 순서로 결정된다. 동일 `(IR, seed)`는 동일 바이트를 낸다.
 - **안전 상한**: 블록 내 최대 깊이가 `MAX_STACK_DEPTH = 64`를 넘으면 폴백한다.
-- **비용 모델**: 스택 형태의 예상 워드 수가 레지스터 형태보다 **작지 않으면** 해당 노드는 레지스터로 폴백한다. 이 규칙은 노드 단위 크기 비회귀를 보장한다.
+- **비용 모델**: 스택 형태의 예상 워드 수가 레지스터 형태보다 **작지 않으면**(`stackWords >= regWords`) 해당 노드는 레지스터로 폴백한다. `LOAD_CONST → PUSHC` 퓨전과 단일 사용 temp 연쇄(`POP` 생략)로 `obj.a.b`(14w→10w), `{ a: 1, b: 2, c: 3 }`(35w→26w), `[1, 2, 3]`(6w→5w/원소) 등에서 노드 단위 크기 비회귀를 보장한다.
 
 ### D21. 런타임 스택 수명주기와 경계 리셋
 
@@ -115,8 +125,8 @@ export interface VmBackend {
 ### D23. 출력·직렬화·무결성 불변식
 
 - `fast`는 `stack: false`이므로 literal golden 3종과 packed 바이트가 불변이다.
-- `hasStack` 기능 플래그를 추가한다. `_mf`의 `stack` 필드, `_st` 지연 생성 헬퍼, catch/전이 리셋, 엔진 4 팔은 `hasStack`일 때만 방출한다. 따라서 스택을 쓰지 않는 번들은 바이트가 변하지 않는다.
-- `collectEngineCases`는 엔진 4에 대해 **스택 팔 + 해당 노드가 실제 사용하는 레지스터 팔**을 합친다. 통합 엔진(`buildOpcodeCases`)은 스택 opcode를 포함하지 않는다.
+- `hasStack` 기능 플래그를 추가한다. `_mf`의 `stack` 필드, `_st` 지연 생성 헬퍼, catch/전이 리셋, 엔진 4 팔은 `hasStack`일 때만 방출한다. 또한 `OBJ_SPREAD_S`가 `_cp`를 호출하므로 `features.ts`의 `needsSpread`는 `Op.OBJ_SPREAD`와 `Op.OBJ_SPREAD_S`를 함께 검사한다. 스택을 쓰지 않는 번들은 바이트가 변하지 않는다.
+- `collectEngineCases`는 엔진 4에 대해 **스택 팔 + 해당 노드가 실제 사용하는 레지스터 팔**을 합친다. 통합 엔진(`buildOpcodeCases`)도 `used`로 트리셰이킹되므로 `used`에 스택 opcode가 포함된 경우에만 해당 팔을 방출한다(`fast`/`balanced`는 `used`에 스택 opcode가 없어 0바이트 불변이며, `emitter-parity.test.ts`가 단일 노드 픽스처로 `OPS` `89..97` 전건을 검증할 수 있다).
 - 와이어 포맷은 `version = 4`를 유지한다. 새 opcode는 추가 id일 뿐 필드 레이아웃을 바꾸지 않는다. `engine`은 기존 varint 필드로 `4`를 기록한다.
 - `π_k`는 `PUSH`/`POP`의 슬롯 피연산자에 적용한다. `slotRemapStatement`는 슬롯만 리맵하며 스택은 이미 비어 있다.
 - `INV-C1` 다이제스트는 기존 `H(engine, code, π, prev)`를 그대로 사용한다. 엔진 id `4`가 입력에 포함되므로 스택 노드의 digest는 레지스터 노드와 구별된다.

@@ -935,6 +935,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **인라인 예외**: 카오스 엔진 arm의 FNV fold는 생성된 핫 루프 본문 안에 있어 함수 호출로 빼지 않고 `fnv1aMixExpr` 식으로 인라인한다. `unpack`/`blind`는 상호 배타적이므로 base64/xor/str 빌더를 각자 전개하되 소스는 하나다.
 4. **검증**: `pack`, `register-hardening`, `register-chaos`, `chaos-compile`, `chaos-wire`, `invertible-dag`, `v2-hotfix`, `preset-mesh`, `differential`, `size-gate` green. `bench:m4`에서 `balanced` min+gzip 8,597→8,560, `hardened` 11,868→11,830, `fast` 불변.
 
+### 4.38 기능 플러그인 경계와 support 훅 (`V2-7c-1`)
+
+> **상태**: 구현 완료(2026-12-05). 기존 플러그인을 `features/`로 옮기고, 프로그램 테이블 이전에 support 코드를 주입하는 훅을 열었다.
+
+1. **`features/`**: `chaos-canopy`와 `dynamic-superops`를 `features/<name>/index.ts`로 옮겼다. `pipeline/plugins/chaos.ts`는 호환 re-export만 남기고, `pipeline/register.ts`는 `features/dynamic-superops`를 재수출한다.
+2. **`RuntimeHooks.emitRuntimeSupport`**: 플러그인이 `JsStmt[]`를 반환하면 이미터가 함수 테이블(`P`) 선언 이전에 방출한다. `emitTopLevelInit`(테이블 이후)과 달리 support helper가 `P` 생성 전에 자리한다.
+3. **불변**: 기존 플러그인의 `transformGraph`/`transformArtifact` 동작과 방출 바이트는 바뀌지 않는다.
+4. **검증**: `register-emitter`(support 훅 위치 포함), `register-isa`, `register-hardening`, `register-chaos`, `register-mesh`, `register-native`, `pipeline` 84개 green, `npx tsc -b` clean.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

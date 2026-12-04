@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7a`·`V2-7b` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7a`·`V2-7b`·`V2-7c-1` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -95,7 +95,7 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 
 - **`V2-7a` capability와 dead IR**: 경계 납치 판정은 마지막 홉 엔진의 `capabilities.supportsEntanglement`만 본다. `engine === 4` 하드코딩을 제거해 신규 카오스 엔진이 경계 납치에 자동 참여하게 한다. `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 방출하지 않고 ISA opcode도 없으므로 `IrOp`·`IR_OPS`·oracle·emitter에서 제거한다. `VOID`는 IR 전용으로 남긴다.
 - **`V2-7b` 공유 헬퍼**: §5.4의 FNV-1a/XOR/Base64/문자열/카오스 해시를 `codec/runtime-helpers.ts`의 단일 빌더로 모은다. FNV-1a는 `_mx` 하나를 번들당 1회 방출해 `integrity`·`nodePool`·`perCall`이 공유하고, 카오스 arm의 해시는 핫 루프 안에서 식으로 인라인한다. `fast` packed/literal은 이 경로를 쓰지 않아 기존 golden이 유지되고, `balanced`/`hardened`는 크기가 줄어 G-4 리포트를 재고정한다.
-- **`V2-7c` 수직 플러그인**: `runtime/codegen/*`을 `features/<name>/`의 `FeaturePlugin`으로 옮기고 `runtime/features.ts` 수동 플래그를 HelperGraph로 대체한다. 이 단계는 emitter 재구성이므로 별도 승인으로 진행한다.
+- **`V2-7c` 수직 플러그인**: `runtime/codegen/*`을 `features/<name>/`의 `FeaturePlugin`으로 옮기고 `runtime/features.ts` 수동 플래그를 HelperGraph로 대체한다. emitter 재구성이라 `c-1`(features 레이아웃·`emitRuntimeSupport`·기존 플러그인 이동) → `c-2`(support emitter JsAst 전환) → `c-3`(flags/stub 정리) 순으로 나눈다.
 
 **Phase F는 `V2-8`로 옮긴다.** `V2-7`은 Phase F 전 정리 묶음이고, 그 첫 슬라이스가 `V2-7a`다.
 
@@ -143,9 +143,11 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-6a` | Phase E8a | `fast` packed v2, support emitter 이동 | packed 결정론·크기 예산, 단일 recipe (`V2-6a` 구현 완료) |
 | `V2-6b` | Phase E8b | bench/export 전환, opt-in counters | emitted v2 하네스, `bench:m4` 재통과 (`V2-6b` 구현 완료) |
 | `V2-6c` | Phase E8c | v1 compiler/emitter/VM 삭제, test reference 전환 | v1 import 0, oracle/emitted 배치 green (`V2-6c` 구현 완료) |
-| `V2-7` | Phase E9 | v2 마감 정리 | `V2-7a`~`b` 완료, `V2-7c` 대기 |
+| `V2-7` | Phase E9 | v2 마감 정리 | `V2-7a`~`c-1` 완료, `V2-7c-2`~`c-3` 대기 |
 | `V2-7a` | Phase E9a | capability 기반 entanglement, dead IR 제거 | engine 하드코딩 0, IR 91-way (`V2-7a` 구현 완료) |
 | `V2-7b` | Phase E9b | 공유 마이크로 헬퍼, FNV-1a 1회 방출 | fast golden 불변, balanced/hardened 크기 감소 (`V2-7b` 구현 완료) |
+| `V2-7c` | Phase E9c | 수직 플러그인, 문자열 템플릿 제거 | `V2-7c-1` 완료 |
+| `V2-7c-1` | Phase E9c-1 | `features/` 레이아웃, `emitRuntimeSupport` | 동작 불변, 배치 green (`V2-7c-1` 구현 완료) |
 | `V2-8` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 
 각 마일스톤은 문서 커밋 → 코드·테스트 커밋 순서를 따른다. `balanced` 기본값이 `packed`이므로 packed 이관은 `V2-4c`, 공개 컷오버는 `V2-4d`에서 한 번만 수행한다.

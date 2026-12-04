@@ -592,7 +592,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0` 설계 확정, `D32`~`D38`)
 
-> **상태**: `M4.0` 설계·프로필 배선 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
+> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
 
 1. **`M4.0` 프로필 스키마 (`MeshProfile`)**:
    - `asyncMeshHopping: boolean`, `asyncHopBudget: number` (`M4.2`, `0..8`), `fiberInterleaving: boolean`, `fiberSliceBudget: number`, `decoyRatio: number` (`M4.3`), `perCallDecode: boolean` (`M4.4`), `runtimeSynthesis: boolean`, `allowPreludeHop: boolean`, `tamperResponse: 'passive' | 'degrade' | 'trap'` (`M4.5`).
@@ -600,7 +600,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **wire v5 불변**: 파이버·호핑·per-call key는 `CallFrame` 런타임 상태이며 와이어 필드가 아니다. 새 ISA opcode도 추가하지 않는다.
 2. **`M4.1` `AWAIT`/`finally` 계약 (`INV-T1~T4`)**:
    - `AWAIT`는 `frame.pc = resumePc`로 정지하고, rejection은 `awaitPc`로 재개해 같은 프레임의 `try/catch`가 관측한다. settle 시 `CallFrame.slots[dst]` 기록과 `finallyStack`/`abruptKind` 전이는 네이티브와 동일해야 한다.
-   - 마이크로태스크 삽입 지점·순서, `finally` 로그, 동기 throw vs async rejection, 콜백 재진입(`Array.prototype.map`, getter, `Promise.all`)을 native/`runVm`/standalone 3자 비교로 고정한다.
+   - 마이크로태스크 삽입 지점·순서, `finally` 로그, 동기 throw vs async rejection, 콜백 재진입(`Array.prototype.map`, `Array.prototype.sort`, `Promise.all`)을 native/`runVm`/mesh `runVm`/standalone 4자 비교로 고정한다(`async-contract.test.ts`, `M4.1` 구현 완료).
 3. **`M4.2` 비동기 메쉬 호핑 (Mode B)**:
    - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 async 호출을 다음 노드로 핸드오프한다. 첫 `await` 이전 hop은 금지하고, `allowPreludeHop` 명시 시에만 예외를 둔다.
    - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하며, 호출당 `asyncHopBudget`(`1..8`)을 넘지 않는다. 핫 루프 내부 hop은 0건이어야 한다.

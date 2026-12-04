@@ -234,11 +234,11 @@ IR Bytecode → Compact Varint 직렬화
 
 ### 3.7 Phase 4 (`G-4`) 비동기 호핑 · 동기 파이버 · Opt-in 하드닝 게이트 (`M4.0`~`M4.6` 설계 확정)
 
-1. **`INV-T1~T4` 시맨틱 (CI 필수)**:
+1. **`INV-T1~T4` 시맨틱 (CI 필수, `M4.1` 구현 완료)**:
    - **T1 동기 큐 삽입 0건**: 동기 함수 실행 중 `queueMicrotask`/`Promise.resolve().then`/`MessageChannel` 삽입 `0`, 동기 `throw`는 동기 예외로 전파. 네이티브 API fire-and-forget은 완료를 기다리지 않는다.
    - **T2 `finally` 로그**: mesh 경계·`MESH_JUMP`/`CHAOS_JUMP`·교차 `catch`를 지나도 `finally` 실행 횟수·순서·`return`/`throw` 우선순위가 native와 100% 동일하다.
    - **T3 첫 `await` 경계**: async 함수의 동기 프렐류드가 동기로 실행되고, 첫 `await` 이전 hop은 `allowPreludeHop` opt-in 없이는 0건이다.
-   - **T4 재진입**: `Array.prototype.map`/getter/`Promise.all`/재귀/양방향 `env` 콜백에서 동시 실행 상태 간섭이 0건이다. native/`runVm`/standalone 3자 비교를 사용한다.
+   - **T4 재진입**: `Array.prototype.map`/`sort`/`Promise.all`/재귀/동시 async 호출에서 실행 상태 간섭이 0건이다. native/`runVm`/mesh `runVm`/standalone 4자 비교(`async-contract.test.ts`)를 사용한다.
 2. **3프리셋 시맨틱·성능 (CI 결정론)**:
    - `fast`/`balanced`/`hardened` × `async/await` + 파이버 + 호핑 + `perCallDecode` 대표 코퍼스가 standalone 체크섬과 `runVm` 체크섬에서 일치한다.
    - 기능 OFF 경로는 G-3 기준선과 동일한 명령 수·크기여야 하며, ON 경로는 프리셋별 예산(`fast` literal golden 불변, `balanced ≤ 12 KB`, `hardened ≤ 20 KB`)을 넘지 않는다.

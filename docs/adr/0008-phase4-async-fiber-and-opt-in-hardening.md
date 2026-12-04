@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0` 착수)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.1` 구현 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -106,7 +106,7 @@ export interface MeshProfile {
 | 단위 | 범위 | 완료 조건 |
 | :--- | :--- | :--- |
 | **M4.0** | 본 ADR, 프로필 스키마, 옵션 계약, `SPEC`/`RUNTIME_CONTRACT`/`IR`/`BENCH_GATES` 갱신 | `tsc`, 프로필·옵션 테스트, `fast` golden 불변 |
-| **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 |
+| **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 (`M4.1` 구현 완료) |
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 |
 | **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |

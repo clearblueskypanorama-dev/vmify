@@ -135,7 +135,7 @@ flowchart TD
 | **MBA 변이 (`ADD_I32`/정수 비트 한정)** | 비활성 (등가 치환만) | 경량 (비-핫루프) | 광범위 |
 | **Decoy 핸들러 / Decoy 파이버 상한** | 0% / 0% | ≤ 5% / **0%** (옵트인 시 ≤ 15%) | ≤ 15% / **≤ 35%** |
 | **동기 파이버 인터리빙 (`INV-T1/T2`)** | 비활성 | **비활성 (단일 트램펄린)** | 활성 (옵트인으로 `balanced` 허용) |
-| **비동기 메쉬 호핑 (`INV-T3`, `async` 전용)** | `await` 지점만 | 첫 `await` 이후 제한적 (3~8회) | 첫 `await` 이후 다중 큐 교차 |
+| **비동기 메쉬 호핑 (`INV-T3`, `async` 전용)** | `await` 지점만 | 첫 `await` 이후 제한적 (opt-in, 1~8회) | 첫 `await` 이후 마이크로태스크 교차 (최대 8회) |
 | **혼돈의 수풀 (Chaos Canopy, [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md))** | 비활성 (단일 `π_fn` 공유) | 활성 (경계 1-hop: `π_A→π_B` + 라우트 산출) | 적극 활성 (1~3-hop 체인 + Ph3 경계 연산 납치) |
 | **동적 인스턴스화 (`INV-C1`)** | Lv.1 Lazy Factory (`NodePool`) | Lv.1 + Lv.3 DAG 체인 + `NodePool` (`pins===0` LRU Wipe) | Lv.1 + Lv.3 + 에폭 회전 Wipe (+ Opt-in `perCallDecode` / 클라 Lv.2 / 2단계 서버 합성) |
 | **안티디버깅·안티후킹 대응** | 없음 | 비침습 (네이티브 API 캡처·지문 검증) | `passive` 기본 (`aggressiveTrap`·`degradeOnTamper`는 명시적 Opt-in) |
@@ -210,13 +210,13 @@ flowchart TD
   - **M3.2 (Chaos Canopy v2 & Kerckhoffs Judo 경계 얽힘 — `D29`, `M3.2a`~`M3.2c` 구현 완료 2026-12-04)**: `M3.2a` `3: CombinatorSpine`(`SKI+C`/`B`, `Int32Array` 제로 할당·정적 스텝 상한) + `M3.2b` `4: Constructive Invertible DAG`(구조적 전단사 증명 Atom Pool·2-adic T-함수 비트 단위 삼각 역산 + Boundary Melting, 시드별 JS AST 합성, `chaosPlans` sidecar) + `M3.2c` `_ch` `SlotFile` 기반 Kerckhoffs Judo(Cold 경계 순수 `Int32` 연산 3종 납치, **원본 블록 id/op index 기준 2-pass 재어셈블**과 원자적 폴백, 라우터 우회 시 비즈니스 출력 훼손 증명). `balanced` 엔진 풀에 `combinator-spine`, `hardened`에 5종과 `boundaryEntanglement` 기본 `true`를 배분한다.
   - **M3.3 (핫/콜드 분리 다형성 & `G-3` 종결 — `D30`, `D31`, 구현 완료 2026-12-04)**: 핫 블록 빌드 타임 동적 슈퍼오퍼(`DynamicSuperopSpec` 128..135 논리 예약·엔진별 256 전단사 치환, 단일 사용 중간 레지스터 로컬 임시 변수 접기·후행 `MOV` 병합, `VmProgram.superops` 단일 소스, IR 사이트 `(blockId, op index, sourceOps)`·pass B 재기준화, standalone 인라인 물리 `case`, `measureStandalonePreset`/`measureStandalonePair` 명령 수 `-16.7%`·`k-int-hash` `+5.1%`/`k-array-scan` `+14.1%` 벽시계 개선·체크섬 패리티 검증), `ADD_I32`/`SUB_I32`/`BIT_XOR` 핸들러 수준 경량 MBA(전 변형 타입/`Int32` 가드, `NaN`/`undefined`/소수/문자열/`BigInt`/`valueOf` 무영향), 전단사 ISA·MBA 보존 fallthrough 병합 핸들러(`W,R,R`/`W,R`/`W,C`/`W`), 5시드 시맨틱 + 3-노드 AST 슁글 가중 Jaccard(전체 `≤0.96`, 디스패처 `≤0.94`)/바이너리 섀넌 엔트로피(`≥ 7.0 bits/byte`) CI 게이트 + `packages/bench` 격리 Tier 1(`webcrack`) 회귀 코퍼스 리포트(CI 제외). `dynamicSuperops`는 `balanced`/`hardened`, MBA·병합 핸들러는 `hardened` 기본 ON.
 - **Phase 4 (`G-4`) — 비동기성·파이버 인터리빙 + 3프리셋 완성 *(설계 확정 2026-12-04, `D32`~`D38` — [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md), [IR.md §4.17](./IR.md), [BENCH_GATES.md §3.7](./BENCH_GATES.md))***
-  - **M4.0 (계약·프로필·옵션 배선)**: `MeshProfile`에 `asyncMeshHopping`/`asyncHopBudget`/`fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`/`perCallDecode`/`runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`를 추가하고, 아직 동작이 없는 필드는 마일스톤 태그와 함께 `RangeError`로 거부한다. wire v5 불변, `fast` golden 불변.
+  - **M4.0 (계약·프로필·옵션 배선)**: `MeshProfile`에 `asyncMeshHopping`/`asyncHopBudget`(`0..8`)/`fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`/`perCallDecode`/`runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`를 추가하고(`profile` 단일 정본, 최상위 별칭 충돌 거부), 아직 동작이 없는 필드는 마일스톤 태그와 함께 `RangeError`로 거부한다. wire v5 불변, `fast` golden 불변.
   - **M4.1 (`INV-T1~T4` 계약 스위트)**: 이미 구현된 `AWAIT` IR·`startAsync`/`resumeAsync`·standalone `_sa`/`_ra`를 계약으로 고정한다. 마이크로태스크 스냅샷, `finally` 로그·우선순위, 동기 throw vs async rejection, 콜백 재진입·`Promise.all`·재귀를 native/VM/standalone 3자 비교로 단정한다.
-  - **M4.2 (비동기 메쉬 호핑, Mode B)**: `hardened` 기본 ON(호출당 상한 8), `balanced` opt-in. 첫 `await` 이전 hop 금지, `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 `queueMicrotask`/`then`/`MessageChannel`을 시드 교차 선택한다. 핫 루프 hop 0.
-  - **M4.3 (동기 협력 파이버 + Decoy)**: Promise 없는 동기 트램펄린 슬라이스(`128` VM 명령), maintenance/decoy fiber, safe point 제한(핫 루프·`abruptKind`·`finallyStack` 비어 있지 않을 때 양보 금지). Decoy 상한은 `hardened ≤ 35%`, opt-in `balanced ≤ 15%`, `fast 0%`다.
-  - **M4.4 (`perCallDecode` + Ref-Counted Wipe)**: opt-in 전용. `CallFrame.perCallKey`와 프레임 로컬 LUT, epoch `refCount`가 0일 때 `fill(0)`. `NodePool` pin/wipe와 독립이며 async 정지 프레임도 계수한다.
-  - **M4.5 (Opt-in 하드닝)**: Lv.2 `runtimeSynthesis`(세션/에폭 1회 `new Function`, CSP 기본 경로 제외·`fallback-static` 메타데이터), `aggressiveTrap`/`degradeOnTamper`(passive 기본, 상호 배타), `allowPreludeHop`(명시 표식).
-  - **M4.6 (`G-4` 종결)**: 3프리셋 시맨틱·성능·저항성 게이트, `reports/m34-gates.json`·`reports/m34-percall.json`, DevTools 호환성 확인.
+  - **M4.2 (비동기 메쉬 호핑, Mode B)**: `hardened` 기본 ON(호출당 상한 8), `balanced` opt-in. 첫 `await` 이전 hop 금지, `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 **마이크로태스크 전용(`queueMicrotask`/`then`)**을 시드 교차 선택한다. 핫 루프 hop 0.
+  - **M4.3 (동기 협력 파이버 + Decoy)**: Promise 없는 단일 비즈니스 동기 트램펄린 + maintenance/decoy 슬라이스 인터리빙(`128` VM 명령), wire v5 호환 보수적 safe point(정적 핫 노드·런타임 `handlers` try-범위 내부 양보 금지). Decoy 상한은 `hardened ≤ 35%`, opt-in `balanced ≤ 15%`, `fast 0%`다.
+  - **M4.4 (`perCallDecode` + Ref-Counted Wipe)**: opt-in 전용. ON 시 언팩 단계에서 블라인딩 바이트를 유지하고 `CallFrame.perCallKey` + 프레임 로컬 LUT로 지연 디코드, epoch `refCount`가 0일 때 `fill(0)`. `NodePool` pin/wipe와 독립이며 async 정지 프레임도 계수한다.
+  - **M4.5 (Opt-in 하드닝)**: Lv.2 `runtimeSynthesis`(세션/에폭 1회 `new Function`, CSP 기본 경로 제외·차단 시 런타임 `fallback-static` 진단 상태), `aggressiveTrap`/`degradeOnTamper`(passive 기본, 상호 배타), `allowPreludeHop`(명시 표식).
+  - **M4.6 (`G-4` 종결)**: 3프리셋 시맨틱·성능·저항성 게이트, `reports/m4-gates.json`·`reports/m4-percall.json`, DevTools 호환성 확인.
 - **Phase 5 (`G-5`) — 브라우저 CSP 실증 & 번들러 플러그인 확장**
   - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 자동 LLM 평가 하네스 확장.
   - `WasmBackend`는 **CSP 완화 환경 전용 옵션**으로 둔다. WebAssembly는 `'wasm-unsafe-eval'` 없이는 차단되므로([PHASE1_SPIKE.md](./PHASE1_SPIKE.md) §6), 엄격 CSP 기본 경로에서는 사용할 수 없다.

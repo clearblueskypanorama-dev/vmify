@@ -19,7 +19,7 @@ export interface ObfuscateOptions {
   preset?: ObfuscatePreset;
   /** Compilation scope: 'selective' ("use vmify" / selector) or 'full' file. Default: 'selective'. */
   mode?: CompileMode;
-  /** Deterministic PRNG seed. Drives the packer key; mutation passes are not wired yet. */
+  /** Deterministic PRNG seed driving synthesis, permutation, chaos and packer streams. */
   seed?: number | string;
   /** Source type override. Default: 'module'. */
   sourceType?: 'module' | 'script';
@@ -83,11 +83,51 @@ const UNIMPLEMENTED_OPTIONS = [
  * `perCallDecode` `M4.4`, and `runtimeSynthesis`/`allowPreludeHop`/
  * `aggressiveTrap`/`degradeOnTamper` `M4.5`.
  */
+const PROFILE_BOOLEAN_ALIASES = [
+  'fiberInterleaving',
+  'perCallDecode',
+  'runtimeSynthesis',
+  'allowPreludeHop',
+] as const;
+
 export function assertSupportedOptions(options: ObfuscateOptions): void {
   if (options.aggressiveTrap === true && options.degradeOnTamper === true) {
     throw new Error(
       'vmify: "aggressiveTrap" and "degradeOnTamper" are mutually exclusive; pick one response tier',
     );
+  }
+  const profile = options.profile;
+  if (profile !== undefined) {
+    for (const name of PROFILE_BOOLEAN_ALIASES) {
+      if (options[name] !== undefined && profile[name] !== undefined && options[name] !== profile[name]) {
+        throw new RangeError(
+          `vmify: "${name}" conflicts with profile.${name}; specify one consistent value`,
+        );
+      }
+    }
+    const tamper = profile.tamperResponse;
+    if (tamper !== undefined) {
+      if (options.aggressiveTrap === true && tamper !== 'trap') {
+        throw new RangeError(
+          `vmify: "aggressiveTrap" conflicts with profile.tamperResponse "${tamper}"`,
+        );
+      }
+      if (options.degradeOnTamper === true && tamper !== 'degrade') {
+        throw new RangeError(
+          `vmify: "degradeOnTamper" conflicts with profile.tamperResponse "${tamper}"`,
+        );
+      }
+      if (options.aggressiveTrap === false && tamper === 'trap') {
+        throw new RangeError(
+          'vmify: "aggressiveTrap: false" conflicts with profile.tamperResponse "trap"',
+        );
+      }
+      if (options.degradeOnTamper === false && tamper === 'degrade') {
+        throw new RangeError(
+          'vmify: "degradeOnTamper: false" conflicts with profile.tamperResponse "degrade"',
+        );
+      }
+    }
   }
   const requested = UNIMPLEMENTED_OPTIONS.filter((name) => options[name] === true);
   if (requested.length === 0) return;

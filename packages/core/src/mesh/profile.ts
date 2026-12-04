@@ -21,7 +21,7 @@ export interface MeshChaosProfile {
   readonly budgetBytes: number;
 }
 
-/** Tamper response tier (`docs/ADR-0008`, `D37`); `passive` is the default. */
+/** Tamper response tier (`docs/adr/0008-phase4-async-fiber-and-opt-in-hardening.md`, `D37`); `passive` is the default. */
 export type TamperResponse = 'passive' | 'degrade' | 'trap';
 
 export interface MeshProfile {
@@ -60,6 +60,9 @@ export type MeshProfileOverride = Omit<Partial<MeshProfile>, 'chaos'> & {
   readonly chaos?: Partial<MeshChaosProfile>;
 };
 
+/** Async mesh hopping caps from `ADR-0008` `D33`. */
+export const DEFAULT_ASYNC_HOP_BUDGET = 8;
+export const MAX_ASYNC_HOP_BUDGET = 8;
 /** Fiber slice size fixed for `M4.3`; small enough to interleave, large enough to amortize. */
 export const DEFAULT_FIBER_SLICE_BUDGET = 128;
 /** Decoy step share caps from `ADR-0004` / `ADR-0008` `D32`. */
@@ -244,7 +247,11 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     const value = rest[key];
     if (value !== undefined) merged[key] = value;
   }
-  if (rest.asyncHopBudget !== undefined) merged.asyncHopBudget = rest.asyncHopBudget;
+  if (rest.asyncHopBudget !== undefined) {
+    merged.asyncHopBudget = rest.asyncHopBudget;
+  } else if (merged.asyncMeshHopping && merged.asyncHopBudget === 0) {
+    merged.asyncHopBudget = DEFAULT_ASYNC_HOP_BUDGET;
+  }
   if (rest.fiberSliceBudget !== undefined) merged.fiberSliceBudget = rest.fiberSliceBudget;
   if (rest.decoyRatio !== undefined) merged.decoyRatio = rest.decoyRatio;
   if (rest.tamperResponse !== undefined) merged.tamperResponse = rest.tamperResponse;
@@ -281,14 +288,30 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
       'profile.handlerMba/mergedHandlers: true requires preset "hardened"',
     );
   }
-  if (!Number.isInteger(profile.asyncHopBudget) || profile.asyncHopBudget < 0) {
-    throw new RangeError('profile.asyncHopBudget must be a non-negative integer');
+  if (
+    !Number.isInteger(profile.asyncHopBudget) ||
+    profile.asyncHopBudget < 0 ||
+    profile.asyncHopBudget > MAX_ASYNC_HOP_BUDGET
+  ) {
+    throw new RangeError(
+      `profile.asyncHopBudget must be an integer in 0..${String(MAX_ASYNC_HOP_BUDGET)}`,
+    );
   }
   if (profile.asyncHopBudget > 0 && !profile.asyncMeshHopping) {
     throw new RangeError('profile.asyncHopBudget > 0 requires profile.asyncMeshHopping: true');
   }
+  if (profile.asyncMeshHopping && profile.asyncHopBudget === 0) {
+    throw new RangeError(
+      `profile.asyncMeshHopping: true requires profile.asyncHopBudget in 1..${String(MAX_ASYNC_HOP_BUDGET)}`,
+    );
+  }
   if (!Number.isInteger(profile.fiberSliceBudget) || profile.fiberSliceBudget < 1) {
     throw new RangeError('profile.fiberSliceBudget must be a positive integer');
+  }
+  if (profile.fiberSliceBudget !== DEFAULT_FIBER_SLICE_BUDGET && !profile.fiberInterleaving) {
+    throw new RangeError(
+      'profile.fiberSliceBudget override requires profile.fiberInterleaving: true',
+    );
   }
   if (
     typeof profile.decoyRatio !== 'number' ||

@@ -167,8 +167,8 @@ interface CallFrame {
 
 ### 3.1 옵션 계약
 
-- **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다. `aggressiveTrap`과 `degradeOnTamper`를 동시에 `true`로 주면 상호 배타 `Error`로 거부한다(`D37`).
-- **Phase 4 프로필 (`M4.0`, [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`)**: `MeshProfile`은 `asyncMeshHopping`/`asyncHopBudget`(`M4.2`), `fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`(`M4.3`), `perCallDecode`(`M4.4`), `runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`(`M4.5`)를 선언한다. `M4.0` 시점의 기본값은 `false`/`0`/`128`/`'passive'`이며, 동작이 아직 없는 필드를 켜면 `RangeError`로 마일스톤을 명시해 거부한다. 유효 프로필은 `metadata.profile`에 그대로 기록되고 wire v5는 바뀌지 않는다.
+- **미구현 옵션 및 교차 충돌은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `profile`이 단일 정본이며 최상위 옵션은 호환 별칭으로만 정규화한다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). `aggressiveTrap`과 `degradeOnTamper` 동시 `true` 또는 최상위 옵션과 `profile` 간 상반된 값(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`)은 즉시 오류로 거부한다(`D37`).
+- **Phase 4 프로필 (`M4.0`, [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`)**: `MeshProfile`은 `asyncMeshHopping`/`asyncHopBudget`(`M4.2`, `0..8`), `fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`(`M4.3`), `perCallDecode`(`M4.4`), `runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`(`M4.5`)를 선언한다. `M4.0` 시점의 기본값은 `false`/`0`/`128`/`'passive'`이며, 동작이 아직 없는 필드를 켜거나 비활성 상태에서 예산(`asyncHopBudget`/`fiberSliceBudget`/`decoyRatio`)을 오버라이드하면 `RangeError`로 거부한다. 유효 프로필은 `metadata.profile`에 그대로 기록되고 wire v5는 바뀌지 않는다.
 - **`preset` & `profile` (`M3.0` 구현)**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다. Phase 3(`M3.0`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md))부터는 `ObfuscateOptions.profile?: MeshProfileOverride` 중첩 선언형 오버라이드로 엔진 풀·패스 구성을 커스텀할 수 있으며 유효 프로필은 `metadata.profile`에 기록한다. `preset: 'fast'` + `profile` 조합과 `seal: true && integrity: false` 조합은 `RangeError`로 거부한다. `M3.1`부터 `balanced`/`hardened`는 `isaPermutation`·`keyBlinding`이 기본 `true`이고, `keyBlindingMode: 'utf16' | 'wtf8'`가 문자열 블라인딩 인코딩을 고른다.
 - **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
 - **strictness (`M2.5`)**: selective 타깃은 원본 `sourceType`과 무관하게 항상 strict 모듈로 lowering된다. 따라서 sloppy 스크립트의 조용한 쓰기 실패(예: 명명 함수식 이름 대입)와 `this` 박싱은 보존되지 않으며, `M2.5` `env` 브릿지 계약은 **ESM과 `"use strict"` 스크립트** 범위다.
@@ -243,18 +243,19 @@ interface CallFrame {
 > 상세 결정·프리셋 배분·마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`과 [IR.md](./IR.md) §4.17이 정본이다. 본 절은 런타임이 지켜야 할 경계만 고정한다.
 
 1. **동기 협력 파이버 (`fiberInterleaving`, `M4.3`)**:
-   - `isAsync === false` 함수에서 파이버 전환은 **동일 JS 콜스택의 동기 트램펄린**으로만 수행하며, `Promise`·`queueMicrotask`·`MessageChannel`을 생성하지 않는다(`INV-T1`).
-   - 양보 지점은 mesh 노드 경계 safe point로 한정한다. 핫 루프 내부, `abruptKind !== NONE`, `finallyStack[]` 비어 있지 않은 상태에서는 양보하지 않는다(`INV-T2`).
-   - Decoy fiber는 business 슬롯을 읽지 않고 전용 scratch에만 쓰며, 출력·부작용이 0이어야 한다. 비율은 호출당 실행 step 기준 `hardened <= 0.35`, opt-in `balanced <= 0.15`, `fast = 0`이다.
-   - 전환은 `CallFrame`의 `pc`/`nodeIndex`/슬롯 참조 교체로만 수행하고 슬라이스마다 새 배열·객체를 만들지 않는다.
+   - `isAsync === false` 함수에서 단일 비즈니스 호출의 파이버 전환은 **동일 JS 콜스택의 동기 트램펄린**으로만 수행하며, `Promise`·`queueMicrotask`·`MessageChannel`을 생성하지 않는다(`INV-T1`).
+   - 양보 지점은 mesh 노드 경계 safe point로 한정하며, wire v5를 유지하기 위해 **정적 핫 노드(핫 루프 포함 노드) 제외** 및 **런타임 `handlers` try-범위 내부 제외**로 보수적으로 판정한다(`INV-T2`).
+   - Maintenance/decoy 보조 슬라이스는 business 슬롯을 읽지 않고 전용 scratch에만 쓰며, 출력·부작용이 0이어야 한다. 비율은 호출당 실행 step 기준 `hardened <= 0.35`, opt-in `balanced <= 0.15`, `fast = 0`이다.
+   - 슬라이스 전환은 고정 레지스터/scratch 참조 교체로만 수행하고 슬라이스마다 새 배열·객체를 만들지 않는다.
 2. **비동기 메쉬 호핑 (`asyncMeshHopping`, `M4.2`)**:
    - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만, `isAsync === true` 함수/엔트리에 한해 핸드오프한다. 첫 `await` 이전 hop은 금지하며, `allowPreludeHop: true` 명시 시에만 예외를 허용하고 프로필에 표식한다(`INV-T3`).
-   - 핸드오프 수단은 시드로 `queueMicrotask`/`Promise.resolve().then`/`MessageChannel`을 교차 선택하고 네이티브 참조를 1회 캡처한다. 호출당 상한을 넘기지 않으며 핫 루프 내부에서는 hop하지 않는다.
+   - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하고 네이티브 참조를 1회 캡처한다(`MessageChannel`은 매크로태스크 순서 왜곡 및 Node.js 핸들 누수 방지를 위해 제외). 호출당 상한(`asyncHopBudget`, 최대 `8`)을 넘기지 않으며 핫 루프 내부에서는 hop하지 않는다.
    - `runVm`과 standalone emitter는 같은 hop 수·순서·체크섬을 내야 한다.
 3. **`perCallDecode`와 epoch wipe (`M4.4`)**:
-   - `perCallDecode`는 opt-in 전용이다. `perCallKey`와 디코드 LUT는 현재 `CallFrame`에만 저장하고 공유 노드 캐시에 쓰지 않는다.
+   - `perCallDecode`는 opt-in 전용이다. `perCallDecode: false`(기본)는 기존 `M3.1` 언팩 시 1회 평문 디코드를 유지하고, `perCallDecode: true`일 때만 언팩 단계에서 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8`을 블라인딩 바이트 레코드로 보존한다.
+   - 호출 진입 시 `perCallKey = KDF(epochKey, fnId, callSeq)`를 계산해 `CallFrame`에 저장하고, 상수 접근 시 현재 `CallFrame` 로컬 LUT로 지연 디코드·캐시한다(공유 노드 캐시 미사용).
    - `EpochState.refCount`는 프레임 진입·정상 반환·`throw`·`releaseExecution`·async settle에서 증감하고, `0`일 때만 LUT를 `fill(0)`한다. settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.
    - `NodePool`의 pinned `node.code`는 epoch wipe 대상이 아니다.
 4. **Opt-in 하드닝 (`runtimeSynthesis`/`tamperResponse`/`allowPreludeHop`, `M4.5`)**:
-   - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, 차단 시 `fallback-static` 메타데이터로 폴백한다.
+   - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, 차단된 타깃 환경에서는 static 폴백으로 전환하며 **런타임 진단 상태**(`synthesisMode: 'fallback-static'`)에 기록한다.
    - `tamperResponse` 기본값은 `passive`다. `degrade`/`trap`은 `hardened` opt-in 전용이며 상호 배타다. `passive` 방출 코드에는 `debugger`·무한 루프·강제 크래시가 없어야 한다.

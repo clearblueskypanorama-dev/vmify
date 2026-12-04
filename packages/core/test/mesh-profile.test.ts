@@ -192,14 +192,31 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
   });
 
   it('validates Phase 4 budgets, caps and couplings before the milestone gate', () => {
+    expect(() => resolveMeshProfile('hardened', { asyncHopBudget: -1 })).toThrow(/0\.\.8/);
+    expect(() => resolveMeshProfile('hardened', { asyncHopBudget: 9 })).toThrow(/0\.\.8/);
     expect(() => resolveMeshProfile('hardened', { asyncHopBudget: 4 })).toThrow(
       /asyncMeshHopping/,
     );
+    expect(() =>
+      resolveMeshProfile('hardened', { asyncMeshHopping: true, asyncHopBudget: 0 }),
+    ).toThrow(/1\.\.8/);
     expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 0 })).toThrow(
       /positive integer/,
     );
+    expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 1.5 })).toThrow(
+      /positive integer/,
+    );
+    expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 64 })).toThrow(
+      /fiberInterleaving/,
+    );
     expect(() =>
       resolveMeshProfile('hardened', { fiberInterleaving: true, decoyRatio: 0.4 }),
+    ).toThrow(/0\.35/);
+    expect(() =>
+      resolveMeshProfile('hardened', { fiberInterleaving: true, decoyRatio: -0.1 }),
+    ).toThrow(/0\.35/);
+    expect(() =>
+      resolveMeshProfile('hardened', { fiberInterleaving: true, decoyRatio: Number.NaN }),
     ).toThrow(/0\.35/);
     expect(() =>
       resolveMeshProfile('balanced', { fiberInterleaving: true, decoyRatio: 0.2 }),

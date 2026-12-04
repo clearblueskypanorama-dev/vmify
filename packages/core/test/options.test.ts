@@ -36,6 +36,27 @@ describe('unsupported obfuscate options', () => {
     ).toThrow(/mutually exclusive/);
   });
 
+  it('rejects conflicts between top-level aliases and profile overrides', () => {
+    expect(() =>
+      assertSupportedOptions({
+        aggressiveTrap: true,
+        profile: { tamperResponse: 'degrade' },
+      }),
+    ).toThrow(/conflicts with profile\.tamperResponse/);
+    expect(() =>
+      assertSupportedOptions({
+        degradeOnTamper: false,
+        profile: { tamperResponse: 'degrade' },
+      }),
+    ).toThrow(/conflicts with profile\.tamperResponse/);
+    expect(() =>
+      assertSupportedOptions({
+        fiberInterleaving: false,
+        profile: { fiberInterleaving: true },
+      }),
+    ).toThrow(/conflicts with profile\.fiberInterleaving/);
+  });
+
   it('is a no-op for implemented options', () => {
     expect(() =>
       assertSupportedOptions({

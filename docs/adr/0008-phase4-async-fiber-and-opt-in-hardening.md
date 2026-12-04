@@ -23,26 +23,26 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 ### D32. 동기 협력 파이버와 Decoy (`fiberInterleaving`, `M4.3`)
 
 - **기본값**: `hardened`는 `M4.3` 게이트 통과 후 **기본 ON**, `balanced`는 **opt-in**(`profile.fiberInterleaving: true`), `fast`는 영구 비활성이다. `M4.0`~`M4.2`에서는 필드 기본값이 `false`다.
-- **실행 모델**: 실제 `Promise`를 만들지 않고, 동기 트램펄린 안에서 **mesh 노드 경계 safe point**마다 `fiberSliceBudget`(기본 `128` VM 명령)만큼 실행한 뒤 다음 fiber로 양보한다.
-  - **양보 금지 조건**: 핫 루프(`loopDepth >= 1`) 내부, `abruptKind !== NONE` 상태, `finallyStack[]` 비어 있지 않은 상태. `try/catch/finally` 경계 보존은 `INV-T2`가 우선한다.
-  - **fiber 종류**: ① 실제 연산 fiber(기존 노드 실행), ② maintenance fiber(에폭 키 갱신·무결성 체크섬), ③ decoy fiber(전용 scratch 슬롯만 사용하는 순수 `Int32` 연산). maintenance/decoy는 business 슬롯을 읽지 않는다.
+- **실행 모델 (단일 비즈니스 파이버 + 보조 슬라이스 인터리빙)**: 실제 `Promise`를 만들지 않고, 동기 트램펄린 안에서 단일 비즈니스 호출이 **mesh 노드 경계 safe point**마다 `fiberSliceBudget`(기본 `128` VM 명령)만큼 실행한 뒤 maintenance/decoy 보조 슬라이스를 동기 인터리빙한다(다중 비즈니스 호출 간 스택 역전은 허용하지 않아 `INV-T1`/`INV-T4`를 보존한다).
+  - **보수적 safe point 판정 (wire v5 불변)**: 새 ISA opcode나 와이어 필드를 추가하지 않고, 컴파일 타임에 방출 메타로 전달되는 **정적 핫 노드 판별(핫 루프 포함 노드 제외)**과 런타임 **`handlers` try-범위 내부 제외**로 `try/catch/finally`·핫 루프 보호를 보수적으로 보장한다(`INV-T2` 우선).
+  - **fiber 종류**: ① 실제 비즈니스 연산(기존 노드 실행), ② maintenance 슬라이스(에폭 키 갱신·무결성 체크섬), ③ decoy 슬라이스(전용 scratch 슬롯만 사용하는 순수 `Int32` 연산). maintenance/decoy는 business 슬롯을 읽지 않는다.
 - **결정성**: 스케줄 순서와 decoy 선택은 `deriveSubSeed(seed, 'fiber')` 기반이며 wall clock·`Math.random()`을 쓰지 않는다.
 - **비율**: `decoyRatio`는 호출당 `decoy step / (실제 + maintenance + decoy step)`로 정의한다. `hardened` 상한 `0.35`, opt-in `balanced` 상한 `0.15`, `fast`는 `0`이다.
-- **무할당**: fiber 전환은 `CallFrame`의 `pc`/`nodeIndex`/슬롯 참조 교체로만 수행하며, 전환마다 새 배열·객체를 만들지 않는다.
+- **무할당**: 슬라이스 전환은 고정 레지스터/scratch 참조 교체로만 수행하며, 전환마다 새 배열·객체를 만들지 않는다.
 
 ### D33. 비동기 메쉬 호핑 (`asyncMeshHopping`, `M4.2`)
 
-- **기본값**: `hardened` **기본 ON**(호출당 hop 상한 `8`), `balanced`는 opt-in(`profile.asyncMeshHopping: true`, 상한 `3~8`), `fast`는 비활성이다.
+- **기본값**: `hardened` **기본 ON**(호출당 hop 상한 `8`), `balanced`는 opt-in(`profile.asyncMeshHopping: true`, 상한 `1..8`), `fast`는 비활성이다. `asyncHopBudget`은 `0..8` 범위 정수(`MAX_ASYNC_HOP_BUDGET = 8`)이며, `asyncMeshHopping: true`일 때는 `1..8`(생략 시 기본 `8`)을 요구한다.
 - **적용 범위**: `isAsync === true`인 함수/엔트리에서, `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 다음 노드 진입을 마이크로태스크로 넘긴다. **첫 `await` 이전에는 hop하지 않는다**(`INV-T3` 규칙 2). `allowPreludeHop: true`를 명시한 경우에만 예외를 허용하고 `metadata.profile.allowPreludeHop`에 표식한다.
-- **핸드오프 수단**: 시드로 `queueMicrotask` / `Promise.resolve().then` / `MessageChannel`을 교차 선택하고, 네이티브 참조는 런타임 초기화 시 클로저로 1회 캡처한다(§4 CSP·네이티브 캡처 규약).
+- **핸드오프 수단 (마이크로태스크 전용)**: 시드로 `queueMicrotask`와 `Promise.resolve().then`만 교차 선택하고, 네이티브 참조는 런타임 초기화 시 클로저로 1회 캡처한다(§4 CSP·네이티브 캡처 규약). 매크로태스크 큐(`MessageChannel`)는 `setTimeout` 상대 순서 왜곡 및 Node.js 미종료 핸들(`ref`) 위험을 피하기 위해 제외한다.
 - **금지**: 핫 루프 내부 hop, 호출당 상한 초과, 동기 함수의 hop. `runVm`과 standalone emitter는 같은 hop 수·순서를 내야 한다.
 
 ### D34. `perCallDecode`는 Opt-in 전용 (`M4.4`)
 
 - **기본값**: `hardened`를 포함한 모든 프리셋에서 **OFF**. `RUNTIME_CONTRACT` §1.3의 "hardened가 활성화" 문구를 "명시 옵션에서만 활성화"로 수정한다. 이는 `SPEC` §4.2의 "Opt-in `perCallDecode`" 및 `ADR-0001`과 일치시킨다.
-- **키**: `perCallKey = KDF(epochKey, fnId, callSeq)`를 호출 진입 시 1회 계산해 `CallFrame.perCallKey`에 저장한다.
-- **LUT**: 블라인딩된 문자열·상수 풀 엔트리의 디코드 결과는 **현재 `CallFrame` 로컬 LUT**에만 저장한다. 전역·노드 공유 캐시에 쓰지 않으므로 `NodePool` 퇴거·재스폰과 무관하다(`P2-2`).
-- **비용**: 호출당 키 계산 1회 + 디코드 대상 1회. `reports/m34-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 할당 바이트를 기록한다.
+- **데이터흐름 (`M3.1` 상수 블라인딩 연계)**: `perCallDecode: false`(기본) 경로는 `M3.1`과 동일하게 언팩/초기화 시점에 상수 문자열을 1회 평문 디코드한다(`0 ns/op` 무회귀). `perCallDecode: true`일 때만 언팩 단계에서 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8` 엔트리를 평문으로 즉시 풀지 않고 블라인딩 바이트 레코드로 보존한다.
+- **키와 프레임 로컬 LUT**: 호출 진입 시 `perCallKey = KDF(epochKey, fnId, callSeq)`를 1회 계산해 `CallFrame.perCallKey`에 저장하고, 상수 접근 시 블라인딩 바이트를 현재 `CallFrame` 로컬 LUT(현재 에폭 `EpochState.luts`에 등록)로 지연 디코드·캐시한다. 전역·노드 공유 캐시에 쓰지 않으므로 `NodePool` 퇴거·재스폰과 무관하다(`P2-2`).
+- **비용**: 호출당 키 계산 1회 + 접근된 블라인딩 상수 1회 디코드. `reports/m4-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 할당 바이트를 기록한다.
 
 ### D35. Epoch Ref-Counted Wipe (`M4.4`)
 
@@ -53,11 +53,12 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 ### D36. Lv.2 런타임 합성 (`runtimeSynthesis`, `M4.5`)
 
 - **Opt-in 전용**이며 CSP 기본 경로에서 제외한다. `new Function`은 **세션/에폭당 1회** 핸들러·디스패처 조립에만 사용하고, 함수 호출·루프 반복마다 생성하는 것을 금지한다.
-- `new Function`이 차단된 환경에서는 **명시적 static 폴백**으로 전환하고 `metadata`에 `fallback-static`을 기록한다. 조용히 무시하지 않는다.
+- `new Function`이 차단된 타깃 환경에서는 **명시적 static 폴백**으로 전환하고 **런타임 진단 상태**(예: 런타임 인스턴스 상태/테스트 훅의 `synthesisMode: 'fallback-static'`)에 기록한다(빌드 타임 `ObfuscateResult.metadata`와 혼동하지 않는다). 조용히 무시하지 않는다.
 - `runtimeSynthesis: false`(기본) 방출 코드에는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, 동적 `import()`가 **0건**이어야 한다(정적 검사 게이트).
 
-### D37. 탐지/대응 분리와 명시적 예외 (`M4.5`)
+### D37. 탐지/대응 분리, 단일 정본 `profile`, 그리고 명시적 예외 (`M4.5`)
 
+- **`profile` 단일 정본 & 호환 별칭 규칙**: Phase 4 노브의 단일 정본은 `ObfuscateOptions.profile`이다. 기존 최상위 옵션(`fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`)은 호환 별칭으로만 정규화하며, 최상위 옵션과 `profile` 값이 서로 충돌하면(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`) 즉시 오류로 거부한다.
 - **기본 대응은 `passive`**다. `tamperResponse: 'degrade' | 'trap'`은 `hardened`에서만 명시적으로 켤 수 있고, 두 옵션(`degradeOnTamper`/`aggressiveTrap`)을 동시에 `true`로 주면 `Error`로 거부한다.
 - `degrade`는 조용한 결과 오염을 허용하는 대신 명시적 opt-in에서만 동작하고, `passive` 기본 경로에서는 절대 사용하지 않는다.
 - `allowPreludeHop`은 `asyncMeshHopping`이 켜진 경우에만 허용하고, `INV-T3` 규칙 2의 예외임을 `metadata.profile`에 남긴다.
@@ -67,9 +68,9 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 - **시맨틱(CI)**: `INV-T1 ~ T4` 전 항목, 3프리셋 × `async/await` + `hardened` 파이버, standalone ↔ `runVm` 체크섬 패리티, `fast` golden 불변.
 - **결정론 성능(CI)**: 기능 OFF 경로가 G-3 기준선과 동일하고, 기능 ON 경로가 명령 수·크기 예산을 넘지 않는다. 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치를 통과한다.
-- **벽시계**: `reports/m34-gates.json`(3프리셋 `ns/op`, fiber/hopping ON·OFF, 호출당 hop 수)로 판정하고 CI 하드 게이트에서는 제외한다(G-3 `A안`과 동일).
+- **벽시계**: `reports/m4-gates.json`(3프리셋 `ns/op`, fiber/hopping ON·OFF, 호출당 hop 수)로 판정하고 CI 하드 게이트에서는 제외한다(G-3 `A안`과 동일).
 - **저항성**: `decoyRatio` 상한 준수, `passive`에서 `debugger` 0건, DevTools 호환성 확인.
-- **비용 분해**: `reports/m34-percall.json`에 `perCallDecode` 비용을 기록한다.
+- **비용 분해**: `reports/m4-percall.json`에 `perCallDecode` 비용을 기록한다.
 
 ---
 
@@ -83,7 +84,7 @@ export type TamperResponse = 'passive' | 'degrade' | 'trap';
 export interface MeshProfile {
   // ...Phase 3 필드...
   readonly asyncMeshHopping: boolean; // M4.2
-  readonly asyncHopBudget: number; // M4.2, 0 = off
+  readonly asyncHopBudget: number; // M4.2, 0..8 (0 = off)
   readonly fiberInterleaving: boolean; // M4.3
   readonly fiberSliceBudget: number; // M4.3, default 128
   readonly decoyRatio: number; // M4.3, 0..0.35
@@ -95,7 +96,7 @@ export interface MeshProfile {
 ```
 
 - **프리셋 기본값 (`M4.0`)**: 모든 프리셋에서 Phase 4 필드는 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving`/`decoyRatio`를 게이트 통과 후 켠다.
-- **유효성**: `asyncHopBudget >= 0`, `fiberSliceBudget >= 1`, `decoyRatio ∈ [0, 0.35]`(비-hardened는 `≤ 0.15`), `decoyRatio > 0`은 `fiberInterleaving` 필요, `allowPreludeHop`은 `asyncMeshHopping` 필요, `tamperResponse != 'passive'`는 `hardened` 전용.
+- **유효성**: `asyncHopBudget ∈ [0, 8]`(정수; `> 0`은 `asyncMeshHopping` 필요, `asyncMeshHopping: true`에서 `0` 명시 거부·생략 시 기본 예산 `8` 승격), `fiberSliceBudget >= 1`(정수; 기본값 `128` 이외의 오버라이드는 `fiberInterleaving` 필요), `decoyRatio ∈ [0, 0.35]`(비-hardened는 `≤ 0.15`), `decoyRatio > 0`은 `fiberInterleaving` 필요, `allowPreludeHop`은 `asyncMeshHopping` 필요, `tamperResponse != 'passive'`는 `hardened` 전용.
 - **와이어 불변**: Phase 4는 **wire v5를 유지**한다. fiber·hop·per-call key는 런타임 프레임 상태이지 와이어 필드가 아니다.
 
 ---
@@ -106,11 +107,11 @@ export interface MeshProfile {
 | :--- | :--- | :--- |
 | **M4.0** | 본 ADR, 프로필 스키마, 옵션 계약, `SPEC`/`RUNTIME_CONTRACT`/`IR`/`BENCH_GATES` 갱신 | `tsc`, 프로필·옵션 테스트, `fast` golden 불변 |
 | **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 |
-| **M4.2** | async mesh hopping (Mode B) | T1/T3, hop 계측, `fast`/`balanced` hop 0 |
-| **M4.3** | 동기 파이버 + maintenance/decoy fiber | T1/T2, decoy 순수성·비율, 핫 루프 무영향 |
+| **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 |
+| **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |
 | **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |
-| **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m34-*.json` |
+| **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |
 
 각 단위는 `tsc`·영향 테스트·배치 전체 스위트를 통과한 뒤 독립 커밋한다.
 

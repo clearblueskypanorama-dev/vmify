@@ -12,7 +12,6 @@ import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { emitIntegritySupport } from '../../runtime/codegen/integrity.js';
 import { emitNodePoolSupport } from '../../runtime/codegen/pool.js';
-import { emitPerCallSupport } from '../../runtime/codegen/percall.js';
 import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
 import type { MbaOptions } from '../../runtime/codegen/mba.js';
 import { selectMergeGroups } from '../../runtime/codegen/merge.js';
@@ -43,6 +42,7 @@ import {
   buildHandlerHelpers,
   buildMeshHelpers,
   buildNumericHelpers,
+  buildPerCallHelper,
   buildSynthesisHelper,
   buildTdzHelper,
   emitFnv1aMixHelper,
@@ -474,6 +474,7 @@ export function emitRegisterRuntime(
             nameOf: (sym) => arena.nameOf(sym),
           }),
         ]),
+    ...(perCall === undefined ? [] : [buildPerCallHelper(fresh, perCall)]),
   ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
@@ -489,6 +490,18 @@ export function emitRegisterRuntime(
       helperMap.set(name, sym);
     }
   }
+  // Tree-shaking: only the helper groups an emitted arm (or the dispatcher's
+  // catch path) actually names are printed. Names resolve through `helperMap`
+  // so an arm can reference any helper without shifting symbols.
+  const neededHelpers = new Set<string>(['_bi', '_ha']);
+  const helper = (name: string): JsExpr => {
+    const sym = helperMap.get(name);
+    if (sym === undefined) {
+      throw new RangeError(`register emitter: unknown runtime helper ${name}`);
+    }
+    neededHelpers.add(name);
+    return id(sym);
+  };
   const release = buildRelease(hooks, buildContext);
   const rawPrelude: string[] =
     options.packed !== undefined
@@ -515,9 +528,6 @@ export function emitRegisterRuntime(
         }),
       ),
     );
-  }
-  if (perCall !== undefined) {
-    rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall, '_mx')));
   }
   const postPrelude: string[] = [];
   if (features.hasNodePool || features.hasIntegrity) {
@@ -653,25 +663,25 @@ export function emitRegisterRuntime(
     ...(perCall === undefined
       ? []
       : [
-          ifStmt(bin('===', prop(rawGlobal('_EP'), 'n'), lit(0)), [
-            expr(assign(prop(rawGlobal('_EP'), 'i'), bin('+', prop(rawGlobal('_EP'), 'i'), lit(1)))),
-            expr(assign(prop(rawGlobal('_EP'), 'q'), lit(0))),
-            expr(assign(prop(prop(rawGlobal('_EP'), 'l'), 'length'), lit(0))),
+          ifStmt(bin('===', prop(helper('_EP'), 'n'), lit(0)), [
+            expr(assign(prop(helper('_EP'), 'i'), bin('+', prop(helper('_EP'), 'i'), lit(1)))),
+            expr(assign(prop(helper('_EP'), 'q'), lit(0))),
+            expr(assign(prop(prop(helper('_EP'), 'l'), 'length'), lit(0))),
           ]),
-          expr(assign(prop(rawGlobal('_EP'), 'n'), bin('+', prop(rawGlobal('_EP'), 'n'), lit(1)))),
-          expr(assign(prop(rawGlobal('_PS'), 'calls'), bin('+', prop(rawGlobal('_PS'), 'calls'), lit(1)))),
-          expr(assign(prop(rawGlobal('_PS'), 'refCount'), prop(rawGlobal('_EP'), 'n'))),
+          expr(assign(prop(helper('_EP'), 'n'), bin('+', prop(helper('_EP'), 'n'), lit(1)))),
+          expr(assign(prop(helper('_PS'), 'calls'), bin('+', prop(helper('_PS'), 'calls'), lit(1)))),
+          expr(assign(prop(helper('_PS'), 'refCount'), prop(helper('_EP'), 'n'))),
           expr(assign(
             prop(id(mfFrame), 'pk'),
-            call(rawGlobal('_km'), [
-              rawGlobal('_EK'),
-              prop(rawGlobal('_EP'), 'i'),
+            call(helper('_km'), [
+              helper('_EK'),
+              prop(helper('_EP'), 'i'),
               id(mfId),
-              prop(rawGlobal('_EP'), 'q'),
+              prop(helper('_EP'), 'q'),
             ]),
           )),
-          expr(assign(prop(rawGlobal('_EP'), 'q'), bin('+', prop(rawGlobal('_EP'), 'q'), lit(1)))),
-          expr(assign(prop(id(mfFrame), 'ep'), rawGlobal('_EP'))),
+          expr(assign(prop(helper('_EP'), 'q'), bin('+', prop(helper('_EP'), 'q'), lit(1)))),
+          expr(assign(prop(id(mfFrame), 'ep'), helper('_EP'))),
         ]),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
     ret(id(mfFrame)),
@@ -710,18 +720,6 @@ export function emitRegisterRuntime(
   const enterCc = fresh();
   const enterFrame = fresh();
 
-  // Tree-shaking: only the helper groups an emitted arm (or the dispatcher's
-  // catch path) actually names are printed. Names resolve through `helperMap`
-  // so an arm can reference any helper without shifting symbols.
-  const neededHelpers = new Set<string>(['_bi', '_ha']);
-  const helper = (name: string): JsExpr => {
-    const sym = helperMap.get(name);
-    if (sym === undefined) {
-      throw new RangeError(`register emitter: unknown runtime helper ${name}`);
-    }
-    neededHelpers.add(name);
-    return id(sym);
-  };
   const emitConst: ConstEmitter = (value) => {
     if (blinded !== undefined && typeof value === 'string') {
       const entry = blinded.table.get(value);
@@ -752,7 +750,7 @@ export function emitRegisterRuntime(
     hooks,
     perCall === undefined
       ? buildContext.readConst
-      : (frame, indexExpr) => call(rawGlobal('_ck'), [id(frame.frame), indexExpr]),
+      : (frame, indexExpr) => call(helper('_ck'), [id(frame.frame), indexExpr]),
   );
   const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
     hooks.flatMap(
@@ -1015,7 +1013,7 @@ export function emitRegisterRuntime(
       : [expr(call(id(release.sym), [id(drFrame)]))]),
     ...(perCall === undefined
       ? []
-      : [expr(call(rawGlobal('_xl'), [id(drFrame)]))]),
+      : [expr(call(helper('_xl'), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
     ...(features.hasNodePool
       ? [expr(call(rawGlobal('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
@@ -1133,7 +1131,7 @@ export function emitRegisterRuntime(
         : [expr(call(id(release.sym), [id(relFrame)]))]),
       ...(perCall === undefined
         ? []
-        : [expr(call(rawGlobal('_xl'), [id(relFrame)]))]),
+        : [expr(call(helper('_xl'), [id(relFrame)]))]),
       ...(features.hasNodePool
         ? [expr(call(rawGlobal('_nr'), [
             prop(id(relFrame), 'fid'),
@@ -1428,12 +1426,12 @@ export function emitRegisterRuntime(
               prop(id(entrySym), 'perCallStats'),
               fn([], [
                 ret(object([
-                  { key: 'calls', value: prop(rawGlobal('_PS'), 'calls') },
-                  { key: 'decodes', value: prop(rawGlobal('_PS'), 'decodes') },
-                  { key: 'bytes', value: prop(rawGlobal('_PS'), 'bytes') },
-                  { key: 'refCount', value: prop(rawGlobal('_EP'), 'n') },
-                  { key: 'activeLuts', value: prop(prop(rawGlobal('_EP'), 'l'), 'length') },
-                  { key: 'wipes', value: prop(rawGlobal('_PS'), 'wipes') },
+                  { key: 'calls', value: prop(helper('_PS'), 'calls') },
+                  { key: 'decodes', value: prop(helper('_PS'), 'decodes') },
+                  { key: 'bytes', value: prop(helper('_PS'), 'bytes') },
+                  { key: 'refCount', value: prop(helper('_EP'), 'n') },
+                  { key: 'activeLuts', value: prop(prop(helper('_EP'), 'l'), 'length') },
+                  { key: 'wipes', value: prop(helper('_PS'), 'wipes') },
                 ])),
               ]),
             )));

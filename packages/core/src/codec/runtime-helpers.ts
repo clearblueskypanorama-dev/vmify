@@ -1,7 +1,7 @@
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
 import type { StringBlindingMode } from '../pack/blind.js';
 import { deriveSubSeed } from '../mutation/seed.js';
-import type { FiberPolicy } from '../runtime/types.js';
+import type { FiberPolicy, PerCallPolicy } from '../runtime/types.js';
 
 /**
  * Runtime prelude helpers (`V2-3b-1`).
@@ -1184,4 +1184,243 @@ export function buildBlindHelper(
   }
 
   return { symbols: { _bs: bs }, stmts: [decl(bs, fn([s, ms], body))] };
+}
+
+/**
+ * Per-call LUT and epoch bookkeeping (`V2-7c-2b-3`). Mirrors
+ * `runtime/percall.ts`: masked records in `f.k`, a frame-local LUT, and a
+ * ref-counted epoch that wipes every registered LUT at zero.
+ */
+export function buildPerCallHelper(
+  fresh: (hint?: string) => SymId,
+  policy: PerCallPolicy,
+): RuntimeHelperBuild {
+  const EK = fresh('EK');
+  const PS = fresh('PS');
+  const EP = fresh('EP');
+  const mx = fresh('mx');
+  const km = fresh('km');
+  const rv = fresh('rv');
+  const ck = fresh('ck');
+  const xl = fresh('xl');
+  const h = fresh('h');
+  const v = fresh('v');
+  const a = fresh('a');
+  const b = fresh('b');
+  const c = fresh('c');
+  const d = fresh('d');
+  const A = (
+    op: '=' | '+=' | '-=' | '^=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
+  const literalList = (): JsExpr => prop(id(EP), 'l');
+
+  const mxBody: JsStmt[] = [
+    ret(bin('>>>', call(prop(global('Math'), 'imul'), [
+      bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
+      lit(FNV_PRIME),
+    ]), lit(0))),
+  ];
+  const kmBody: JsStmt[] = [
+    ret(call(id(mx), [
+      call(id(mx), [call(id(mx), [id(a), id(b)]), id(c)]),
+      id(d),
+    ])),
+  ];
+
+  const bytes = fresh('rb');
+  const st = fresh('st');
+  const i = fresh('i');
+  const o = fresh('o');
+  const f = fresh('f');
+  const t1 = fresh('t1');
+  const t2 = fresh('t2');
+  const rvV = fresh('r');
+  const rvBody: JsStmt[] = [
+    decl(bytes, newExpr(global('Uint8Array'), [prop(id(rvV), 'b')])),
+    decl(st, bin('||', bin('>>>', prop(id(rvV), 'm'), lit(0)), lit(0x6d2b79f5)), 'let'),
+    forRange(i, lit(0), bin('<', id(i), prop(id(bytes), 'length')), increment(i), [
+      A('^=', id(st), bin('<<', id(st), lit(13))),
+      A('^=', id(st), bin('>>>', id(st), lit(17))),
+      A('^=', id(st), bin('<<', id(st), lit(5))),
+      A('=', id(st), bin('>>>', id(st), lit(0))),
+      A('^=', index(id(bytes), id(i)), bin('&', id(st), lit(255))),
+    ]),
+  ];
+  if (policy.mode === 'utf16') {
+    rvBody.push(decl(o, lit(''), 'let'));
+    rvBody.push(forRange(
+      i,
+      lit(0),
+      bin('<', bin('+', id(i), lit(1)), prop(id(bytes), 'length')),
+      assign(id(i), bin('+', id(i), lit(2))),
+      [
+        A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+          bin('|', index(id(bytes), id(i)), bin('<<', index(id(bytes), bin('+', id(i), lit(1))), lit(8))),
+        ])),
+      ],
+    ));
+    rvBody.push(ret(id(o)));
+  } else {
+    rvBody.push(decl(o, lit(''), 'let'));
+    rvBody.push(decl(i, lit(0), 'let'));
+    rvBody.push(whileStmt(bin('<', id(i), prop(id(bytes), 'length')), [
+      decl(f, index(id(bytes), id(i))),
+      A('+=', id(i), lit(1)),
+      ifStmt(bin('<', id(f), lit(128)), [
+        A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [id(f)])),
+      ], [
+        ifStmt(bin('===', bin('&', id(f), lit(224)), lit(192)), [
+          decl(t1, index(id(bytes), id(i))),
+          A('+=', id(i), lit(1)),
+          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+            bin('|', bin('<<', bin('&', id(f), lit(31)), lit(6)), bin('&', id(t1), lit(63))),
+          ])),
+        ], [
+          decl(t1, index(id(bytes), id(i))),
+          A('+=', id(i), lit(1)),
+          decl(t2, index(id(bytes), id(i))),
+          A('+=', id(i), lit(1)),
+          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+            bin(
+              '|',
+              bin('|', bin('<<', bin('&', id(f), lit(15)), lit(12)), bin('<<', bin('&', id(t1), lit(63)), lit(6))),
+              bin('&', id(t2), lit(63)),
+            ),
+          ])),
+        ]),
+      ]),
+    ]));
+    rvBody.push(ret(id(o)));
+  }
+
+  const ckF = fresh('f');
+  const ckI = fresh('i');
+  const ckV = fresh('v');
+  const ckL = fresh('l');
+  const ckX = fresh('x');
+  const ckS = fresh('s');
+  const ckBody: JsStmt[] = [
+    decl(ckV, index(prop(id(ckF), 'k'), id(ckI))),
+    ifStmt(
+      bin(
+        '||',
+        bin('===', id(ckV), lit(null)),
+        bin(
+          '||',
+          bin('!==', un('typeof', id(ckV)), lit('object')),
+          bin('!==', prop(id(ckV), 'z'), lit(1)),
+        ),
+      ),
+      [ret(id(ckV))],
+    ),
+    decl(ckL, prop(id(ckF), 'pl'), 'let'),
+    ifStmt(
+      bin(
+        '||',
+        bin('===', id(ckL), un('void', lit(0))),
+        bin('!==', prop(id(ckF), 'pn'), prop(id(ckF), 'nd')),
+      ),
+      [
+        ifStmt(bin('!==', id(ckL), un('void', lit(0))), [
+          expr(call(prop(id(ckL), 'fill'), [lit(0)])),
+          decl(ckX, call(prop(literalList(), 'indexOf'), [id(ckL)])),
+          ifStmt(bin('>=', id(ckX), lit(0)), [
+            expr(call(prop(literalList(), 'splice'), [id(ckX), lit(1)])),
+          ]),
+        ]),
+        expr(assign(
+          id(ckL),
+          assign(
+            prop(id(ckF), 'pl'),
+            call(
+              prop(newExpr(global('Array'), [prop(prop(id(ckF), 'k'), 'length')]), 'fill'),
+              [un('void', lit(0))],
+            ),
+          ),
+        )),
+        expr(assign(prop(id(ckF), 'pn'), prop(id(ckF), 'nd'))),
+        expr(call(prop(literalList(), 'push'), [id(ckL)])),
+        expr(assign(prop(id(PS), 'activeLuts'), prop(literalList(), 'length'))),
+      ],
+    ),
+    decl(ckS, index(id(ckL), id(ckI)), 'let'),
+    ifStmt(bin('===', id(ckS), un('void', lit(0))), [
+      expr(assign(id(ckS), call(id(rv), [id(ckV)]))),
+      expr(assign(index(id(ckL), id(ckI)), id(ckS))),
+      A('=', prop(id(PS), 'decodes'), bin('+', prop(id(PS), 'decodes'), lit(1))),
+      A(
+        '=',
+        prop(id(PS), 'bytes'),
+        bin(
+          '+',
+          prop(id(PS), 'bytes'),
+          bin('+', prop(prop(id(ckV), 'b'), 'length'), bin('*', prop(id(ckS), 'length'), lit(2))),
+        ),
+      ),
+    ]),
+    ret(id(ckS)),
+  ];
+
+  const xlF = fresh('f');
+  const xlX = fresh('x');
+  const xlI = fresh('i');
+  const xlBody: JsStmt[] = [
+    ifStmt(bin('!==', prop(id(xlF), 'pl'), un('void', lit(0))), [
+      expr(call(prop(prop(id(xlF), 'pl'), 'fill'), [lit(0)])),
+      decl(xlX, call(prop(literalList(), 'indexOf'), [prop(id(xlF), 'pl')])),
+      ifStmt(bin('>=', id(xlX), lit(0)), [
+        expr(call(prop(literalList(), 'splice'), [id(xlX), lit(1)])),
+      ]),
+      expr(assign(prop(id(xlF), 'pl'), un('void', lit(0)))),
+      expr(assign(prop(id(PS), 'activeLuts'), prop(literalList(), 'length'))),
+    ]),
+    ifStmt(bin('===', prop(id(xlF), 'ep'), un('void', lit(0))), [ret()]),
+    expr(assign(prop(id(xlF), 'ep'), un('void', lit(0)))),
+    A('=', prop(id(EP), 'n'), bin('-', prop(id(EP), 'n'), lit(1))),
+    expr(assign(prop(id(PS), 'refCount'), prop(id(EP), 'n'))),
+    ifStmt(bin('===', prop(id(EP), 'n'), lit(0)), [
+      forRange(xlI, lit(0), bin('<', id(xlI), prop(literalList(), 'length')), increment(xlI), [
+        expr(call(prop(index(literalList(), id(xlI)), 'fill'), [lit(0)])),
+      ]),
+      expr(assign(prop(literalList(), 'length'), lit(0))),
+      expr(assign(prop(id(PS), 'activeLuts'), lit(0))),
+      A('=', prop(id(PS), 'wipes'), bin('+', prop(id(PS), 'wipes'), lit(1))),
+    ]),
+  ];
+
+  return {
+    symbols: {
+      _EK: EK,
+      _PS: PS,
+      _EP: EP,
+      _km: km,
+      _rv: rv,
+      _ck: ck,
+      _xl: xl,
+    },
+    stmts: [
+      decl(EK, lit(policy.epochKey >>> 0)),
+      decl(PS, object([
+        { key: 'calls', value: lit(0) },
+        { key: 'decodes', value: lit(0) },
+        { key: 'bytes', value: lit(0) },
+        { key: 'refCount', value: lit(0) },
+        { key: 'activeLuts', value: lit(0) },
+        { key: 'wipes', value: lit(0) },
+      ])),
+      decl(EP, object([
+        { key: 'i', value: lit(0) },
+        { key: 'n', value: lit(0) },
+        { key: 'q', value: lit(0) },
+        { key: 'l', value: array([]) },
+      ])),
+      decl(mx, fn([h, v], mxBody)),
+      decl(km, fn([a, b, c, d], kmBody)),
+      decl(rv, fn([rvV], rvBody)),
+      decl(ck, fn([ckF, ckI], ckBody)),
+      decl(xl, fn([xlF], xlBody)),
+    ],
+  };
 }

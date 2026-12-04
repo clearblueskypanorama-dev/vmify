@@ -1327,7 +1327,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
       b.push(expr(call(id(env.release), [id(env.f)])));
     }
     if (env.perCall === true) {
-      b.push(expr(call(rawGlobal('_xl'), [id(env.f)])));
+      b.push(expr(call(env.helper('_xl'), [id(env.f)])));
     }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
     if (features.hasNodePool) {

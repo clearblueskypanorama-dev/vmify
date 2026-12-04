@@ -1,0 +1,116 @@
+# ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
+
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0` 안전망·핫픽스 구현 완료, `V2-1` 대기)
+- **날짜**: 2026-12-04
+- **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
+
+---
+
+## 배경
+
+`M4.6`/`G-4` 종결 시점의 코드베이스는 기능적으로 완성됐지만, 기능 하나가 `isa/`, `backends/`, `mesh/`, `pack/`, `runtime/`, `runtime/emit/`에 걸쳐 대칭 중복되고, 문자열 템플릿과 수동 피처 플래그가 결합되어 있다. 이 구조는 다음을 어렵게 만든다.
+
+1. 새 프리셋·난독화 패스를 추가할 때 4~6개 디렉터리를 동시에 수정해야 한다.
+2. 카오스 경계 납치가 어셈블 이후 2-Pass 재어셈블과 인덱스 수동 보정을 요구한다.
+3. 인메모리 VM과 방출 런타임이 오피코드 시맨틱·디코더·다이제스트를 각각 중복 구현한다.
+4. 문자열 템플릿은 식별자 충돌·연산자 우선순위·상수 접근 경로 누락을 컴파일 타임에 잡지 못한다.
+
+v2는 위 문제를 구조적으로 제거하고, 이종 ISA 백엔드와 외부 커스텀 패스를 1급으로 여는 것을 목표로 한다.
+
+---
+
+## 결정
+
+### D39. 인메모리 VM은 Canonical IR 오라클로 축소한다 (AD-1)
+
+- `runtime/vm.ts`의 물리 오피코드 역변환, 슬롯 실링, 카오스, 파이버, per-call LUT를 v2 실행 경로에서 제거한다.
+- v2의 인메모리 실행기는 `ir/oracle.ts` 하나이며, `Canonical ModuleIR`만 직접 해석한다. 목적은 프로덕션 실행이 아니라 **프론트엔드·lowering·그래프 변환의 디버깅/검증 오라클**이다.
+- `runVm`은 레거시 경로로 `V2-6`까지 유지한다. v2 오라클은 별도 진입점으로 추가하고, `lower`/`scope-oracle`/`async`/`differential` 코퍼스를 양쪽에 물려 의미 동등성을 확인한다.
+- 오라클은 부수효과·예외·`await` 순서를 네이티브와 동일하게 유지하되, 난독화·성능 최적화는 담당하지 않는다.
+
+### D40. 노드 외부 ABI와 노드 내부 ISA를 분리한다 (AD-2)
+
+- **`FrameAbi`**: `slots`, `cells`, `env`, `this`, 반환/예외/`await` 계약, 프레임 수명주기. 아키텍처와 무관하다.
+- **`VmArchitecturePlugin`**: `archId`, `supports(node, fn)`, `compileNode`, `validateNode`, `serializePayload`, `emitPayloadReader`, `emitDispatcher`. 노드 내부 실행 모델만 담당한다.
+- `RegionNode`는 `archId`를, `MeshEdge`는 라우팅과 `hijackedOps`를 어셈블 이전에 확정한다. 기본 구현은 `arch/register/` 하나이며, `StackArch`/`SubleqArch`는 같은 계약으로 추가한다.
+- 하나의 함수/번들 안에서 리전별로 서로 다른 `archId`를 허용한다. 초기 마일스톤은 함수당 단일 아키텍처이고, `V2-7` 파일럿에서 리전 혼용을 실증한다.
+- `PreparedModule`은 v3, wire는 `archId` 태그를 포함하는 새 포맷으로 정의한다. 구 wire v5와의 바이트 호환은 요구하지 않는다(AD-5).
+
+### D41. 런타임 코드 생성은 위생적 `JsAst`로 통일한다 (AD-3)
+
+- `runtime/emit/*`의 문자열 템플릿 연결을 폐기하고, `JsExpr`/`JsStmt` 태그드 유니온 + `SymId` 심볼 아레나 + 우선순위 기반 프린터로 대체한다.
+- `RuntimeBuildContext`는 `freshSym`, `captureIntrinsic`, `useHelper`(도달성 기반 위상 정렬), `subSeed`를 제공한다.
+- **모든 상수 접근은 `readConst(frame, index)`, 모든 Int32 이항 연산은 `emitInt32Binary(op, lhs, rhs)`를 통과한다.** 일반 핸들러, 병합 핸들러, 슈퍼오퍼, MBA 인터셉터가 같은 인터셉터를 공유하므로 per-call LUT·MBA 누락이 구조적으로 불가능하다. 이 규칙은 `V2-0`에서 발견된 병합 핸들러 상수 파손을 재발 방지한다.
+- 심볼·헬퍼·케이스 방출 순서는 키 정렬 또는 삽입 순서 배열로 고정해 TS/Rust 양쪽에서 시드 동일 바이트를 보장한다.
+
+### D42. 파이프라인은 수직 `FeaturePlugin`과 선언적 프리셋 레시피로 연다 (AD-4)
+
+- 모든 난독화·하드닝 기능은 `FeaturePlugin`으로 캡슐화한다: `validateOptions`, `transformGraph`, `transformArtifact`, `createRuntimeHooks`, `requires`, `runAfter`.
+- 런타임 훅은 단일 프레임 정리 문장만 반환한다. **프레임 배열(`fs`)을 파괴적으로 비우는 코드는 코어 `FrameLifecycle`만 생성한다.** 이 규칙은 `_re`/`_xr` 이중 pop 누수를 재발 방지한다.
+- `fast`/`balanced`/`hardened`는 내장 플러그인 조합 레시피로 재정의하고, `createPolymorphicPreset(seed)`가 파라미터·엔진 풀·아키텍처 조합을 결정론적으로 변주한다.
+- 외부 패키지는 공개 `FeaturePlugin` API로 커스텀 패스를 주입할 수 있다. 프리셋 레시피는 플러그인 ID와 옵션만으로 표현한다.
+
+### D43. 하위 호환은 폐기하되, 마이그레이션은 가산적으로 수행한다 (AD-5)
+
+- **폐기**: wire v5 바이트 호환, `PreparedModule` v2 스키마, 레거시 내부 인터페이스, `fast` literal golden SHA-256의 "불변" 지위.
+- **유지**: `@vmify/core` 공개 함수(`obfuscate`, `prepareIR`, `synthesizeFromIR`), 프리셋 이름(`fast`/`balanced`/`hardened`), `isa`/`mesh`/`runtime` namespace export, `fast` 크기 예산과 결정론 해시.
+- **마이그레이션 방식**: 신규 모듈(`ir/spec.ts`, `ir/oracle.ts`, `js-ast/`, `graph/`, `codec/`, `pipeline/`, `arch/`, `features/`)을 **추가**하고 레거시는 `V2-6`까지 유지한다. 내부 `pipelineVersion: 'legacy' | 'v2'` 스위치로 같은 코퍼스를 양쪽에 물린다.
+- 판정 기준은 바이트 동일성이 아니라 **의미 차분**(출력·예외·`await`/`finally` 순서·체크섬)이다. 바이트 결정론은 별도 리포트 해시로 확인한다.
+- 레거시 삭제는 `V2-6`에서 일괄 수행한다. 기능별 조기 삭제는 차분 기준선을 잃으므로 금지한다.
+
+### D44. 안전망을 먼저 세운다 (`V2-0`)
+
+v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고정하고 수정한다.
+
+- **병합 핸들러 상수 파손**: `runtime/emit/merge.ts`의 `W,C` 병합 팔이 `perCall`을 받지 않아 `k[_a]`를 평문으로 방출한다. `hardened`(`mergedHandlers: true`) + `perCallDecode: true` 조합에서 `CONST`/`LOAD_GLOBAL`/`TYPEOF_GLOBAL`이 병합되면 마스킹 객체가 값으로 새어 나온다. 수정은 `perCall`을 `formatMergedArm`까지 전달하고 `_ck(f, _a)`를 쓰는 것이다.
+- **프레임 정리 이중 pop**: `_re`(NodePool)와 `_xr`(PerCall)가 둘 다 `fs.pop()`으로 배열을 비운다. `_re`가 먼저 실행되면 `_xr`은 아무것도 하지 않아 epoch `refCount`/LUT가 누수되고, 일부 경로는 `_xr` 호출 자체가 없다. 수정은 프레임당 `_xl(f)` → `_nr(f.fid, f.nd)`를 수행하는 단일 `_rel(fs)`로 통일하고, `perCall`만 켜진 비실링 경로에도 `try/catch`를 추가하는 것이다.
+- 두 수정은 와이어·프리셋 시맨틱을 바꾸지 않는다. 회귀 테스트는 `packages/core/test/v2-hotfix.test.ts`가 소유하며, `V2-5`에서 v2 파이프라인에도 같은 테스트를 통과시킨다.
+
+---
+
+## 계약 유지·폐기 요약
+
+| 계약 | v2 상태 | 비고 |
+| :--- | :--- | :--- |
+| `obfuscate`/`prepareIR`/`synthesizeFromIR` 시그니처 | 유지 | 공개 진입점 |
+| 프리셋 이름·`ObfuscateOptions` 의미 | 유지 | 내부 배선은 레시피로 재정의 |
+| `metadata.profile` | 유지 | v2 프로필 필드 추가 가능 |
+| `isa`/`mesh`/`runtime` namespace export | 유지 | bench·cli 호환 |
+| wire v5 바이트 | 폐기 | v2 wire는 `archId` 포함 |
+| `PreparedModule` v2 JSON | 폐기 | v3로 대체 |
+| `fast` literal golden SHA | 폐기(예산·결정론 해시로 대체) | 크기 캡은 유지 |
+| 내부 `runtime/emit/*`, `backends/pipeline.ts` | `V2-6`에서 삭제 | 그 전까지 유지 |
+
+---
+
+## 마일스톤
+
+| ID | 대응 | 핵심 산출물 | 완료 조건 |
+| :--- | :--- | :--- | :--- |
+| `V2-0` | Phase A | 본 ADR, `v2-hotfix.test.ts`, 병합/per-call 정리 수정 | 두 재현 테스트 green, `percall`/`pool`/`tamper` 무회귀 |
+| `V2-1` | Phase B | `ir/spec.ts`, `ir/oracle.ts`, `js-ast/*` | spec 전 항목 충족, oracle 차분 100%, printer 재파싱 무오류 |
+| `V2-2` | Phase C | 단일 `ModuleIR` selective, `graph/partition` | selective 패리티, `dynamicSuperops` ON, 불필요 팩토리 제거 |
+| `V2-3` | Phase D | `pipeline/*`, `arch/register/*` | `fast` v2 end-to-end 차분 통과 |
+| `V2-4` | Phase E1~E5 | slot/isa/key-blinding/chaos/integrity+pool | `balanced` 차분 + G-3 지표 무회귀 |
+| `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
+| `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |
+| `V2-7` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
+
+각 마일스톤은 문서 커밋 → 코드·테스트 커밋 순서를 따른다.
+
+---
+
+## 검증 원칙
+
+- 전체 스위트를 한 번에 실행하지 않는다. 변경과 직접 영향받는 스위트만 파일 배치로 실행한다(OOM 회피).
+- v2 각 단계는 `pipelineVersion: 'legacy' | 'v2'` 차분으로 판정한다. 출력·예외 타입/메시지·`finally`/`await` 순서·체크섬이 같아야 한다.
+- 결정론 지표는 시드 1 기준 리포트로 고정하고, 벽시계 값은 문서에 고정하지 않는다(`G-3`/`G-4` `A안`).
+- `fast`는 크기 예산과 결정론 해시를 유지한다. 그 외 프리셋은 G-3/G-4의 크기·저항성 지표를 회귀 상한으로 재사용한다.
+
+---
+
+## 결과
+
+- v1은 `V2-6`까지 실행 가능한 기준선으로 남고, v2는 그 위에 가산적으로 구축된다.
+- `V2-0`의 두 수정으로 현재 제품의 opt-in 조합 결함이 먼저 제거된다.
+- v2 완료 시 기능 추가는 `FeaturePlugin` 하나, 아키텍처 추가는 `VmArchitecturePlugin` 하나로 국소화된다.

@@ -17,7 +17,7 @@
 | [PHASE0_SPIKE.md](./PHASE0_SPIKE.md) | Phase 0 `G-0` 스파이크 결과(`oxc-parser` 스코프/TDZ 미제공), 기준선 측정, V8 스택 깊이 |
 | [PHASE1_SPIKE.md](./PHASE1_SPIKE.md) | Phase 1 `G-1` 디스패처 스파이크 실측(런타임 코어·인코딩 확정, `ns/op` 기준선 및 전체 파이프라인 재측정) |
 | [VM_REFERENCE.md](./VM_REFERENCE.md) | 외부 VM 참조 노트 — 기능별 구현 결정 기록(INC/DEC, TDZ, 전역, 예외, async, 클래스, 이터레이터, 네이티브 콜백 등) |
-| `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 풀·2단계 서버 합성), [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md) (`G-2.5` StackBackend·스택 서브 ISA·이종 메쉬, Deferred), [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md) (`D24`~`D31`), [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) (`D32`~`D38`) |
+| `adr/` | 핵심 결정 기록: [ADR-0001](./adr/0001-node-cache-key-invariant.md) (`D-1`), [ADR-0002](./adr/0002-mvp-backend-topology.md) (`D-2`), [ADR-0003](./adr/0003-spike-gate-and-budgets.md) (`D-3/D-4/H-2`), [ADR-0004](./adr/0004-sync-fiber-default-preset.md) (`D-5`), [ADR-0005](./adr/0005-role-archetypes-and-chaos-canopy.md) (역할 아키타입·혼돈의 수풀·동적 풀·2단계 서버 합성), [ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md) (`G-2.5` StackBackend·스택 서브 ISA·이종 메쉬, Deferred), [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md) (`D24`~`D31`), [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) (`D32`~`D38`), [ADR-0009](./adr/0009-v2-architecture-and-migration.md) (v2 아키텍처·마이그레이션, `D39`~`D44`) |
 | `reviews/` | 라운드별 설계 검토 색인([README.md](./reviews/README.md)) 및 Round 3 검토([2026-12-02-phase2-design.md](./reviews/2026-12-02-phase2-design.md): `P2-1`~`P2-11` 및 마일스톤 재정렬) |
 
 ---
@@ -220,3 +220,6 @@ flowchart TD
 - **Phase 5 (`G-5`) — 브라우저 CSP 실증 & 번들러 플러그인 확장**
   - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 자동 LLM 평가 하네스 확장.
   - `WasmBackend`는 **CSP 완화 환경 전용 옵션**으로 둔다. WebAssembly는 `'wasm-unsafe-eval'` 없이는 차단되므로([PHASE1_SPIKE.md](./PHASE1_SPIKE.md) §6), 엄격 CSP 기본 경로에서는 사용할 수 없다.
+- **v2 아키텍처 전환 — Canonical IR 오라클·이종 ISA·위생적 JsAst·개방형 플러그인 *(설계 확정 2026-12-04, `D39`~`D44` — [ADR-0009](./adr/0009-v2-architecture-and-migration.md))***
+  - `V2-0`(안전망·핫픽스, 구현 완료 2026-12-04) → `V2-1`(`ir/spec`·`ir/oracle`·`js-ast`) → `V2-2`(단일 `ModuleIR`·`graph`) → `V2-3`(`pipeline`·`arch/register`, `fast` 개통) → `V2-4`(`balanced` 플러그인) → `V2-5`(`hardened` 플러그인) → `V2-6`(레거시 삭제) → `V2-7`(동적 프리셋·이종 ISA 파일럿) 순으로 진행한다.
+  - 공개 진입점과 프리셋 이름은 유지하되 wire v5·`PreparedModule` v2·레거시 내부 인터페이스는 폐기한다. 마이그레이션은 가산적으로 수행하고 `V2-6`까지 레거시 경로를 차분 기준선으로 유지한다.

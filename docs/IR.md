@@ -892,9 +892,20 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 1. **`pipeline/presets.ts`**: `v2PipelineRecipe(preset)`이 `fast`/`balanced`/`hardened` 모두 레시피를 돌려준다. `PIPELINE_VERSION` 스위치는 삭제하고 `PipelineVersion` 타입만 `metadata` 호환으로 남긴다.
 2. **`prepared.ts`**: `compileForPreset`과 `emitRuntime`에서 v1 분기를 제거했다. `metadata.pipelineVersion`은 항상 `'v2'`다.
-3. **`runtime/codegen/`**: v2 이미터가 쓰는 support emitter(`blind`, `chaos`, `fiber`, `integrity`, `pool`, `percall`, `unpack`, `mba`, `merge`, `synthesis`, `chaos-arms`, `invertible`)를 `runtime/emit/`에서 분리했다. v1 전용 `runtime/emit/*`는 `V2-6b`에서 삭제한다.
+3. **`runtime/codegen/`**: v2 이미터가 쓰는 support emitter(`blind`, `chaos`, `fiber`, `integrity`, `pool`, `percall`, `unpack`, `mba`, `merge`, `synthesis`, `chaos-arms`, `invertible`)를 `runtime/emit/`에서 분리했다. v1 전용 `runtime/emit/*`는 `V2-6c`에서 삭제한다.
 4. **출력 기준선**: `fast` packed는 v1 바이트 golden을 폐기하고 v2 결정론 SHA-256과 min+gzip 예산으로 재고정한다. literal golden은 유지한다.
 5. **검증**: `size-gate`가 packed golden·결정론·예산을 검사하고, `register-*`·`obfuscate`·`prepared`·`preset-mesh`·`selective` 배치가 v2 단일 경로를 검증한다.
+
+### 4.34 bench v2 전환 (`V2-6b`)
+
+> **상태**: 구현 완료(2026-12-05). bench가 `runVm` 대신 emitted v2 런타임과 opt-in counters를 쓴다.
+
+1. **`packages/bench/src/preset-runtime.ts`**: `compilePresetProgram`이 `v2PipelineRecipe` + `runRegisterPipeline`으로 logical program을 만들고, `emitPresetBundle`이 prepared와 같은 remap/seal/pack/profile 게이트를 적용해 `emitRegisterRuntime`으로 방출한다.
+2. **`preset-gate.ts`**: `measurePresetVm`이 emitted 번들을 인프로세스에서 실행하고 `counters`로 ns/op를 계산한다. 선택적 스텁 크기 캡은 v2 기준(18 KB minified / 8 KB gzip)으로 재고정한다.
+3. **`standalone.ts`**: 번들과 참조 체크섬 모두 emitted v2 런타임을 쓴다. `m33-seeds`는 IR oracle과 비교한다.
+4. **`m4-gates.ts`**: fiber는 `fiberStats().slices`, async hop은 `hopStats()`, per-call은 `perCallStats()`로 계측한다. `synthesisMode()`는 그대로 쓴다.
+5. **진단**: v2 이미터는 요청 시에만 `counters`를 방출하고 `entry.counters()`/`hopStats()`를 노출한다. `fiberStats()`는 `slices`를 포함한다.
+6. **정리**: v1 ISA 스파이크(`spike-dispatcher`)를 폐기하고 `bench:m33`·`bench:preset`·`bench:m4`를 v2로 재통과시킨다.
 
 ---
 

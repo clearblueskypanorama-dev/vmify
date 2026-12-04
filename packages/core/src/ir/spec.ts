@@ -366,7 +366,7 @@ export function writeTerminatorSlots(term: IrTerminator): readonly number[] {
   }
 }
 
-function contiguousWindowOf(op: IrOp): { readonly start: number; readonly count: number } | null {
+export function contiguousWindowOf(op: IrOp): { readonly start: number; readonly count: number } | null {
   switch (op.op) {
     case 'ARR_NEW':
       return { start: op.startSlot, count: op.count };

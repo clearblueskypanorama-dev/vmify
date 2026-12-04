@@ -926,6 +926,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **불변식**: `IrOp` 75→72, §4.8 서로소 분할 94→91 (`83 + 1 + 7`). `default`의 `satisfies never`가 새 IR op 누락을 계속 컴파일 타임에 막는다.
 4. **검증**: `archetypes`, `ir-spec`, `register-compiler`, `register-chaos`, `invertible-dag`, `register-mesh` 배치 green, `npx tsc -b` clean.
 
+### 4.37 공유 런타임 마이크로 헬퍼 (`V2-7b`)
+
+> **상태**: 구현 완료(2026-12-05). FNV-1a/Base64/XOR/문자열/카오스 fold가 `codec/runtime-helpers.ts`의 단일 빌더를 쓴다.
+
+1. **단일 빌더**: `fnv1aMixExpr`/`emitFnv1aMixHelper`, `emitBase64DecodeLines`, `emitXorKeystreamLines`, `emitStringDecodeToLines`/`emitStringDecodeLines`, `emitChaosEdgeFoldLines`를 `codec/runtime-helpers.ts`에 둔다. `runtime/codegen/*`는 이 빌더만 호출한다.
+2. **번들 단위 공유**: `integrity`·`nodePool`·`perCall`이 함께 쓰는 `_mx`는 이미터가 번들당 1회만 방출하고 각 feature는 `_mx` 참조를 받는다. `fast`는 이 셋을 쓰지 않으므로 `fast` literal/packed golden은 그대로다.
+3. **인라인 예외**: 카오스 엔진 arm의 FNV fold는 생성된 핫 루프 본문 안에 있어 함수 호출로 빼지 않고 `fnv1aMixExpr` 식으로 인라인한다. `unpack`/`blind`는 상호 배타적이므로 base64/xor/str 빌더를 각자 전개하되 소스는 하나다.
+4. **검증**: `pack`, `register-hardening`, `register-chaos`, `chaos-compile`, `chaos-wire`, `invertible-dag`, `v2-hotfix`, `preset-mesh`, `differential`, `size-gate` green. `bench:m4`에서 `balanced` min+gzip 8,597→8,560, `hardened` 11,868→11,830, `fast` 불변.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -90,7 +90,8 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 | `V2-0` | Phase A | 본 ADR, `v2-hotfix.test.ts`, 병합/per-call 정리 수정 | 두 재현 테스트 green, `percall`/`pool`/`tamper` 무회귀 |
 | `V2-1` | Phase B | `ir/spec.ts`, `ir/oracle.ts`, `js-ast/*` | spec 전 항목 충족, oracle 차분 100%, printer 재파싱 무오류 (`V2-1` 구현 완료) |
 | `V2-2` | Phase C | 단일 `ModuleIR` selective, `graph/partition` | selective 패리티, `dynamicSuperops` ON, 불필요 팩토리 제거 (`V2-2` 구현 완료) |
-| `V2-3` | Phase D | `pipeline/*`, `arch/register/*` | `fast` v2 end-to-end 차분 통과 |
+| `V2-3a` | Phase D1 | `pipeline/*`, `arch/register/{spec,peephole,compiler,validator,emit}` | pipeline/수명주기 단일 정본, 단일 `MatchedSpan[]` 매처, register 컴파일러 차분 (`V2-3a` 구현 완료) |
+| `V2-3b` | Phase D2 | `arch/register/emitter`, `pipeline/presets`, `fast` 개통 | `fast` v2 end-to-end 차분·크기 예산 통과 |
 | `V2-4` | Phase E1~E5 | slot/isa/key-blinding/chaos/integrity+pool | `balanced` 차분 + G-3 지표 무회귀 |
 | `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
 | `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |

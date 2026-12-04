@@ -660,6 +660,34 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `MeshModuleGraph`/`RegionNode`/`MeshEdge` 계약을 추가하고, 어셈블리 이전에 블록을 리전으로 나눈다. `RegionNode.blocks`는 노드 로컬 0..n-1 id를 쓴다.
    - `fixedSlots`는 오직 `IR_OPS[*].contiguousWindow`에서 산출한다. 빈 윈도우도 base 슬롯을 예약해 레거시 `collectFixedSlots`와 동일한 집합을 만든다. `slotLayout`은 `fixedSlots`를 항등 매핑한다.
    - `MeshEdge`는 서로 다른 노드 사이 전이만 기록하며 결정론적 순서를 유지한다. 경계 연산 납치와 `targetPc` 채우기는 `V2-4`의 `chaos-canopy`가 담당한다.
+   - `RegionNode.sourceBlockIds`가 노드 로컬 블록 인덱스 → 원본 함수 블록 id를 보존한다. 어셈블러가 terminator의 원본 타깃을 노드 로컬 타깃으로 바꾸는 데 쓴다.
+4. **selective 후속 수정(`V2-3a`에서 발견)**:
+   - 타깃의 own-name 셀은 그 타깃의 서브트리 안에서만 유효하다. 형제 타깃을 참조할 때는 셀을 캡처하지 않고 `CALL_DIRECT` 또는 라이브 `env` 브리지로 해석한다. 이전에는 형제 참조가 초기화되지 않은 셀을 읽어 런타임 `TypeError`가 났다.
+   - 함수 본문의 지시문 프롤로그(`"use vmify";` 등)는 lowering에서 건너뛴다. 더 이상 상수 풀에 `"use vmify"` 문자열이 남지 않는다.
+
+### 4.20 v2 파이프라인 코어와 register 컴파일러 (`V2-3a`)
+
+> **상태**: 구현 완료(2026-12-04). 결정 근거는 [ADR-0009](./adr/0009-v2-architecture-and-migration.md) `D40`·`D42`·`D43`이다. JsAst 이미터와 `fast` 개통은 `V2-3b`다.
+
+1. **`pipeline/types.ts`**: `FrameAbi`(`slots`/`cells`/`env`), `VmArchitecturePlugin`, `FeaturePlugin`, `RuntimeHooks`, `BundleArtifact`, `CompiledNode`를 정의한다. 이미터 멤버(`serializePayload`/`emitPayloadReader`/`emitDispatcher`)는 `V2-3b` 전까지 optional이며, 더미 구현을 두지 않는다.
+2. **`pipeline/lifecycle.ts`**: 프레임 수명주기의 단일 정본이다.
+   - `buildFrameEnter`/`buildFrameRelease`는 플러그인 훅을 플러그인 순서로 이어 붙인다. 플러그인은 단일 `frameSym` 정리 문장만 반환한다.
+   - `buildReleaseFunction`은 `release(frame)` 함수를 만들고, `buildReleaseFrames`는 `fs.length > 0` 루프에서 `release(top)` → `fs.pop()`을 정확히 한 번씩 수행한다. `fs`를 파괴적으로 비우는 코드는 이곳에만 존재한다(`V2-0` 계약).
+3. **`pipeline/runner.ts`**: `requires`(하드 의존)와 `runAfter`(활성 플러그인 사이의 소프트 순서)로 위상 정렬하고, 준비 집합을 id 사전순으로 소진해 결정론을 보장한다. 중복 id·누락 의존·사이클은 즉시 오류다. `composeReadConst`/`composeInt32Binary`는 나중에 등록된 플러그인을 가장 바깥에 둔다.
+4. **`arch/register/spec.ts`**: 정적 슈퍼오퍼 7종의 id·opcode 이름을 단일 테이블(`STATIC_SUPEROP_META`)로 모으고, 동적 슈퍼오퍼 범위(`128..135`)와 `registerDefinitionOf`/`registerInstructionSize`를 노출한다. 레거시 `backends/superops.ts`도 이 테이블을 쓴다.
+5. **`arch/register/peephole.ts`**: 정적 퓨전과 핫 블록 동적 마이닝을 한 번의 스캔으로 확정해 블록당 단일 `MatchedSpan[]`을 만든다.
+   - 정적 규칙: `JLT`/`JGT`/`JSEQ`/`JBITNZ`(분기 말미), `ADD_JMP`, `XOR_USHR`, `ROTL`. `ROTL`은 두 시프트 상수가 모두 존재하고 `k1 + k2 === 32`일 때만 성립한다. `JBITNZ`는 상수 0이 확인될 때만 성립한다.
+   - 동적 윈도우(길이 2~3)는 `isHotLoop === true`인 블록에서, 정적 스팬과 말미 예약 구간을 제외한 빈 구간에만 마이닝한다. 따라서 정적 퓨전을 가리는 동적 사이트가 할당되지 않는다.
+   - 동적 슈퍼오퍼 id는 모듈 전체 빈도와 시드로 정렬해 최대 8개만 할당한다. 같은 시드는 같은 스팬·스펙을 만든다.
+   - 슬롯 읽기 수는 `IrOpSpec.readSlotsOf`/`readTerminatorSlots`에서만 계산한다(`countBlockReads`). 레거시 `countSlotReads`는 이 함수에 위임한다.
+6. **`arch/register/emit.ts`**: `IrOp` → 워드 인코딩의 단일 스위치다. 레거시 `backends/emit-blocks.ts`가 이 모듈을 re-export하고, 새 컴파일러도 같은 함수를 쓴다.
+   - `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 만들지 않고 ISA에 opcode가 없는 죽은 IR이므로 명시적으로 `UnsupportedIrError`를 던진다. `default`는 `satisfies never`로 막아 새 `IrOp` 추가 시 컴파일 오류가 나게 한다.
+7. **`arch/register/compiler.ts`**: `MeshModuleGraph`를 함수별 노드 뷰로 정규화한 뒤, 노드마다 `Assembler`로 어셈블한다.
+   - `RegionNode.sourceBlockIds`로 원본 블록 id를 복원하고, 노드 밖으로 나가는 `JMP`는 `MESH_JUMP`, 조건/`AWAIT`/`END_FINALLY`는 노드 로컬 브릿지 블록으로 바꾼다. 예외 엔트리는 노드별 연속 구간으로 다시 나누고, 다른 노드의 catch는 `catchNode`로 기록한다.
+   - 퓨전 스팬은 **정규화된** 블록(로컬 타깃)에서 계산한다. 스팬이 원본 타깃을 들고 있으면 로컬 라벨과 어긋나기 때문이다.
+   - 단일 노드는 `VmFunction.nodes` 없이, 다중 노드는 `VmFunction.nodes`와 `MESH_JUMP`를 그대로 방출해 `runVm`이 실행할 수 있다.
+8. **`arch/register/validator.ts`**: 프로그램 전체는 `isa/validate.ts`에 위임하고, 노드 단위로는 opcode/피연산자 폭·슬롯·상수·분기 경계를 디코드해 검사한다. `MESH_JUMP`의 타깃은 다른 노드 소유이므로 프로그램 검증 단계에서만 확인한다.
+9. **레거시 경계**: `backends/superops.ts`의 절차적 정적 매처와 `backends/dynamic-superops.ts`의 folding은 `V2-6`까지 남는다. `V2-3a`는 데이터 정본(테이블·슬롯 읽기)과 새 경로의 단일 매처를 확보했고, 레거시 emitter를 새 컴파일러로 교체하는 일은 `V2-3b`·`V2-6` 몫이다.
 
 ---
 

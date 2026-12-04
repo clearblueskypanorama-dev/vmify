@@ -1,5 +1,5 @@
 import { Op } from '../../isa/spec.js';
-import type { AsyncHopPolicy } from '../types.js';
+import type { AsyncHopPolicy, FiberPolicy } from '../types.js';
 import type { RuntimeFeatures } from '../features.js';
 import { int32Expression, type MbaOptions } from './mba.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
@@ -56,6 +56,7 @@ function emitControlFlow(
   add: Add,
   features: RuntimeFeatures,
   hops?: AsyncHopPolicy,
+  fiber?: FiberPolicy,
 ): void {
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
@@ -69,11 +70,18 @@ function emitControlFlow(
       hops === undefined
         ? ''
         : 'if (_nd < 32) f.vn |= 1 << _nd; if (_hp) { f.pc = pc; f.hc++; return { k: 2, r: { fs, f, hk: 1, mc: (f.hc + ctx.hop.s) & 1, cap: ex.cap } }; }';
+    const fiberSlice =
+      fiber === undefined
+        ? ''
+        : features.hasHandlers
+          ? 'if (!f.fn.a && _fl <= 0) { const _bid = _bi(f.fn, f.nd, np); if (_bid === void 0 || _ha(f.fn, f.nd, _bid) === void 0) _fl = _fs(ex, _fb - _fl); } '
+          : 'if (!f.fn.a && _fl <= 0) _fl = _fs(ex, _fb - _fl); ';
     add(
       Op.MESH_JUMP,
       `const _nd = c[pc+1], np = c[pc+2], _nn = f.fn.n[_nd];
        ${guard}
        ${emitNodeTransition(features, { before: remap, tail: 'pc = np;' })}
+       ${fiberSlice}
        ${commit}`,
     );
   }
@@ -86,6 +94,12 @@ function emitControlFlow(
       hops === undefined
         ? ''
         : 'if (_nd < 32) f.vn |= 1 << _nd; if (_hp) { f.pc = pc; f.hc++; return { k: 2, r: { fs, f, hk: 1, mc: (f.hc + ctx.hop.s) & 1, cap: ex.cap } }; }';
+    const fiberSlice =
+      fiber === undefined
+        ? ''
+        : features.hasHandlers
+          ? 'if (!f.fn.a && _fl <= 0) { const _bid = _bi(f.fn, f.nd, pc); if (_bid === void 0 || _ha(f.fn, f.nd, _bid) === void 0) _fl = _fs(ex, _fb - _fl); } '
+          : 'if (!f.fn.a && _fl <= 0) _fl = _fs(ex, _fb - _fl); ';
     add(
       Op.CHAOS_JUMP,
       `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
@@ -97,6 +111,7 @@ function emitControlFlow(
        const _nd = (_cr >>> 16) % f.fn.n.length, _nn = f.fn.n[_nd];
        ${guard}
        ${emitNodeTransition(features, { before: 'f.sl = _cs; s = _cs;', tail: 'pc = (_cr & 65535) % c.length;' })}
+       ${fiberSlice}
        ${commit}`,
     );
   }
@@ -363,13 +378,14 @@ export function buildOpcodeArmMap(
   features: RuntimeFeatures,
   mba?: MbaOptions,
   hops?: AsyncHopPolicy,
+  fiber?: FiberPolicy,
 ): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
     if (!arms.has(opcode)) arms.set(opcode, body);
   };
   emitArithmetic(add, mba);
-  emitControlFlow(add, features, hops);
+  emitControlFlow(add, features, hops, fiber);
   emitCalls(add, features);
   emitCells(add);
   emitClasses(add, features);
@@ -389,9 +405,10 @@ export function buildOpcodeCases(
   features: RuntimeFeatures,
   mba?: MbaOptions,
   hops?: AsyncHopPolicy,
+  fiber?: FiberPolicy,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops)) {
+  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops, fiber)) {
     if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;

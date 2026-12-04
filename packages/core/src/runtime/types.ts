@@ -173,12 +173,45 @@ export interface VmRunOptions {
   asyncHops?: AsyncHopPolicy;
   /** Test hook invoked once per executed handoff (`M4.2`). */
   onAsyncHop?: (fnId: number, fromNode: number, toNode: number) => void;
+  /** Sync fiber interleaving (`M4.3`). Omit to keep the trampoline synchronous. */
+  fiber?: FiberPolicy;
+  /** Test hook invoked once per executed fiber slice (`M4.3`). */
+  onFiberSlice?: (slice: FiberSliceInfo) => void;
 }
 
 /** Deterministic async mesh handoff policy (`M4.2`, `ADR-0008` `D33`). */
 export interface AsyncHopPolicy {
   readonly budget: number;
   readonly seed: number;
+}
+
+/** Sync cooperative fiber policy (`M4.3`, `ADR-0008` `D32`). */
+export interface FiberPolicy {
+  /** VM instructions executed between safe points. */
+  readonly budget: number;
+  /** Cumulative decoy step share cap, `0..0.35`. */
+  readonly ratio: number;
+  readonly seed: number;
+}
+
+/** Accounting for one executed fiber slice (`M4.3`). */
+export interface FiberSliceInfo {
+  readonly business: number;
+  readonly maintenance: number;
+  readonly decoy: number;
+}
+
+/** Per-execution fiber state; mutated in place to avoid slice allocations. */
+export interface FiberRuntimeState {
+  readonly budget: number;
+  /** `round(ratio * 65536)`. */
+  readonly ratioQ: number;
+  business: number;
+  maintenance: number;
+  decoy: number;
+  key: number;
+  random: number;
+  readonly scratch: Int32Array;
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -254,6 +287,8 @@ export interface AsyncCapability {
 export interface Execution {
   readonly frames: Frame[];
   readonly capability: AsyncCapability | null;
+  /** Lazily created when `RuntimeContext.fiber` is set (`M4.3`). */
+  fiber?: FiberRuntimeState;
 }
 
 export interface AwaitSuspendRecord {
@@ -304,6 +339,10 @@ export interface RuntimeContext {
   asyncHops?: AsyncHopPolicy;
   /** Test hook invoked once per handoff (`M4.2`). */
   onAsyncHop?: (fnId: number, fromNode: number, toNode: number) => void;
+  /** Sync fiber policy (`M4.3`); absent keeps the trampoline synchronous. */
+  fiber?: FiberPolicy;
+  /** Test hook invoked once per fiber slice (`M4.3`). */
+  onFiberSlice?: (slice: FiberSliceInfo) => void;
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

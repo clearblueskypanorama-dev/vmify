@@ -17,6 +17,7 @@ import {
   toNumeric,
 } from './coerce.js';
 import { assertNever, blockIdAt, handlerAt, totalInstructions } from './handlers.js';
+import { createFiberState, isFiberSafePoint, runFiberSlice } from './fiber.js';
 import { runChaosHop } from './chaos/index.js';
 import { verifyProgramIntegrity } from './integrity.js';
 import { NodePool, programHasSealedNodes, releaseExecution } from './pool.js';
@@ -29,6 +30,8 @@ import {
   type Cell,
   type Execution,
   type ExecutionOutcome,
+  type FiberPolicy,
+  type FiberSliceInfo,
   type Frame,
   type GlobalCell,
   type RuntimeContext,
@@ -63,6 +66,8 @@ export {
   VmClass,
   totalInstructions,
   type Cell,
+  type FiberPolicy,
+  type FiberSliceInfo,
   type GlobalCell,
   type SlotFile,
   type SlotKind,
@@ -190,6 +195,8 @@ export function runVm(
     ...(options.superops === undefined ? {} : { superops: options.superops }),
     ...(options.asyncHops === undefined ? {} : { asyncHops: options.asyncHops }),
     ...(options.onAsyncHop === undefined ? {} : { onAsyncHop: options.onAsyncHop }),
+    ...(options.fiber === undefined ? {} : { fiber: options.fiber }),
+    ...(options.onFiberSlice === undefined ? {} : { onFiberSlice: options.onFiberSlice }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -398,6 +405,16 @@ function drive(
   const engineOf = (target: Frame): number =>
     target.fn.nodes?.[target.nodeIndex]?.engine ?? target.fn.engine ?? 0;
   let currentEngine = engineOf(frame);
+  const fiberPolicy = context.fiber;
+  let fiberLeft = fiberPolicy === undefined ? Number.POSITIVE_INFINITY : fiberPolicy.budget;
+  /** Runs a maintenance/decoy slice when the safe-point predates the budget. */
+  const sliceFiber = (): void => {
+    if (fiberPolicy === undefined || fiberLeft > 0) return;
+    if (frame.fn.isAsync === true) return;
+    if (!isFiberSafePoint(frame.fn, frame.nodeIndex, pc)) return;
+    const state = (execution.fiber ??= createFiberState(fiberPolicy));
+    fiberLeft = runFiberSlice(state, state.budget - fiberLeft, context.onFiberSlice);
+  };
 
   /** Rebinds the cached code/consts to `target`'s active mesh node. */
   const load = (target: Frame): void => {
@@ -441,6 +458,7 @@ function drive(
         throw thrown;
       }
       for (;;) {
+        fiberLeft--;
         const rawOp = code[pc]!;
         const logicalOp =
           context.engineMaps === undefined
@@ -1021,6 +1039,7 @@ function drive(
             switchNode(frame, targetNode);
             frame.pc = targetPc;
             pc = targetPc;
+            sliceFiber();
             if (hop) return suspendHop(context, execution, frame, fromNode);
             break;
           }
@@ -1072,6 +1091,7 @@ function drive(
             if (pool !== undefined && crossNode) pool.release(frame.fnId, previousIndex);
             pc = (route & 0xffff) % target.code.length;
             frame.pc = pc;
+            sliceFiber();
             if (hop) return suspendHop(context, execution, frame, previousIndex);
             break;
           }

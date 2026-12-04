@@ -1,5 +1,5 @@
 import type { RuntimeFeatures } from '../features.js';
-import type { AsyncHopPolicy } from '../types.js';
+import type { AsyncHopPolicy, FiberPolicy } from '../types.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {
@@ -14,6 +14,8 @@ export interface FrameEmitOptions {
   readonly engines?: readonly EngineCases[];
   /** Async mesh handoff policy (`M4.2`); absent keeps jumps synchronous. */
   readonly hops?: AsyncHopPolicy;
+  /** Sync fiber policy (`M4.3`); absent keeps the trampoline synchronous. */
+  readonly fiber?: FiberPolicy;
 }
 
 /** Frame construction plus the threaded dispatch loop. */
@@ -21,6 +23,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
   const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, needsSlotRemap, hasIntegrity } =
     features;
   const hops = options.hops;
+  const fiber = options.fiber;
   const hasNodePool = features.hasNodePool;
   const lines: string[] = [];
 
@@ -60,6 +63,9 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
   lines.push('      const f = _mf(id, a, rd, tv, cells, ct, hm, cc); fs.push(f); return f;');
   lines.push('    };');
   lines.push('    let f = fs[fs.length - 1], c = f.c, k = f.k, s = f.sl, tv = f.tv, pc = f.pc;');
+  if (fiber !== undefined) {
+    lines.push('    let _fl = _fb;');
+  }
   if (hasHandlers || hasAsync) {
     lines.push('    for (;;) {');
     lines.push('      try {');
@@ -68,12 +74,16 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
     }
   }
   lines.push('        for (;;) {');
+  if (options.engines === undefined && fiber !== undefined) {
+    lines.push('          _fl--;');
+  }
   if (options.engines !== undefined) {
     lines.push('          const _z = f.en | 0, _f0 = f, _n0 = f.nd | 0;');
     options.engines.forEach((engine, index) => {
       const head = index === 0 ? 'if' : 'else if';
       lines.push(`          ${head} (_z === ${String(engine.id)}) {`);
       lines.push('            for (;;) {');
+      if (fiber !== undefined) lines.push('              _fl--;');
       lines.push('              switch (c[pc]) {');
       for (const arm of engine.arms) lines.push(`                ${arm}`);
       lines.push('                default: throw new RangeError("Bad op " + c[pc]);');
@@ -198,9 +208,13 @@ export function emitAsyncSupport(features: RuntimeFeatures, hops?: AsyncHopPolic
 }
 
 /** The value the host calls: `(fnId, args, thisValue, env?) => result`. */
-export function emitEntryPoint(features: RuntimeFeatures, hops?: AsyncHopPolicy): string[] {
+export function emitEntryPoint(
+  features: RuntimeFeatures,
+  hops?: AsyncHopPolicy,
+  fiber?: FiberPolicy,
+): string[] {
   const lines: string[] = [];
-  lines.push('  return (id, a, tv, env) => {');
+  lines.push(fiber === undefined ? '  return (id, a, tv, env) => {' : '  const _R = (id, a, tv, env) => {');
   lines.push(`    const ctx = { env${hops === undefined ? '' : ', hop: _HOP'} };`);
   lines.push('    const args = a ? Array.from(a) : [];');
   if (features.hasAsync) {
@@ -208,10 +222,25 @@ export function emitEntryPoint(features: RuntimeFeatures, hops?: AsyncHopPolicy)
   }
   if (features.hasNodePool) {
     lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
-    lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
-  } else {
+    if (fiber === undefined) {
+      lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
+    } else {
+      lines.push('    try { const o = _dr(ctx, ex); _R.f = ex.f; return o.v; } catch (e) { _re(ex.fs); throw e; }');
+    }
+  } else if (fiber === undefined) {
     lines.push('    return _dr(ctx, { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null }).v;');
+  } else {
+    lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
+    lines.push('    const o = _dr(ctx, ex);');
+    lines.push('    _R.f = ex.f;');
+    lines.push('    return o.v;');
   }
   lines.push('  };');
+  if (fiber !== undefined) {
+    lines.push(
+      '  _R.fiberStats = () => { const st = _R.f; return st ? { business: st.a, maintenance: st.m, decoy: st.d } : { business: 0, maintenance: 0, decoy: 0 }; };',
+    );
+    lines.push('  return _R;');
+  }
   return lines;
 }

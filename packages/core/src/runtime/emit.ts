@@ -15,6 +15,7 @@ import {
   emitFrame,
   type EngineCases,
 } from './emit/frame.js';
+import { emitFiberSupport } from './emit/fiber.js';
 import { emitIntegritySupport } from './emit/integrity.js';
 import { emitPrelude } from './emit/prelude.js';
 import { emitNodePoolSupport } from './emit/pool.js';
@@ -25,7 +26,7 @@ import type { MbaOptions } from './emit/mba.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
-import type { ChaosEngineId, AsyncHopPolicy, VmProgram } from './types.js';
+import type { ChaosEngineId, AsyncHopPolicy, FiberPolicy, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
@@ -63,6 +64,8 @@ export interface EmitRuntimeOptions {
   mergedHandlers?: boolean;
   /** Async mesh handoff (`M4.2`). Omit to keep every cross-node jump synchronous. */
   asyncHops?: AsyncHopPolicy;
+  /** Sync fiber interleaving (`M4.3`). Omit to keep the trampoline synchronous. */
+  fiber?: FiberPolicy;
 }
 
 /**
@@ -104,6 +107,8 @@ export function emitStandaloneRuntime(
     options.asyncHops !== undefined && features.hasAsync && features.hasMesh
       ? options.asyncHops
       : undefined;
+  const fiber =
+    options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
   const mba: MbaOptions | undefined =
     options.handlerMba === true ? { enabled: true, seed: options.seed ?? 0 } : undefined;
   const engines = collectEngineCases(
@@ -116,6 +121,7 @@ export function emitStandaloneRuntime(
     mba,
     options.mergedHandlers === true,
     hops,
+    fiber,
   );
 
   const lines: string[] = [];
@@ -154,6 +160,9 @@ export function emitStandaloneRuntime(
   if (hops !== undefined) {
     lines.push(`  const _HOP = { b: ${String(hops.budget)}, s: ${String(hops.seed)} };`);
   }
+  if (fiber !== undefined) {
+    lines.push(...emitFiberSupport(fiber));
+  }
   const chaosEngines = collectChaosEngines(program);
   if (chaosEngines.includes(4) && options.chaosPlans?.get(4) === undefined) {
     throw new RangeError('emitStandaloneRuntime requires chaosPlans for chaos engine 4');
@@ -179,16 +188,21 @@ export function emitStandaloneRuntime(
       engines === undefined
         ? {
             cases: [
-              ...buildOpcodeCases(used, features, mba, hops),
+              ...buildOpcodeCases(used, features, mba, hops, fiber),
               ...buildSuperopArms(superops, used),
             ],
             ...(hops === undefined ? {} : { hops }),
+            ...(fiber === undefined ? {} : { fiber }),
           }
-        : { engines, ...(hops === undefined ? {} : { hops }) },
+        : {
+            engines,
+            ...(hops === undefined ? {} : { hops }),
+            ...(fiber === undefined ? {} : { fiber }),
+          },
     ),
   );
   lines.push(...emitAsyncSupport(features, hops));
-  lines.push(...emitEntryPoint(features, hops));
+  lines.push(...emitEntryPoint(features, hops, fiber));
   lines.push('})();');
 
   return lines.join('\n');
@@ -212,10 +226,11 @@ function collectEngineCases(
   mba?: MbaOptions,
   mergedHandlers?: boolean,
   hops?: AsyncHopPolicy,
+  fiber?: FiberPolicy,
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
   const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
-  const bodies = buildOpcodeArmMap(features, mba, hops);
+  const bodies = buildOpcodeArmMap(features, mba, hops, fiber);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([id, opcodes]) => {

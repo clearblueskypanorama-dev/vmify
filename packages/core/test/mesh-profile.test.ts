@@ -178,14 +178,33 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(MESH_PROFILES.hardened).toMatchObject({
       asyncMeshHopping: true,
       asyncHopBudget: 8,
-      fiberInterleaving: false,
+      fiberInterleaving: true,
       fiberSliceBudget: 128,
-      decoyRatio: 0,
+      decoyRatio: 0.35,
       perCallDecode: false,
       runtimeSynthesis: false,
       allowPreludeHop: false,
       tamperResponse: 'passive',
     });
+  });
+
+  it('allows fiber interleaving on hardened by default and as balanced opt-in', () => {
+    expect(resolveMeshProfile('hardened').fiberInterleaving).toBe(true);
+    expect(resolveMeshProfile('hardened').decoyRatio).toBe(0.35);
+    expect(resolveMeshProfile('hardened', { fiberInterleaving: false })).toMatchObject({
+      fiberInterleaving: false,
+      decoyRatio: 0,
+    });
+    const balanced = resolveMeshProfile('balanced', { fiberInterleaving: true });
+    expect(balanced.fiberInterleaving).toBe(true);
+    expect(balanced.decoyRatio).toBe(0);
+    expect(
+      resolveMeshProfile('balanced', { fiberInterleaving: true, decoyRatio: 0.15 }).decoyRatio,
+    ).toBe(0.15);
+    expect(
+      resolveMeshProfile('balanced', { fiberInterleaving: true, fiberSliceBudget: 64 })
+        .fiberSliceBudget,
+    ).toBe(64);
   });
 
   it('allows async hopping on hardened by default and as balanced opt-in', () => {
@@ -209,7 +228,6 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
   });
 
   it('rejects Phase 4 features until their milestone lands', () => {
-    expect(() => resolveMeshProfile('hardened', { fiberInterleaving: true })).toThrow(/M4\.3/);
     expect(() => resolveMeshProfile('hardened', { perCallDecode: true })).toThrow(/M4\.4/);
     expect(() => resolveMeshProfile('hardened', { runtimeSynthesis: true })).toThrow(/M4\.5/);
     expect(() => resolveMeshProfile('hardened', { tamperResponse: 'trap' })).toThrow(/M4\.5/);
@@ -231,7 +249,7 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 1.5 })).toThrow(
       /positive integer/,
     );
-    expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 64 })).toThrow(
+    expect(() => resolveMeshProfile('balanced', { fiberSliceBudget: 64 })).toThrow(
       /fiberInterleaving/,
     );
     expect(() =>
@@ -246,7 +264,7 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(() =>
       resolveMeshProfile('balanced', { fiberInterleaving: true, decoyRatio: 0.2 }),
     ).toThrow(/0\.15/);
-    expect(() => resolveMeshProfile('hardened', { decoyRatio: 0.1 })).toThrow(
+    expect(() => resolveMeshProfile('balanced', { decoyRatio: 0.1 })).toThrow(
       /fiberInterleaving/,
     );
     expect(() => resolveMeshProfile('balanced', { allowPreludeHop: true })).toThrow(

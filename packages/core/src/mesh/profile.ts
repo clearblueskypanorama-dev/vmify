@@ -160,9 +160,9 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     mergedHandlers: true,
     asyncMeshHopping: true,
     asyncHopBudget: DEFAULT_ASYNC_HOP_BUDGET,
-    fiberInterleaving: false,
+    fiberInterleaving: true,
     fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
-    decoyRatio: 0,
+    decoyRatio: HARDENED_DECOY_RATIO,
     perCallDecode: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
@@ -191,7 +191,6 @@ type BooleanProfileField = (typeof BOOLEAN_FIELDS)[number];
 
 /** Phase 4 fields that stay rejected until their milestone supplies behavior. */
 const PHASE4_UNIMPLEMENTED: readonly (readonly [BooleanProfileField, string])[] = [
-  ['fiberInterleaving', 'M4.3'],
   ['perCallDecode', 'M4.4'],
   ['runtimeSynthesis', 'M4.5'],
   ['allowPreludeHop', 'M4.5'],
@@ -255,6 +254,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
   }
   if (rest.fiberSliceBudget !== undefined) merged.fiberSliceBudget = rest.fiberSliceBudget;
   if (rest.decoyRatio !== undefined) merged.decoyRatio = rest.decoyRatio;
+  else if (!merged.fiberInterleaving) merged.decoyRatio = 0;
   if (rest.tamperResponse !== undefined) merged.tamperResponse = rest.tamperResponse;
   return {
     ...merged,

@@ -20,6 +20,7 @@ import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from '
 import {
   assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
+  profileOverrideOf,
   type CompileMode,
   type ObfuscateOptions,
   type ObfuscatePreset,
@@ -473,6 +474,15 @@ function emitRuntime(
     ...(profile.asyncMeshHopping
       ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
       : {}),
+    ...(profile.fiberInterleaving
+      ? {
+          fiber: {
+            budget: profile.fiberSliceBudget,
+            ratio: profile.decoyRatio,
+            seed,
+          },
+        }
+      : {}),
     seed,
   });
 }
@@ -569,7 +579,7 @@ export function synthesizeFromIR(
   }
   assertSupportedOptions(options as ObfuscateOptions);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
-  const profile = resolveMeshProfile(preset, options.profile);
+  const profile = resolveMeshProfile(preset, profileOverrideOf(options as ObfuscateOptions, preset));
   assertNodeCount(preset, options.nodeCount);
   const seed = normalizeSeed(options.seed);
   const packaging: Packaging =

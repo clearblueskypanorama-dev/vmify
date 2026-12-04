@@ -4,7 +4,6 @@ import { assertSupportedOptions, type ObfuscateOptions } from '../src/options.js
 
 /** Options that are declared but not wired; enabling one must fail loudly. */
 const UNIMPLEMENTED = [
-  'fiberInterleaving',
   'perCallDecode',
   'runtimeSynthesis',
   'allowPreludeHop',
@@ -26,8 +25,26 @@ describe('unsupported obfuscate options', () => {
 
   it('names every requested option in one error', () => {
     expect(() =>
-      assertSupportedOptions({ fiberInterleaving: true, aggressiveTrap: true }),
-    ).toThrow(/"fiberInterleaving", "aggressiveTrap" are not implemented yet/);
+      assertSupportedOptions({ perCallDecode: true, aggressiveTrap: true }),
+    ).toThrow(/"perCallDecode", "aggressiveTrap" are not implemented yet/);
+  });
+
+  it('normalizes the implemented fiber alias into the profile', () => {
+    const balanced = obfuscate('out = 1;', {
+      preset: 'balanced',
+      fiberInterleaving: true,
+      profile: { decoyRatio: 0.15 },
+    });
+    expect(balanced.metadata.profile.fiberInterleaving).toBe(true);
+    expect(balanced.metadata.profile.decoyRatio).toBe(0.15);
+    const hardened = obfuscate('out = 1;', {
+      preset: 'hardened',
+      fiberInterleaving: false,
+    });
+    expect(hardened.metadata.profile).toMatchObject({
+      fiberInterleaving: false,
+      decoyRatio: 0,
+    });
   });
 
   it('rejects conflicting tamper responses before the milestone check', () => {

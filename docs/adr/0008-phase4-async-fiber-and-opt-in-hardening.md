@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.2` 구현 완료, `M4.3` 설계 확정)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.3` 구현 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -99,7 +99,7 @@ export interface MeshProfile {
 }
 ```
 
-- **프리셋 기본값**: `fast`는 전 필드 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`를 켠다. `balanced`는 `fiberInterleaving` opt-in이며 `decoyRatio`는 자동 승격하지 않는다(명시 시 `<= 0.15`).
+- **프리셋 기본값**: `fast`는 전 필드 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`를 켰다. `balanced`는 `fiberInterleaving` opt-in이며 `decoyRatio`는 자동 승격하지 않는다(명시 시 `<= 0.15`).
 - **유효성**: `asyncHopBudget ∈ [0, 8]`(정수; `> 0`은 `asyncMeshHopping` 필요, `asyncMeshHopping: true`에서 `0` 명시 거부·생략 시 기본 예산 `8` 승격), `fiberSliceBudget >= 1`(정수; 기본값 `128` 이외의 오버라이드는 `fiberInterleaving` 필요), `decoyRatio ∈ [0, 0.35]`(비-hardened는 `≤ 0.15`), `decoyRatio > 0`은 `fiberInterleaving` 필요, `allowPreludeHop`은 `asyncMeshHopping` 필요, `tamperResponse != 'passive'`는 `hardened` 전용.
 - **와이어 불변**: Phase 4는 **wire v5를 유지**한다. fiber·hop·per-call key는 런타임 프레임 상태이지 와이어 필드가 아니다.
 
@@ -112,7 +112,7 @@ export interface MeshProfile {
 | **M4.0** | 본 ADR, 프로필 스키마, 옵션 계약, `SPEC`/`RUNTIME_CONTRACT`/`IR`/`BENCH_GATES` 갱신 | `tsc`, 프로필·옵션 테스트, `fast` golden 불변 |
 | **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 (`M4.1` 구현 완료) |
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
-| **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 설계 확정) |
+| **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 구현 완료) |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |
 | **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |
 | **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |

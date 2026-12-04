@@ -592,7 +592,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0` 설계 확정, `D32`~`D38`)
 
-> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트, `M4.2` async hopping 완료, `M4.3` 동기 파이버 설계 확정(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
+> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트, `M4.2` async hopping, `M4.3` 동기 파이버 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
 
 1. **`M4.0` 프로필 스키마 (`MeshProfile`)**:
    - `asyncMeshHopping: boolean`, `asyncHopBudget: number` (`M4.2`, `0..8`), `fiberInterleaving: boolean`, `fiberSliceBudget: number`, `decoyRatio: number` (`M4.3`), `perCallDecode: boolean` (`M4.4`), `runtimeSynthesis: boolean`, `allowPreludeHop: boolean`, `tamperResponse: 'passive' | 'degrade' | 'trap'` (`M4.5`).
@@ -608,7 +608,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 4. **`M4.3` 동기 파이버 + Decoy**:
    - 단일 비즈니스 호출이 `fiberSliceBudget`(기본 `128` VM 명령) 단위로 safe point에서 maintenance/decoy 보조 슬라이스를 동기 인터리빙한다. safe point는 `MESH_JUMP`/`CHAOS_JUMP` 전이 직후 한 곳이며, 대상 `pc`가 `handlers` try-범위 안이면 건너뛴다. hot loop는 노드 경계를 넘지 않으므로 hot loop 내부 safe point가 0건이다(wire v5 불변).
    - maintenance 슬라이스(슬라이스당 `max(1, budget >> 5)` step의 로컬 키 스케줄)와 decoy 슬라이스(전용 scratch 순수 `Int32`)는 business 슬롯을 읽거나 쓰지 않는다. `decoyRatio` 상한은 `hardened 0.35`/opt-in `balanced 0.15`/`fast 0`이며 누적 credit 회계로 `decoy / (business + maintenance + decoy) <= ratio`를 보장한다.
-   - 런타임 주입점은 `VmRunOptions.fiber`/`EmitRuntimeOptions.fiber = { budget, ratio, seed }`다. `isAsync` 프레임은 슬라이스하지 않고 hop에 맡기며, `runVm`과 standalone emitter는 같은 슬라이스 수·회계·체크섬을 내야 한다(`fiber.test.ts`, `M4.3` 설계 확정).
+   - 런타임 주입점은 `VmRunOptions.fiber`/`EmitRuntimeOptions.fiber = { budget, ratio, seed }`다. `isAsync` 프레임은 슬라이스하지 않고 hop에 맡기며, `runVm`과 standalone emitter는 같은 슬라이스 수·회계·체크섬을 내야 한다(`fiber.test.ts`, `M4.3` 구현 완료).
 5. **`M4.4` `perCallDecode` + epoch refCount**:
    - `perCallDecode: true`일 때만 언팩 단계에서 블라인딩 문자열을 바이트 레코드로 유지하고, `perCallKey = KDF(epochKey, fnId, callSeq)`와 함께 접근 시 현재 `CallFrame` 로컬 LUT로 지연 디코드한다(기본 OFF 경로는 `M3.1` 1회 평문 디코드 불변).
    - `EpochState.refCount`가 `0`일 때만 LUT를 `fill(0)`하며, `NodePool`의 pinned `node.code`는 건드리지 않는다. settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.

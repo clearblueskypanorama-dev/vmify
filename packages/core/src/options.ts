@@ -45,8 +45,7 @@ export interface ObfuscateOptions {
   profile?: MeshProfileOverride;
   /**
    * Sync cooperative fiber interleaving with decoys (`M4.3`, `D32`).
-   * Not wired yet; passing `true` throws. Use `profile.fiberInterleaving`
-   * once `M4.3` lands.
+   * Compatibility alias for `profile.fiberInterleaving`; conflicts are rejected.
    */
   fiberInterleaving?: boolean;
   /**
@@ -66,7 +65,6 @@ export interface ObfuscateOptions {
 
 /** Options that are declared but not wired. Enabling one must not be silent. */
 const UNIMPLEMENTED_OPTIONS = [
-  'fiberInterleaving',
   'perCallDecode',
   'runtimeSynthesis',
   'allowPreludeHop',
@@ -79,9 +77,9 @@ const UNIMPLEMENTED_OPTIONS = [
  * ignoring one would let a caller believe protection is active.
  *
  * Phase 4 (`ADR-0008`, `M4.0`) keeps these rejected until their milestone
- * wires behavior: `asyncMeshHopping` `M4.2`, `fiberInterleaving` `M4.3`,
- * `perCallDecode` `M4.4`, and `runtimeSynthesis`/`allowPreludeHop`/
- * `aggressiveTrap`/`degradeOnTamper` `M4.5`.
+ * wires behavior: `perCallDecode` `M4.4`, and
+ * `runtimeSynthesis`/`allowPreludeHop`/`aggressiveTrap`/`degradeOnTamper`
+ * `M4.5`.
  */
 const PROFILE_BOOLEAN_ALIASES = [
   'fiberInterleaving',
@@ -135,6 +133,23 @@ export function assertSupportedOptions(options: ObfuscateOptions): void {
   throw new Error(
     `vmify: ${list} ${requested.length === 1 ? 'is' : 'are'} not implemented yet; remove the option until its milestone lands`,
   );
+}
+
+/**
+ * Normalizes top-level compatibility aliases into the `profile` override
+ * (`D37`). Conflicts were rejected by `assertSupportedOptions` already.
+ * `fast` never receives a profile override; `fiberInterleaving: false` is a
+ * no-op there rather than an error.
+ */
+export function profileOverrideOf(
+  options: ObfuscateOptions,
+  preset: ObfuscatePreset,
+): MeshProfileOverride | undefined {
+  const fiber = options.fiberInterleaving;
+  if (fiber === undefined || (preset === 'fast' && fiber === false)) {
+    return options.profile;
+  }
+  return { ...(options.profile ?? {}), fiberInterleaving: fiber };
 }
 
 export interface ObfuscateResult {

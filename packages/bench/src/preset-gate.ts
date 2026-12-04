@@ -340,6 +340,9 @@ export function measurePresetVm(
   const hopOptions = profile.asyncMeshHopping
     ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
     : {};
+  const fiberOptions = profile.fiberInterleaving
+    ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
+    : {};
   const computeId = 1;
   const scanId = 2;
   const data = createArrayScanInput(iterations);
@@ -361,6 +364,7 @@ export function measurePresetVm(
         objects: kernel.objects,
         chaosPlans,
         ...hopOptions,
+        ...fiberOptions,
         ...(withCounters ? { counters } : {}),
       });
     const timingRun = run(false);

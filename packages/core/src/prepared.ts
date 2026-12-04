@@ -17,6 +17,7 @@ import { validateProgram } from './isa/validate.js';
 import { deriveSubSeed, normalizeSeed } from './mutation/seed.js';
 import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
 import { v2PipelineRecipe, type PipelineVersion } from './pipeline/presets.js';
+import { chaosCanopyPlugin } from './pipeline/plugins/chaos.js';
 import { runRegisterPipeline } from './pipeline/register.js';
 import type { RuntimeHooks } from './pipeline/types.js';
 import {
@@ -510,7 +511,27 @@ function compileForPreset(
   const recipe = v2PipelineRecipe(preset, packaging);
   if (recipe !== undefined) {
     assertNodeCount(preset, nodeCount);
-    const pipeline = runRegisterPipeline(module, recipe, { seed });
+    const resolvedNodeCount =
+      preset === 'fast' ? recipe.nodeCount : resolveNodeCount(preset, nodeCount);
+    const plugins =
+      recipe.chaos && profile.chaos.enabled
+        ? [
+            chaosCanopyPlugin({
+              seed,
+              maxHops: profile.chaos.maxHops,
+              engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+              budgetBytes: profile.chaos.budgetBytes,
+              ...(chaosPlans === undefined ? {} : { plans: chaosPlans }),
+            }),
+          ]
+        : [];
+    const pipeline = runRegisterPipeline(module, recipe, {
+      seed,
+      nodeCount: resolvedNodeCount,
+      slotPermutation: recipe.slotPermutation && profile.pi,
+      engines: recipe.engines && profile.engines,
+      plugins,
+    });
     return {
       program: pipeline.compilation.program,
       pipelineVersion: recipe.version,

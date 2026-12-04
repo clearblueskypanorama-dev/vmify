@@ -509,7 +509,16 @@ export function emitRegisterRuntime(
     ...(mfQ === undefined ? [] : [decl(mfQ, prop(id(mfNode), 'y'))]),
     ...(mfCode === undefined
       ? []
-      : [decl(mfCode, call(rawGlobal('_na'), [id(mfId), lit(0)]))]),
+      : [
+          decl(
+            mfCode,
+            cond(
+              bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
+              call(rawGlobal('_na'), [id(mfId), lit(0)]),
+              prop(id(mfNode), 'c'),
+            ),
+          ),
+        ]),
     decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
       un('void', lit(0)),
     ])),

@@ -13,14 +13,16 @@ export type PipelineVersion = 'legacy' | 'v2';
 export interface PipelineRecipe {
   readonly version: 'v2';
   /** Logical node partition; `1` keeps the register runtime mesh-free. */
-  readonly nodeCount: 1;
+  readonly nodeCount: number;
   readonly fuse: boolean;
   readonly dynamicSuperops: boolean;
+  readonly slotPermutation: boolean;
+  readonly engines: boolean;
+  readonly chaos: boolean;
 }
 
 /**
- * Rollback switch for the `fast` cutover. `balanced`/`hardened` join the v2
- * pipeline in `V2-4`/`V2-5`, so only `fast` has a recipe here.
+ * Rollback switch for the v2 cutover. `hardened` joins the pipeline in `V2-5`.
  */
 export const PIPELINE_VERSION: PipelineVersion = 'v2';
 
@@ -29,21 +31,35 @@ const FAST_RECIPE: PipelineRecipe = {
   nodeCount: 1,
   fuse: true,
   dynamicSuperops: false,
+  slotPermutation: false,
+  engines: false,
+  chaos: false,
+};
+
+const BALANCED_RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 3,
+  fuse: true,
+  dynamicSuperops: true,
+  slotPermutation: true,
+  engines: true,
+  chaos: true,
 };
 
 /**
  * Returns the v2 recipe for a request, or `undefined` when the v1 code path has
  * to serve it.
  *
- * `packed` output stays on the v1 payload codec until `V2-5`; the register
- * runtime emits logical programs only. `fast` also ignores `nodeCount`: the
- * single-node recipe is what the `V2-3b-1` emitter accepts.
+ * `fast` stays literal-only so the existing packed golden keeps its v1 codec.
+ * `balanced` uses v2 for both literal and packed output after the `V2-4d-3`
+ * cutover. `hardened` remains v1 until `V2-5`.
  */
 export function v2PipelineRecipe(
   preset: ObfuscatePreset,
   packaging: Packaging,
 ): PipelineRecipe | undefined {
   if (PIPELINE_VERSION !== 'v2') return undefined;
-  if (packaging !== 'literal') return undefined;
-  return preset === 'fast' ? FAST_RECIPE : undefined;
+  if (preset === 'fast') return packaging === 'literal' ? FAST_RECIPE : undefined;
+  if (preset === 'balanced') return BALANCED_RECIPE;
+  return undefined;
 }

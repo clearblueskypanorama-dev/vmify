@@ -16,7 +16,7 @@
    H(node n, epoch)   = KDF(moduleSeed ‖ n ‖ digest(concat(pred_1..pred_k)) ‖ epochCounter)
    ```
    `moduleStaticDigest`는 모듈 정적 메타데이터의 다이제스트다.
-3. `hardened`의 `perCallDecode: true` 옵션이 활성화되어 호출 단위 임시 키/LUT를 생성할 경우, 해당 상태는 **오직 현재 호출의 `CallFrame`에만 저장**하며 공유 노드 캐시에 절대 쓰지 않는다. 따라서 `perCallDecode`는 `NodePool` 노드 퇴거와 무관하다(`P2-2`).
+3. `perCallDecode: true`를 명시한 호출에서 호출 단위 임시 키/LUT를 생성할 경우, 해당 상태는 **오직 현재 호출의 `CallFrame`에만 저장**하며 공유 노드 캐시에 절대 쓰지 않는다. 따라서 `perCallDecode`는 `NodePool` 노드 퇴거와 무관하다(`P2-2`). `hardened`를 포함한 모든 프리셋에서 기본값은 `false`다(`ADR-0008` `D34`).
 
 ### INV-T1: 동기 함수의 비동기 큐 삽입 금지
 1. 원본 함수가 동기(`isAsync === false`)인 경우, **런타임이 제어 흐름을 양도(yield)하거나 비동기 완료를 대기해서는 안 된다.** 런타임 내부에서 `queueMicrotask`, `Promise.resolve().then`, `MessageChannel`, `setTimeout`, 비동기 스트림 API(`DecompressionStream` 등)를 사용해 재개를 미루는 것을 금지한다.
@@ -91,7 +91,10 @@ interface CallFrame {
    - `AWAIT` 시 현재 `CallFrame`이 그대로 정지(suspend)하고, `Promise.then(resume, rejectResume)`으로 정확히 자기 컨텍스트만 재개한다.
 
 ### 2.3 동시 실행 안전 에폭 폐기 (Ref-Counted Ephemeral Wipe)
-- `hardened` 프리셋에서 이전 에폭의 노드 디코딩 LUT를 제로화(Wipe)할 때, **동시에 실행 중이거나 `await`로 정지된 `CallFrame`이 해당 `epochId`를 참조 중일 수 있다.**
+
+> **상태**: `M4.4` 구현 대상. `M4.0` 시점에는 `NodePool` pin/wipe만 존재하며 epoch `refCount`/per-call LUT는 아직 배선되지 않았다.
+
+- `perCallDecode`/Lv.2 LUT를 제로화(Wipe)할 때, **동시에 실행 중이거나 `await`로 정지된 `CallFrame`이 해당 `epochId`를 참조 중일 수 있다.**
 - 따라서 에폭 캐시 엔트리는 **`refCount`**를 유지한다:
   - 호출 진입 시 `epoch.refCount++`, 정상 반환 또는 예외 종료 시 `epoch.refCount--`.
   - 에폭 만료 후 **`epoch.refCount === 0`이 된 시점에만** LUT 배열을 `fill(0)`으로 제로화하고 참조를 해제한다.
@@ -158,13 +161,14 @@ interface CallFrame {
 | **`Error` 타입·메시지** | `TypeError`, `ReferenceError`, `RangeError`, 사용자 예외 타입과 `.message` 100% 보존. 불변 외부 바인딩 쓰기는 `TypeError("Assignment to constant variable.")` | 동일 |
 | **`Error.stack`** | **비동등 허용 (설계상 의도)** — 내부 VM 프레임 노출 | 동일 |
 | **ESM `export` 경계** | `export function foo`, `export default`, `export let x`의 live binding 시맨틱 보존 (`M2.5` 양방향 `env` 브릿지: `configurable: false, enumerable: true`, `assignable` 분류, 인플레이스 스텁 생성, [IR.md §4.14](./IR.md)) | 동일 |
-| **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | 동일. `allowPreludeHop`은 아직 미구현이라 `true` 전달 시 `throw`한다(§3.1) |
+| **동기 프렐류드 실행 시점** | 네이티브와 동일 (첫 `await` 이전 구간은 동기 실행) | 동일. `allowPreludeHop`은 `M4.5` 구현 대상이며, 그 전까지 `true` 전달 시 `throw`한다(§3.1) |
 
 ---
 
 ### 3.1 옵션 계약
 
-- **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다.
+- **미구현 옵션은 즉시 실패한다**: `fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). 조용히 무시된 하드닝 옵션은 호출자가 보호가 켜졌다고 믿게 만든다. `aggressiveTrap`과 `degradeOnTamper`를 동시에 `true`로 주면 상호 배타 `Error`로 거부한다(`D37`).
+- **Phase 4 프로필 (`M4.0`, [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`)**: `MeshProfile`은 `asyncMeshHopping`/`asyncHopBudget`(`M4.2`), `fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`(`M4.3`), `perCallDecode`(`M4.4`), `runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`(`M4.5`)를 선언한다. `M4.0` 시점의 기본값은 `false`/`0`/`128`/`'passive'`이며, 동작이 아직 없는 필드를 켜면 `RangeError`로 마일스톤을 명시해 거부한다. 유효 프로필은 `metadata.profile`에 그대로 기록되고 wire v5는 바뀌지 않는다.
 - **`preset` & `profile` (`M3.0` 구현)**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다. Phase 3(`M3.0`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md))부터는 `ObfuscateOptions.profile?: MeshProfileOverride` 중첩 선언형 오버라이드로 엔진 풀·패스 구성을 커스텀할 수 있으며 유효 프로필은 `metadata.profile`에 기록한다. `preset: 'fast'` + `profile` 조합과 `seal: true && integrity: false` 조합은 `RangeError`로 거부한다. `M3.1`부터 `balanced`/`hardened`는 `isaPermutation`·`keyBlinding`이 기본 `true`이고, `keyBlindingMode: 'utf16' | 'wtf8'`가 문자열 블라인딩 인코딩을 고른다.
 - **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
 - **strictness (`M2.5`)**: selective 타깃은 원본 `sourceType`과 무관하게 항상 strict 모듈로 lowering된다. 따라서 sloppy 스크립트의 조용한 쓰기 실패(예: 명명 함수식 이름 대입)와 `this` 박싱은 보존되지 않으며, `M2.5` `env` 브릿지 계약은 **ESM과 `"use strict"` 스크립트** 범위다.
@@ -174,7 +178,7 @@ interface CallFrame {
 ## 4. CSP & 네이티브 API 캡처 규약
 
 1. **CSP-Safe 기본 보장**:
-   - `runtimeSynthesis: false`(기본값)일 때 생성되는 모든 런타임 코드는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, `import()` 동적 문자열을 **절대 포함하지 않는다.**
+   - `runtimeSynthesis: false`(기본값)일 때 생성되는 모든 런타임 코드는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, `import()` 동적 문자열을 **절대 포함하지 않는다.** Lv.2 합성은 `M4.5` opt-in 전용이며 CSP 기본 경로에서 제외한다(`ADR-0008` `D36`).
    - 엄격한 CSP(`script-src 'self'` / `'strict-dynamic'`, `unsafe-eval` 미허용) 환경에서 무오류 동작해야 한다.
 2. **비침습적 네이티브 참조 캡처**:
    - 런타임 초기화 시점(standalone IIFE 시작 및 `runVm`의 `packages/core/src/runtime/{chaos,pool}` 모듈 로드)에 핵심 네이티브 참조(`Promise`, `queueMicrotask`, `Object`, `Reflect`, `TypeError`, `ReferenceError`, `RangeError`, `Uint8Array`, `atob`, 그리고 `MapQueue-VM` 또는 `M2.4` `NodePool` 포함 시 `Map` 및 `Map.prototype.{forEach,delete,set,get,has}`)를 지역 클로저 변수에 1회 캡처한다.
@@ -231,3 +235,26 @@ interface CallFrame {
    - 두 기능은 standalone JS 방출 구조만 바꾸며 와이어·`runVm` 시맨틱을 바꾸지 않는다. `enc`의 엄격 전단사와 `dec_e` 모호성 `0`은 유지된다.
    - MBA는 `ADD_I32`/`SUB_I32`/`BIT_XOR`에 한정하고 타입/`Int32` 가드로 모든 JS 입력(`NaN`/`undefined`/소수/문자열/`BigInt`/`valueOf`)에서 네이티브와 동일해야 한다. 병합 핸들러는 같은 피연산자 시그니처(`W,R,R`/`W,R`/`W,C`/`W`)의 스칼라 op를 fallthrough로 묶고 MBA를 보존한다(핫 루프는 인라인 동적 슈퍼오퍼로 실행).
    - 플래그 OFF 경로는 기존 방출 바이트와 100% 동일해야 하며, `fast`/`balanced` golden은 불변이다.
+
+---
+
+## 8. Phase 4 파이버·호핑·per-call 실행 계약 (`M4.0` 설계 확정)
+
+> 상세 결정·프리셋 배분·마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`과 [IR.md](./IR.md) §4.17이 정본이다. 본 절은 런타임이 지켜야 할 경계만 고정한다.
+
+1. **동기 협력 파이버 (`fiberInterleaving`, `M4.3`)**:
+   - `isAsync === false` 함수에서 파이버 전환은 **동일 JS 콜스택의 동기 트램펄린**으로만 수행하며, `Promise`·`queueMicrotask`·`MessageChannel`을 생성하지 않는다(`INV-T1`).
+   - 양보 지점은 mesh 노드 경계 safe point로 한정한다. 핫 루프 내부, `abruptKind !== NONE`, `finallyStack[]` 비어 있지 않은 상태에서는 양보하지 않는다(`INV-T2`).
+   - Decoy fiber는 business 슬롯을 읽지 않고 전용 scratch에만 쓰며, 출력·부작용이 0이어야 한다. 비율은 호출당 실행 step 기준 `hardened <= 0.35`, opt-in `balanced <= 0.15`, `fast = 0`이다.
+   - 전환은 `CallFrame`의 `pc`/`nodeIndex`/슬롯 참조 교체로만 수행하고 슬라이스마다 새 배열·객체를 만들지 않는다.
+2. **비동기 메쉬 호핑 (`asyncMeshHopping`, `M4.2`)**:
+   - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만, `isAsync === true` 함수/엔트리에 한해 핸드오프한다. 첫 `await` 이전 hop은 금지하며, `allowPreludeHop: true` 명시 시에만 예외를 허용하고 프로필에 표식한다(`INV-T3`).
+   - 핸드오프 수단은 시드로 `queueMicrotask`/`Promise.resolve().then`/`MessageChannel`을 교차 선택하고 네이티브 참조를 1회 캡처한다. 호출당 상한을 넘기지 않으며 핫 루프 내부에서는 hop하지 않는다.
+   - `runVm`과 standalone emitter는 같은 hop 수·순서·체크섬을 내야 한다.
+3. **`perCallDecode`와 epoch wipe (`M4.4`)**:
+   - `perCallDecode`는 opt-in 전용이다. `perCallKey`와 디코드 LUT는 현재 `CallFrame`에만 저장하고 공유 노드 캐시에 쓰지 않는다.
+   - `EpochState.refCount`는 프레임 진입·정상 반환·`throw`·`releaseExecution`·async settle에서 증감하고, `0`일 때만 LUT를 `fill(0)`한다. settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.
+   - `NodePool`의 pinned `node.code`는 epoch wipe 대상이 아니다.
+4. **Opt-in 하드닝 (`runtimeSynthesis`/`tamperResponse`/`allowPreludeHop`, `M4.5`)**:
+   - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, 차단 시 `fallback-static` 메타데이터로 폴백한다.
+   - `tamperResponse` 기본값은 `passive`다. `degrade`/`trap`은 `hardened` opt-in 전용이며 상호 배타다. `passive` 방출 코드에는 `debugger`·무한 루프·강제 크래시가 없어야 한다.

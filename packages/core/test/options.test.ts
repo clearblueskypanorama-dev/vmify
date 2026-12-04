@@ -30,6 +30,12 @@ describe('unsupported obfuscate options', () => {
     ).toThrow(/"fiberInterleaving", "aggressiveTrap" are not implemented yet/);
   });
 
+  it('rejects conflicting tamper responses before the milestone check', () => {
+    expect(() =>
+      assertSupportedOptions({ aggressiveTrap: true, degradeOnTamper: true }),
+    ).toThrow(/mutually exclusive/);
+  });
+
   it('is a no-op for implemented options', () => {
     expect(() =>
       assertSupportedOptions({

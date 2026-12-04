@@ -232,6 +232,28 @@ IR Bytecode → Compact Varint 직렬화
    - **Packed 섀넌 엔트로피 (정확한 정의)**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
    - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`을 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트(`reports/m33-deobf.json`)만 커밋한다(CI 게이트 제외). `synchrony`는 npm 배포판이 무관한 패키지라 제외한다.
 
+### 3.7 Phase 4 (`G-4`) 비동기 호핑 · 동기 파이버 · Opt-in 하드닝 게이트 (`M4.0`~`M4.6` 설계 확정)
+
+1. **`INV-T1~T4` 시맨틱 (CI 필수)**:
+   - **T1 동기 큐 삽입 0건**: 동기 함수 실행 중 `queueMicrotask`/`Promise.resolve().then`/`MessageChannel` 삽입 `0`, 동기 `throw`는 동기 예외로 전파. 네이티브 API fire-and-forget은 완료를 기다리지 않는다.
+   - **T2 `finally` 로그**: mesh 경계·`MESH_JUMP`/`CHAOS_JUMP`·교차 `catch`를 지나도 `finally` 실행 횟수·순서·`return`/`throw` 우선순위가 native와 100% 동일하다.
+   - **T3 첫 `await` 경계**: async 함수의 동기 프렐류드가 동기로 실행되고, 첫 `await` 이전 hop은 `allowPreludeHop` opt-in 없이는 0건이다.
+   - **T4 재진입**: `Array.prototype.map`/getter/`Promise.all`/재귀/양방향 `env` 콜백에서 동시 실행 상태 간섭이 0건이다. native/`runVm`/standalone 3자 비교를 사용한다.
+2. **3프리셋 시맨틱·성능 (CI 결정론)**:
+   - `fast`/`balanced`/`hardened` × `async/await` + 파이버 + 호핑 + `perCallDecode` 대표 코퍼스가 standalone 체크섬과 `runVm` 체크섬에서 일치한다.
+   - 기능 OFF 경로는 G-3 기준선과 동일한 명령 수·크기여야 하며, ON 경로는 프리셋별 예산(`fast` literal golden 불변, `balanced ≤ 12 KB`, `hardened ≤ 20 KB`)을 넘지 않는다.
+   - 벽시계는 `reports/m34-gates.json`(3프리셋 `ns/op`, fiber·hopping ON/OFF, 호출당 hop 수)으로만 판정하고 CI 하드 게이트에서는 제외한다(G-3 `A안`).
+3. **`perCallDecode` 비용 분해 (`M4.4`)**:
+   - `reports/m34-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 호출당 할당 바이트를 기록한다.
+   - `perCallDecode`는 opt-in 전용이며 `hardened` 기본 경로의 크기·속도에 영향을 주지 않아야 한다.
+4. **Decoy 비율·도구 호환성 (`M4.3`/`M4.5`)**:
+   - 호출당 실행 step 기준 `hardened ≤ 0.35`, opt-in `balanced ≤ 0.15`, `fast = 0`. Decoy는 business 슬롯을 읽지 않고 출력·부작용이 0건이어야 한다.
+   - `passive` 기본 방출 코드에는 `debugger`·무한 루프·강제 크래시가 0건이며, DevTools/Profiler/Coverage에서 실행이 중단되지 않아야 한다. `aggressiveTrap`/`degradeOnTamper`는 명시 opt-in에서만 등장하고 상호 배타다.
+5. **CSP·Lv.2 (`M4.5`)**:
+   - `runtimeSynthesis: false`(기본) 방출 코드에 `eval`/`new Function`/문자열 `setTimeout`/동적 `import()`가 0건이어야 한다.
+   - Lv.2 opt-in은 세션/에폭당 1회만 조립하고, 차단 환경에서 `fallback-static` 메타데이터로 폴백한다.
+6. **무회귀**: `fast` literal golden SHA-256 불변, 기존 `balanced`/`hardened` G-3 지표(AST 유사도·엔트로피·명령 수) 무회귀.
+
 ---
 
 ## 4. Phase별 전체 통과 게이트 요약
@@ -243,7 +265,7 @@ IR Bytecode → Compact Varint 직렬화
 | **`G-2`** | Phase 2 종료 | **`M2.0` 선행(2노드 메쉬 + 교차 JMP/예외/`finally`/`await` 코퍼스)** 포함, 메쉬 경계 예외·재귀·`Promise.all`·네이티브 콜백 재진입·양방향 `env` 클로저(`const`/`import`/strict `arguments`/`function-name`/`class` 내부 이름 `TypeError`, 외부 `arguments`/`this` 값 전달, 외부 TDZ/`typeof`, 인플레이스 `for(let)`, 예약어·`__vmify_run` 섀도잉 회피)·`for(let)` 바인딩 통과 (**`INV-C1` + `NodePool` `pins===0` LRU Wipe(`nodeCount=8..12` CI 포함, 기본 설정은 미방문 노드 보장) + 혼돈 우회 오동작 증명 + `PreparedModule` schema v2 JSON 왕복 바이트 동일성**) | 프리셋 유도 아키타입 + 기본 `K`(`3`/`4`) + `nodeCount` 상한(`D16`) + 혼돈 수풀 v1 + LZSS 임계치 + **고정 픽스처 4종 + selective 스텁 크기 게이트 통과** + **프리셋 벤치 하네스(`bench:preset`) + `balanced` 무회귀 상한(`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`)** + **`synthesizeFromIR` `p50`/`p95` (`p95 ≤ 4 ms`)** | 구간별 2시드 해밍 거리(`(fnId, nodeIndex)` 실링 `node.code` ≥ 40%, 혼돈 `prog`/`ticket` 30%, `prog` 변이 100%), 동일 시드 결정성, 아키타입 핸들러 비중복률, 비진입 `y` 생략률 100%, **평문 프로퍼티 키 비회귀 스냅샷(`D17`, 블라인딩 구현은 `G-3`)** |
 | **`G-2.5`** *(보류)* | ~~Phase 2.5~~ *(Deferred)* | `StackBackend` 단독 구현 보류([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)) — `D18` 노드 리라이트 배선만 `G-3` 기반으로 흡수하고 `Phase 3`로 직행 | — | — |
 | **`G-3`** | Phase 3 종료 (`M3.0`~`M3.3`) | 5개 랜덤 시드 × `ChaosEngineRegistry`(`CombinatorSpine`·`InvertibleDag`·Kerckhoffs Judo 순수 연산 납치)·동적 슈퍼오퍼·핸들러 MBA(`ADD_I32`/`SUB_I32`/`BIT_XOR` 한정)·병합 핸들러·와이어 v5 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN`/env-bridge 포함) + 혼돈 우회 시 비즈니스 출력 훼손 증명 | 동적 슈퍼오퍼로 핫 루프 명령 수 ≥10% 감소 + standalone 체크섬 패리티 + `fast` golden 불변 + `balanced ≤ 12 KB`(목표 10 KB) / `hardened ≤ 20 KB` | 평문 문자열·정적 프로퍼티 키 노출 **0건**(`[]`), 2시드 방출 JS AST 구조 유사도 상한, 섀넌 엔트로피 + **`packages/bench` 격리 Tier 1 회귀 코퍼스(`webcrack`) 자동 복원 실패 검증**(`N-11`) |
-| **`G-4`** | Phase 4 종료 | **`INV-T1 ~ T-4` 전 항목 통과** (마이크로태스크 스냅샷, `finally` 로그, 동기/비동기 예외 구분, `async/await` + `hardened` 파이버) | 3프리셋(`fast`/`balanced`/`hardened`) 전체 목표치 통과 + `perCallDecode` 비용 분해 | Decoy 비율 상한 준수 + 정상 도구(DevTools) 호환성 확인 |
+| **`G-4`** | Phase 4 종료 (`M4.0`~`M4.6`) | **`INV-T1~T4` 전 항목 통과**: 동기 큐 삽입 0·`finally` 로그·동기/비동기 예외 구분·콜백 재진입을 native/`runVm`/standalone 3자 비교. 3프리셋 × `async/await`+파이버+호핑+`perCallDecode` 체크섬 패리티 | 3프리셋 명령 수·크기 예산 통과 + 기능 OFF 경로 G-3 무회귀 + 벽시계는 `reports/m34-gates.json`, `perCallDecode` 비용은 `reports/m34-percall.json` | Decoy 비율 상한(`hardened ≤ 0.35`/opt-in `balanced ≤ 0.15`) + `passive` DevTools 호환성(`debugger` 0) + Lv.2 CSP 제외·`fallback-static` |
 | **`G-5`** | Phase 5 종료 | 대표 실전 알고리즘(SHA-256, RC4/AES, JSON 파서 등) 브라우저(Playwright/CSP strict) 검증 | Vite/Rollup 번들 통합 실측 통과 | Tier 1 회귀 코퍼스 최종 통과 + (선택) 자동 LLM 디옵퍼스케이터 평가 하네스 기준선 수립 |
 
 > **`G-0` 통과 (2026-12-01):** `vitest`·벤치 하네스·`oxc-parser` 스파이크가 모두 동작했다. 스파이크 결과는 `CUSTOM_SCOPE_PASS_REQUIRED`이며, Phase 1 첫 작업으로 `packages/core/src/ir/scope.ts`를 추가한다. `for (let)` 반복 바인딩 캡처 회귀는 `G-2`에서 검증한다.

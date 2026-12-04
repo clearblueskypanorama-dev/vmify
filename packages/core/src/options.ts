@@ -43,17 +43,24 @@ export interface ObfuscateOptions {
    * Rejected for `preset: 'fast'`, and `seal: true` requires `integrity: true`.
    */
   profile?: MeshProfileOverride;
-  /** Not implemented yet; passing `true` throws. */
+  /**
+   * Sync cooperative fiber interleaving with decoys (`M4.3`, `D32`).
+   * Not wired yet; passing `true` throws. Use `profile.fiberInterleaving`
+   * once `M4.3` lands.
+   */
   fiberInterleaving?: boolean;
-  /** Not implemented yet; passing `true` throws. */
+  /**
+   * Per-call key/LUT decode (`M4.4`, `D34`, opt-in only).
+   * Not wired yet; passing `true` throws.
+   */
   perCallDecode?: boolean;
-  /** Not implemented yet; passing `true` throws. */
+  /** Lv.2 `new Function` handler synthesis (`M4.5`, `D36`, opt-in). Not wired yet. */
   runtimeSynthesis?: boolean;
-  /** Not implemented yet; passing `true` throws. */
+  /** Allow an async hop before the first `await` (`M4.5`, `D37`, opt-in). Not wired yet. */
   allowPreludeHop?: boolean;
-  /** Not implemented yet; passing `true` throws. */
+  /** Trap response on tamper (`M4.5`, `D37`, opt-in). Not wired yet. */
   aggressiveTrap?: boolean;
-  /** Not implemented yet; passing `true` throws. */
+  /** Silent result degradation on tamper (`M4.5`, `D37`, opt-in). Not wired yet. */
   degradeOnTamper?: boolean;
 }
 
@@ -70,8 +77,18 @@ const UNIMPLEMENTED_OPTIONS = [
 /**
  * Rejects hardening knobs the compiler does not implement yet. Silently
  * ignoring one would let a caller believe protection is active.
+ *
+ * Phase 4 (`ADR-0008`, `M4.0`) keeps these rejected until their milestone
+ * wires behavior: `asyncMeshHopping` `M4.2`, `fiberInterleaving` `M4.3`,
+ * `perCallDecode` `M4.4`, and `runtimeSynthesis`/`allowPreludeHop`/
+ * `aggressiveTrap`/`degradeOnTamper` `M4.5`.
  */
 export function assertSupportedOptions(options: ObfuscateOptions): void {
+  if (options.aggressiveTrap === true && options.degradeOnTamper === true) {
+    throw new Error(
+      'vmify: "aggressiveTrap" and "degradeOnTamper" are mutually exclusive; pick one response tier',
+    );
+  }
   const requested = UNIMPLEMENTED_OPTIONS.filter((name) => options[name] === true);
   if (requested.length === 0) return;
   const list = requested.map((name) => `"${name}"`).join(', ');

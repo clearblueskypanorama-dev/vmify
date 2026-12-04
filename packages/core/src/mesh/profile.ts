@@ -21,6 +21,9 @@ export interface MeshChaosProfile {
   readonly budgetBytes: number;
 }
 
+/** Tamper response tier (`docs/ADR-0008`, `D37`); `passive` is the default. */
+export type TamperResponse = 'passive' | 'degrade' | 'trap';
+
 export interface MeshProfile {
   readonly engines: boolean;
   readonly pi: boolean;
@@ -33,11 +36,35 @@ export interface MeshProfile {
   readonly dynamicSuperops: boolean;
   readonly handlerMba: boolean;
   readonly mergedHandlers: boolean;
+  /** Post-`await` mesh-boundary handoff for async calls (`M4.2`). */
+  readonly asyncMeshHopping: boolean;
+  /** Handoffs allowed per call (`M4.2`); `0` keeps hopping off. */
+  readonly asyncHopBudget: number;
+  /** Sync cooperative fiber interleaving with decoys (`M4.3`). */
+  readonly fiberInterleaving: boolean;
+  /** VM instructions executed per fiber slice (`M4.3`). */
+  readonly fiberSliceBudget: number;
+  /** Decoy share of executed fiber steps (`M4.3`): hardened `0.35`, balanced opt-in `0.15`. */
+  readonly decoyRatio: number;
+  /** Per-call key/LUT decode (`M4.4`, opt-in). */
+  readonly perCallDecode: boolean;
+  /** Lv.2 `new Function` handler synthesis (`M4.5`, opt-in, CSP excluded). */
+  readonly runtimeSynthesis: boolean;
+  /** Permit an async hop before the first `await` (`M4.5`, opt-in). */
+  readonly allowPreludeHop: boolean;
+  /** Detection response tier (`M4.5`); `passive` by default. */
+  readonly tamperResponse: TamperResponse;
 }
 
 export type MeshProfileOverride = Omit<Partial<MeshProfile>, 'chaos'> & {
   readonly chaos?: Partial<MeshChaosProfile>;
 };
+
+/** Fiber slice size fixed for `M4.3`; small enough to interleave, large enough to amortize. */
+export const DEFAULT_FIBER_SLICE_BUDGET = 128;
+/** Decoy step share caps from `ADR-0004` / `ADR-0008` `D32`. */
+export const HARDENED_DECOY_RATIO = 0.35;
+export const BALANCED_DECOY_RATIO = 0.15;
 
 const BALANCED_ENGINES: readonly ChaosEngineName[] = [
   'braid',
@@ -72,6 +99,15 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dynamicSuperops: false,
     handlerMba: false,
     mergedHandlers: false,
+    asyncMeshHopping: false,
+    asyncHopBudget: 0,
+    fiberInterleaving: false,
+    fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
+    decoyRatio: 0,
+    perCallDecode: false,
+    runtimeSynthesis: false,
+    allowPreludeHop: false,
+    tamperResponse: 'passive',
   },
   balanced: {
     engines: true,
@@ -91,6 +127,15 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dynamicSuperops: true,
     handlerMba: false,
     mergedHandlers: false,
+    asyncMeshHopping: false,
+    asyncHopBudget: 0,
+    fiberInterleaving: false,
+    fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
+    decoyRatio: 0,
+    perCallDecode: false,
+    runtimeSynthesis: false,
+    allowPreludeHop: false,
+    tamperResponse: 'passive',
   },
   hardened: {
     engines: true,
@@ -110,6 +155,15 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dynamicSuperops: true,
     handlerMba: true,
     mergedHandlers: true,
+    asyncMeshHopping: false,
+    asyncHopBudget: 0,
+    fiberInterleaving: false,
+    fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
+    decoyRatio: 0,
+    perCallDecode: false,
+    runtimeSynthesis: false,
+    allowPreludeHop: false,
+    tamperResponse: 'passive',
   },
 };
 
@@ -123,7 +177,23 @@ const BOOLEAN_FIELDS = [
   'dynamicSuperops',
   'handlerMba',
   'mergedHandlers',
+  'asyncMeshHopping',
+  'fiberInterleaving',
+  'perCallDecode',
+  'runtimeSynthesis',
+  'allowPreludeHop',
 ] as const;
+
+type BooleanProfileField = (typeof BOOLEAN_FIELDS)[number];
+
+/** Phase 4 fields that stay rejected until their milestone supplies behavior. */
+const PHASE4_UNIMPLEMENTED: readonly (readonly [BooleanProfileField, string])[] = [
+  ['asyncMeshHopping', 'M4.2'],
+  ['fiberInterleaving', 'M4.3'],
+  ['perCallDecode', 'M4.4'],
+  ['runtimeSynthesis', 'M4.5'],
+  ['allowPreludeHop', 'M4.5'],
+];
 
 export function resolveMeshProfile(
   preset: ObfuscatePreset,
@@ -160,11 +230,24 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     dynamicSuperops: base.dynamicSuperops,
     handlerMba: base.handlerMba,
     mergedHandlers: base.mergedHandlers,
+    asyncMeshHopping: base.asyncMeshHopping,
+    asyncHopBudget: base.asyncHopBudget,
+    fiberInterleaving: base.fiberInterleaving,
+    fiberSliceBudget: base.fiberSliceBudget,
+    decoyRatio: base.decoyRatio,
+    perCallDecode: base.perCallDecode,
+    runtimeSynthesis: base.runtimeSynthesis,
+    allowPreludeHop: base.allowPreludeHop,
+    tamperResponse: base.tamperResponse,
   };
   for (const key of BOOLEAN_FIELDS) {
     const value = rest[key];
     if (value !== undefined) merged[key] = value;
   }
+  if (rest.asyncHopBudget !== undefined) merged.asyncHopBudget = rest.asyncHopBudget;
+  if (rest.fiberSliceBudget !== undefined) merged.fiberSliceBudget = rest.fiberSliceBudget;
+  if (rest.decoyRatio !== undefined) merged.decoyRatio = rest.decoyRatio;
+  if (rest.tamperResponse !== undefined) merged.tamperResponse = rest.tamperResponse;
   return {
     ...merged,
     chaos: {
@@ -196,6 +279,58 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   if ((profile.handlerMba || profile.mergedHandlers) && preset !== 'hardened') {
     throw new RangeError(
       'profile.handlerMba/mergedHandlers: true requires preset "hardened"',
+    );
+  }
+  if (!Number.isInteger(profile.asyncHopBudget) || profile.asyncHopBudget < 0) {
+    throw new RangeError('profile.asyncHopBudget must be a non-negative integer');
+  }
+  if (profile.asyncHopBudget > 0 && !profile.asyncMeshHopping) {
+    throw new RangeError('profile.asyncHopBudget > 0 requires profile.asyncMeshHopping: true');
+  }
+  if (!Number.isInteger(profile.fiberSliceBudget) || profile.fiberSliceBudget < 1) {
+    throw new RangeError('profile.fiberSliceBudget must be a positive integer');
+  }
+  if (
+    typeof profile.decoyRatio !== 'number' ||
+    !Number.isFinite(profile.decoyRatio) ||
+    profile.decoyRatio < 0 ||
+    profile.decoyRatio > HARDENED_DECOY_RATIO
+  ) {
+    throw new RangeError(
+      `profile.decoyRatio must be within 0..${String(HARDENED_DECOY_RATIO)}`,
+    );
+  }
+  if (profile.decoyRatio > 0 && !profile.fiberInterleaving) {
+    throw new RangeError('profile.decoyRatio > 0 requires profile.fiberInterleaving: true');
+  }
+  if (preset !== 'hardened' && profile.decoyRatio > BALANCED_DECOY_RATIO) {
+    throw new RangeError(
+      `profile.decoyRatio must be <= ${String(BALANCED_DECOY_RATIO)} outside preset "hardened"`,
+    );
+  }
+  if (
+    profile.tamperResponse !== 'passive' &&
+    profile.tamperResponse !== 'degrade' &&
+    profile.tamperResponse !== 'trap'
+  ) {
+    throw new RangeError('profile.tamperResponse must be "passive", "degrade" or "trap"');
+  }
+  if (profile.tamperResponse !== 'passive' && preset !== 'hardened') {
+    throw new RangeError('profile.tamperResponse: "degrade"|"trap" requires preset "hardened"');
+  }
+  if (profile.allowPreludeHop && !profile.asyncMeshHopping) {
+    throw new RangeError(
+      'profile.allowPreludeHop: true requires profile.asyncMeshHopping: true',
+    );
+  }
+  for (const [field, milestone] of PHASE4_UNIMPLEMENTED) {
+    if (profile[field]) {
+      throw new RangeError(`profile.${field}: true is not implemented until ${milestone}`);
+    }
+  }
+  if (profile.tamperResponse !== 'passive') {
+    throw new RangeError(
+      `profile.tamperResponse: "${profile.tamperResponse}" is not implemented until M4.5`,
     );
   }
 

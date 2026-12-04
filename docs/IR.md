@@ -590,6 +590,33 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ---
 
+### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0` 설계 확정, `D32`~`D38`)
+
+> **상태**: `M4.0` 설계·프로필 배선 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
+
+1. **`M4.0` 프로필 스키마 (`MeshProfile`)**:
+   - `asyncMeshHopping: boolean`, `asyncHopBudget: number` (`M4.2`), `fiberInterleaving: boolean`, `fiberSliceBudget: number`, `decoyRatio: number` (`M4.3`), `perCallDecode: boolean` (`M4.4`), `runtimeSynthesis: boolean`, `allowPreludeHop: boolean`, `tamperResponse: 'passive' | 'degrade' | 'trap'` (`M4.5`).
+   - `M4.0` 기본값은 모든 프리셋에서 `false`/`0`/`128`/`'passive'`다. 동작이 아직 없는 필드를 `profile`로 켜면 `RangeError`가 마일스톤(`M4.2`~`M4.5`)을 명시해 거부한다.
+   - **wire v5 불변**: 파이버·호핑·per-call key는 `CallFrame` 런타임 상태이며 와이어 필드가 아니다. 새 ISA opcode도 추가하지 않는다.
+2. **`M4.1` `AWAIT`/`finally` 계약 (`INV-T1~T4`)**:
+   - `AWAIT`는 `frame.pc = resumePc`로 정지하고, rejection은 `awaitPc`로 재개해 같은 프레임의 `try/catch`가 관측한다. settle 시 `CallFrame.slots[dst]` 기록과 `finallyStack`/`abruptKind` 전이는 네이티브와 동일해야 한다.
+   - 마이크로태스크 삽입 지점·순서, `finally` 로그, 동기 throw vs async rejection, 콜백 재진입(`Array.prototype.map`, getter, `Promise.all`)을 native/`runVm`/standalone 3자 비교로 고정한다.
+3. **`M4.2` 비동기 메쉬 호핑 (Mode B)**:
+   - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 async 호출을 다음 노드로 핸드오프한다. 첫 `await` 이전 hop은 금지하고, `allowPreludeHop` 명시 시에만 예외를 둔다.
+   - 핸드오프 수단은 시드 교차 선택이며, 호출당 `asyncHopBudget`을 넘지 않는다. 핫 루프 내부 hop은 0건이어야 한다.
+4. **`M4.3` 동기 파이버 + Decoy**:
+   - `fiberSliceBudget`(기본 `128` VM 명령) 단위로 safe point에서 양보한다. 핫 루프·`abruptKind !== NONE`·비어 있지 않은 `finallyStack`에서는 양보하지 않는다.
+   - maintenance fiber(에폭 키 갱신·무결성)와 decoy fiber(전용 scratch 순수 `Int32`)를 business slice 사이에 삽입한다. `decoyRatio` 상한은 `hardened 0.35`/opt-in `balanced 0.15`/`fast 0`이다.
+5. **`M4.4` `perCallDecode` + epoch refCount**:
+   - `perCallKey = KDF(epochKey, fnId, callSeq)`를 `CallFrame.perCallKey`에 저장하고, 디코드 LUT는 프레임 로컬에만 둔다.
+   - `EpochState.refCount`가 `0`일 때만 LUT를 `fill(0)`하며, `NodePool`의 pinned `node.code`는 건드리지 않는다. settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.
+6. **`M4.5` Opt-in 하드닝**:
+   - Lv.2 `runtimeSynthesis`는 세션/에폭당 1회 `new Function` 조립, CSP 기본 경로 제외, 차단 시 `fallback-static` 메타데이터 폴백.
+   - `aggressiveTrap`/`degradeOnTamper`는 `passive` 기본에서 분리된 opt-in이며 상호 배타다. `passive` 방출 코드에는 `debugger`·무한 루프가 없어야 한다.
+7. **`G-4` 검증**: 3프리셋 × `INV-T1~T4`, standalone 체크섬 패리티, 명령 수·크기 예산, decoy 비율 상한, `passive` DevTools 호환성, `reports/m34-gates.json`·`reports/m34-percall.json`을 [BENCH_GATES.md](./BENCH_GATES.md) §3.7·§4에서 판정한다.
+
+---
+
 ## 5. `VmBackend` 플러그인 인터페이스 계약
 
 ### 5.1 백엔드 ISA 정의와 구조 검증

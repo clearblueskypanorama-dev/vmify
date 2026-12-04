@@ -160,6 +160,65 @@ describe('MeshProfile validation (M3.0)', () => {
   });
 });
 
+describe('MeshProfile Phase 4 defaults (M4.0)', () => {
+  it('keeps Phase 4 features off until their milestone wires behavior', () => {
+    for (const preset of ['fast', 'balanced', 'hardened'] as const) {
+      expect(MESH_PROFILES[preset]).toMatchObject({
+        asyncMeshHopping: false,
+        asyncHopBudget: 0,
+        fiberInterleaving: false,
+        fiberSliceBudget: 128,
+        decoyRatio: 0,
+        perCallDecode: false,
+        runtimeSynthesis: false,
+        allowPreludeHop: false,
+        tamperResponse: 'passive',
+      });
+    }
+  });
+
+  it('records the Phase 4 fields in metadata', () => {
+    const output = obfuscate(SOURCE, { preset: 'hardened', seed: 1 });
+    expect(output.metadata.profile).toEqual(resolveMeshProfile('hardened'));
+  });
+
+  it('rejects Phase 4 features until their milestone lands', () => {
+    expect(() => resolveMeshProfile('hardened', { asyncMeshHopping: true })).toThrow(/M4\.2/);
+    expect(() => resolveMeshProfile('hardened', { fiberInterleaving: true })).toThrow(/M4\.3/);
+    expect(() => resolveMeshProfile('hardened', { perCallDecode: true })).toThrow(/M4\.4/);
+    expect(() => resolveMeshProfile('hardened', { runtimeSynthesis: true })).toThrow(/M4\.5/);
+    expect(() => resolveMeshProfile('hardened', { tamperResponse: 'trap' })).toThrow(/M4\.5/);
+    expect(() => resolveMeshProfile('hardened', { tamperResponse: 'degrade' })).toThrow(/M4\.5/);
+  });
+
+  it('validates Phase 4 budgets, caps and couplings before the milestone gate', () => {
+    expect(() => resolveMeshProfile('hardened', { asyncHopBudget: 4 })).toThrow(
+      /asyncMeshHopping/,
+    );
+    expect(() => resolveMeshProfile('hardened', { fiberSliceBudget: 0 })).toThrow(
+      /positive integer/,
+    );
+    expect(() =>
+      resolveMeshProfile('hardened', { fiberInterleaving: true, decoyRatio: 0.4 }),
+    ).toThrow(/0\.35/);
+    expect(() =>
+      resolveMeshProfile('balanced', { fiberInterleaving: true, decoyRatio: 0.2 }),
+    ).toThrow(/0\.15/);
+    expect(() => resolveMeshProfile('hardened', { decoyRatio: 0.1 })).toThrow(
+      /fiberInterleaving/,
+    );
+    expect(() => resolveMeshProfile('hardened', { allowPreludeHop: true })).toThrow(
+      /asyncMeshHopping/,
+    );
+    expect(() =>
+      resolveMeshProfile('balanced', { tamperResponse: 'trap' }),
+    ).toThrow(/preset "hardened"/);
+    expect(() =>
+      resolveMeshProfile('hardened', { tamperResponse: 'loud' as never }),
+    ).toThrow(/passive/);
+  });
+});
+
 describe('MeshProfile synthesis (M3.0)', () => {
   it('changes the output when a pass is disabled but stays executable', () => {
     const base = obfuscate(SOURCE, {

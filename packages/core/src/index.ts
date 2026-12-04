@@ -16,6 +16,7 @@ export type {
   MeshChaosProfile,
   MeshProfile,
   MeshProfileOverride,
+  TamperResponse,
 } from './mesh/profile.js';
 export type {
   PreparedConstant,

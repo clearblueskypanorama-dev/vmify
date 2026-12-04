@@ -53,6 +53,5 @@ export function emitPerCallSupport(policy: PerCallPolicy): string[] {
     '    f.ep = void 0; _EP.n--; _PS.refCount = _EP.n;',
     '    if (_EP.n === 0) { for (let i = 0; i < _EP.l.length; i++) _EP.l[i].fill(0); _EP.l.length = 0; _PS.activeLuts = 0; _PS.wipes++; }',
     '  };',
-    '  const _xr = (fs) => { while (fs.length > 0) _xl(fs.pop()); };',
   ];
 }

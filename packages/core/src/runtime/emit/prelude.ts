@@ -39,10 +39,10 @@ export function emitPrelude(
     if (hasAsync) {
       lines.push('      if (fn.a) return _sa(m.ctx, m.id, a, m.cells, ct, m.hm);');
     }
-    if (features.hasNodePool) {
+    if (features.hasNodePool || perCall) {
       lines.push('      const ex = { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null };');
       lines.push(
-        `      try { return _dr(m.ctx, ex).v; } catch (e) { _re(ex.fs);${perCall ? ' _xr(ex.fs);' : ''} throw e; }`,
+        '      try { return _dr(m.ctx, ex).v; } catch (e) { _rel(ex.fs); throw e; }',
       );
     } else {
       lines.push('      const o = _dr(m.ctx, { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null });');

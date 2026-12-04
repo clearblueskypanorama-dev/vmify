@@ -57,6 +57,5 @@ export function emitNodePoolSupport(maxResidentNodes: number): string[] {
     '    _ms.call(_np, key, [code, 1]);',
     '    return code;',
     '  };',
-    '  const _re = (fs) => { while (fs.length > 0) { const f = fs.pop(); _nr(f.fid, f.nd); } };',
   ];
 }

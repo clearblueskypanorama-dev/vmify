@@ -172,21 +172,25 @@ describe('merged handlers (M3.3b)', () => {
   });
 
   it('keeps one case label per physical id in a shared block and preserves MBA', () => {
-    const plain = formatMergedArm([Op.ADD_I32, Op.SUB_I32], (op) => op + 100);
+    const plain = formatMergedArm([Op.ADD_I32, Op.SUB_I32], (op) => op + 100, false);
     expect(plain.startsWith('case 102: case 103:')).toBe(true);
     expect(plain).toContain('_p === 102');
     expect(plain).toContain('pc += 4');
 
-    const withMba = formatMergedArm([Op.ADD_I32, Op.SUB_I32], (op) => op + 100, {
+    const withMba = formatMergedArm([Op.ADD_I32, Op.SUB_I32], (op) => op + 100, false, {
       enabled: true,
       seed: 1,
     });
     expect(withMba).not.toBe(plain);
     expect(withMba).toContain('typeof _x === "number"');
 
-    const wkArm = formatMergedArm([Op.CONST, Op.LOAD_GLOBAL], (op) => op + 200);
+    const wkArm = formatMergedArm([Op.CONST, Op.LOAD_GLOBAL], (op) => op + 200, false);
     expect(wkArm).toContain('pc += 3');
     expect(wkArm).toContain('_lg(ctx, k[_a])');
+
+    const perCallArm = formatMergedArm([Op.CONST, Op.LOAD_GLOBAL], (op) => op + 200, true);
+    expect(perCallArm).toContain('_ck(f, _a)');
+    expect(perCallArm).not.toContain('k[_a]');
   });
 
   it('emits fallthrough merged arms in real hardened output and preserves semantics', () => {

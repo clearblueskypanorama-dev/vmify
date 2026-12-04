@@ -100,7 +100,12 @@ export function selectMergeGroups(
   return groups;
 }
 
-function mergedExpression(op: number, signature: string, mba?: MbaOptions): string {
+function mergedExpression(
+  op: number,
+  signature: string,
+  perCall: boolean,
+  mba?: MbaOptions,
+): string {
   if (signature === 'W,R,R') {
     const int32 = int32Expression(op, '_x', '_y', mba);
     if (int32 !== undefined) return int32;
@@ -146,13 +151,14 @@ function mergedExpression(op: number, signature: string, mba?: MbaOptions): stri
         break;
     }
   } else if (signature === 'W,C') {
+    const at = perCall ? '_ck(f, _a)' : 'k[_a]';
     switch (op) {
       case Op.CONST:
-        return 'k[_a]';
+        return at;
       case Op.LOAD_GLOBAL:
-        return '_lg(ctx, k[_a])';
+        return `_lg(ctx, ${at})`;
       case Op.TYPEOF_GLOBAL:
-        return '_tg(ctx, k[_a])';
+        return `_tg(ctx, ${at})`;
       default:
         break;
     }
@@ -175,6 +181,7 @@ function mergedExpression(op: number, signature: string, mba?: MbaOptions): stri
 export function formatMergedArm(
   group: readonly number[],
   physicalOf: (logical: number) => number,
+  perCall: boolean,
   mba?: MbaOptions,
 ): string {
   const firstDef = definitionOf(group[0]!);
@@ -183,7 +190,7 @@ export function formatMergedArm(
   }
   const signature = firstDef.operands.join(',');
   const labels = group.map((op) => `case ${String(physicalOf(op))}:`).join(' ');
-  const expressions = group.map((op) => mergedExpression(op, signature, mba));
+  const expressions = group.map((op) => mergedExpression(op, signature, perCall, mba));
   let value = expressions[expressions.length - 1]!;
   for (let index = expressions.length - 2; index >= 0; index--) {
     value = `_p === ${String(physicalOf(group[index]!))} ? ${expressions[index]!} : ${value}`;

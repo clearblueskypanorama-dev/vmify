@@ -166,12 +166,8 @@ export function emitAsyncSupport(
 ): string[] {
   if (!features.hasAsync) return [];
   const pool = features.hasNodePool;
-  const release = (expr: string): string => {
-    const parts: string[] = [];
-    if (pool) parts.push(`_re(${expr});`);
-    if (perCall !== undefined) parts.push(`_xr(${expr});`);
-    return parts.length === 0 ? '' : `${parts.join(' ')} `;
-  };
+  const release = (expr: string): string =>
+    pool || perCall !== undefined ? `_rel(${expr}); ` : '';
   const hopBranch =
     hops === undefined
       ? ''
@@ -215,7 +211,7 @@ export function emitAsyncSupport(
     '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
     '    if (r.f.fn.n !== void 0) r.f.c = _ne(r.f.fid, r.f.nd);',
     '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
-    '    catch (e) { _re(r.fs); r.cap.rj(e); }',
+    `    catch (e) { ${release('r.fs')}r.cap.rj(e); }`,
     '  };',
     ...(hops === undefined
       ? []
@@ -223,7 +219,7 @@ export function emitAsyncSupport(
           '  const _hr = (ctx, r) => {',
           '    if (r.f.fn.n !== void 0) r.f.c = _ne(r.f.fid, r.f.nd);',
           '    try { const o = _dr(ctx, { fs: r.fs, cap: r.cap }); if (o.k === 2) _sr(ctx, o.r); }',
-          '    catch (e) { _re(r.fs); r.cap.rj(e); }',
+          `    catch (e) { ${release('r.fs')}r.cap.rj(e); }`,
           '  };',
         ]),
     '  const _sa = (ctx, id, a, cells, tv, hm) => {',
@@ -231,7 +227,7 @@ export function emitAsyncSupport(
     '    const cap = { p, rs, rj };',
     '    const ex = { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap };',
     '    try { const o = _dr(ctx, ex); if (o.k === 2) _sr(ctx, o.r); }',
-    '    catch (e) { _re(ex.fs); rj(e); }',
+    `    catch (e) { ${release('ex.fs')}rj(e); }`,
     '    return p;',
     '  };',
   ];
@@ -253,16 +249,12 @@ export function emitEntryPoint(
   if (features.hasAsync) {
     lines.push('    if (_P[id].a) return _sa(ctx, id, args, [], tv, void 0);');
   }
-  const release = (expr: string): string => {
-    const parts: string[] = [];
-    if (features.hasNodePool) parts.push(`_re(${expr});`);
-    if (perCall !== undefined) parts.push(`_xr(${expr});`);
-    return parts.length === 0 ? '' : `${parts.join(' ')} `;
-  };
+  const release = (expr: string): string =>
+    features.hasNodePool || perCall !== undefined ? `_rel(${expr}); ` : '';
   if (features.hasNodePool) {
     lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
     if (!wrapped) {
-      lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
+      lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _rel(ex.fs); throw e; }');
     } else {
       const stats = fiber === undefined ? '' : ' _R.f = ex.f;';
       lines.push(
@@ -273,9 +265,16 @@ export function emitEntryPoint(
     lines.push('    return _dr(ctx, { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null }).v;');
   } else {
     lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
-    lines.push('    const o = _dr(ctx, ex);');
-    if (fiber !== undefined) lines.push('    _R.f = ex.f;');
-    lines.push('    return o.v;');
+    if (perCall !== undefined) {
+      const stats = fiber === undefined ? '' : ' _R.f = ex.f;';
+      lines.push(
+        `    try { const o = _dr(ctx, ex);${stats} return o.v; } catch (e) { _rel(ex.fs); throw e; }`,
+      );
+    } else {
+      lines.push('    const o = _dr(ctx, ex);');
+      if (fiber !== undefined) lines.push('    _R.f = ex.f;');
+      lines.push('    return o.v;');
+    }
   }
   lines.push('  };');
   if (fiber !== undefined) {

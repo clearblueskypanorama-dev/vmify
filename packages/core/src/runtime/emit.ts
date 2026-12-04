@@ -213,6 +213,15 @@ export function emitStandaloneRuntime(
       ...emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),
     );
   }
+  if (features.hasNodePool || perCall !== undefined) {
+    // One destructive release path: pop each frame once and run every per-frame
+    // cleanup in a fixed order. Callers must use `_rel`, never `_re`/`_xr`.
+    lines.push(
+      `  const _rel = (fs) => { while (fs.length > 0) { const f = fs.pop();${
+        perCall === undefined ? '' : ' _xl(f);'
+      }${features.hasNodePool ? ' _nr(f.fid, f.nd);' : ''} } };`,
+    );
+  }
   lines.push(...emitIntegritySupport(features, options.tamper));
   if (synthesis !== undefined) lines.push(...emitSynthesisSupport(synthesis));
   lines.push(...emitPrelude(features, options.envBridge === true, perCall !== undefined));
@@ -302,7 +311,9 @@ function collectEngineCases(
       const arms = ordered
         .filter((opcode) => !merged.has(opcode))
         .map((opcode) => formatOpcodeArm(physicalOf(opcode), bodies.get(opcode)!));
-      for (const group of groups) arms.push(formatMergedArm(group, physicalOf, mba));
+      for (const group of groups) {
+        arms.push(formatMergedArm(group, physicalOf, perCall !== undefined, mba));
+      }
       arms.push(...buildSuperopArms(superops, opcodes, physicalOf));
       if (map !== undefined) shuffle(arms, deriveSubSeed(seed, `arm-layout:${String(id)}`));
       return { id, arms };

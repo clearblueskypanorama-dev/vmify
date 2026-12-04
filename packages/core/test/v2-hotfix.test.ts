@@ -1,0 +1,145 @@
+import { parseSync } from 'oxc-parser';
+import { describe, expect, it } from 'vitest';
+import { compileMeshModule, type MeshCompileOptions } from '../src/backends/register.js';
+import { lowerProgram } from '../src/ir/lower.js';
+import { deriveSubSeed } from '../src/mutation/seed.js';
+import { emitStandaloneRuntime } from '../src/runtime/emit.js';
+import { sealProgramNodes } from '../src/runtime/pool.js';
+import type { PerCallPolicy, PerCallStats, VmProgram } from '../src/runtime/types.js';
+
+/**
+ * `V2-0` safety net for the two defects confirmed before the v2 rewrite.
+ *
+ * 1. Merged `W,C` arms ignored per-call decoding and leaked mask objects.
+ * 2. `_re`/`_xr` both popped the frame stack, so epoch cleanup never ran twice.
+ */
+
+const MESH: MeshCompileOptions = {
+  nodeCount: 1,
+  archetypes: false,
+  engines: true,
+  pi: true,
+  integrity: true,
+  seed: 1,
+};
+
+/** A loop plus trailing code gives the partitioner two regions to seal. */
+const SEALED_MESH: MeshCompileOptions = { ...MESH, nodeCount: 4 };
+
+const POLICY: PerCallPolicy = {
+  epochKey: deriveSubSeed(1, 'percall'),
+  mode: 'utf16',
+};
+
+function lower(code: string) {
+  const parsed = parseSync('v2-hotfix.mjs', code, { sourceType: 'module', preserveParens: false });
+  if (parsed.errors.length > 0) {
+    throw new Error(`fixture does not parse: ${parsed.errors[0]?.message}`);
+  }
+  return lowerProgram(parsed.program, { sourceType: 'module' }).module;
+}
+
+function makeSandbox(): Record<string, unknown> {
+  const sandbox = Object.create(globalThis) as Record<string, unknown>;
+  sandbox.out = undefined;
+  sandbox.__done = undefined;
+  return sandbox;
+}
+
+function hasSealedNode(program: VmProgram): boolean {
+  return program.functions.some((fn) => fn.nodes?.some((node) => node.sealed === true) === true);
+}
+
+interface EmittedRunner {
+  (id: number, args: unknown[], thisValue: unknown, env?: unknown): unknown;
+  perCallStats: () => PerCallStats;
+}
+
+function emit(program: VmProgram, mergedHandlers: boolean): EmittedRunner {
+  const code = emitStandaloneRuntime(program, {
+    runtimeFnName: '__v2_hotfix_run',
+    stringBlinding: POLICY.mode,
+    perCall: POLICY,
+    mergedHandlers,
+  });
+  const factory = new Function(`${code}\nreturn __v2_hotfix_run;`) as () => EmittedRunner;
+  return factory();
+}
+
+describe('v2 hotfix safety net (V2-0)', () => {
+  it('decodes merged W,C constants under per-call decoding', () => {
+    const code = `
+      function f() {
+        const s = "alpha";
+        return s + shared + typeof other;
+      }
+      out = f();
+    `;
+    const runner = emit(compileMeshModule(lower(code), MESH), true);
+    const globals = makeSandbox();
+    globals.shared = '-omega';
+    globals.other = 1;
+
+    runner(0, [], undefined, globals);
+
+    expect(globals.out).toBe('alpha-omeganumber');
+    expect(runner.perCallStats().refCount).toBe(0);
+    expect(runner.perCallStats().activeLuts).toBe(0);
+  });
+
+  it('releases the epoch when a sealed sync entry throws', () => {
+    const code = `
+      function boom(n) {
+        let total = 0;
+        for (let i = 0; i < n; i++) total += i;
+        const s = "boom-string";
+        throw new Error(s + total);
+      }
+      boom(3);
+    `;
+    const program = sealProgramNodes(compileMeshModule(lower(code), SEALED_MESH));
+    expect(hasSealedNode(program)).toBe(true);
+    const runner = emit(program, false);
+
+    expect(() => runner(0, [], undefined, makeSandbox())).toThrow('boom-string3');
+    expect(runner.perCallStats().refCount).toBe(0);
+    expect(runner.perCallStats().activeLuts).toBe(0);
+  });
+
+  it('releases the epoch when an unsealed sync entry throws', () => {
+    const code = `
+      function boom() {
+        const s = "plain-boom";
+        throw new Error(s);
+      }
+      boom();
+    `;
+    const runner = emit(compileMeshModule(lower(code), MESH), false);
+
+    expect(() => runner(0, [], undefined, makeSandbox())).toThrow('plain-boom');
+    expect(runner.perCallStats().refCount).toBe(0);
+    expect(runner.perCallStats().activeLuts).toBe(0);
+  });
+
+  it('releases the epoch when a sealed async entry rejects', async () => {
+    const code = `
+      async function boom(n) {
+        let total = 0;
+        for (let i = 0; i < n; i++) total += i;
+        const s = "async-boom";
+        throw new Error(s + total);
+      }
+      __done = boom(4);
+    `;
+    const program = sealProgramNodes(compileMeshModule(lower(code), SEALED_MESH));
+    expect(hasSealedNode(program)).toBe(true);
+    const runner = emit(program, false);
+    const globals = makeSandbox();
+
+    runner(0, [], undefined, globals);
+
+    await expect(globals.__done as Promise<unknown>).rejects.toThrow('async-boom6');
+    expect(runner.perCallStats().refCount).toBe(0);
+    expect(runner.perCallStats().activeLuts).toBe(0);
+  });
+});

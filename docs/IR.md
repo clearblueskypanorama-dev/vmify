@@ -691,7 +691,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.21 v2 JsAst register 런타임 이미터 (`V2-3b-1`)
 
-> **상태**: 구현 완료(2026-12-04). 단일 노드 logical 프로그램의 `fast` 런타임을 JsAst로 방출한다. mesh·병합 핸들러·동적 슈퍼오퍼·per-call·pool·integrity·MBA는 `V2-3b-2`다.
+> **상태**: 구현 완료(2026-12-04). 단일 노드 logical 프로그램의 `fast` 런타임을 JsAst로 방출한다. mesh·병합 핸들러·동적 슈퍼오퍼·per-call·pool·integrity·MBA는 `V2-4`/`V2-5`다.
 
 1. **`arch/register/emitter.ts`**: `VmProgram` 하나를 자립 실행 IIFE로 방출한다.
    - 함수 테이블(`Uint16Array` 코드, 상수 풀, 슬롯/파라미터 수, 캡처 슬롯, 블록/핸들러, async/arrow 플래그)을 JsAst 리터럴로 만든다.
@@ -699,13 +699,31 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - async는 `_sa`(Promise + capability), `_sr`(settle), `_ra`(resume)로 처리한다. `_dr`의 `pt` 인자가 재개 시 던져야 할 값을 나른다.
    - `_cc` 클로저 래퍼는 `new.target` 대신 `this instanceof f`로 생성자 호출을 거부한다(단일 노드 런타임 한정).
 2. **`codec/runtime-helpers.ts`**: `_T`(TDZ), `_M`/`_gm`/`_cc`(클로저), `_ca`/`_cp`/`_ar`/`_or`(arguments/spread/rest), `_tp`/`_tn`/`_sn`(ToPrimitive/ToNumeric), `_lg`/`_sg`/`_tg`(전역/`env`), `_bi`/`_ha`(핸들러 탐색), `_Cls`/`_ic`/`_sb`(클래스)를 JsAst로 만든다. 문자열 연결 대신 `JsStmt`/`JsExpr` 트리를 반환한다.
-3. **`arch/register/legacy-arms.ts`**: 전환 브리지다. 레거시 `buildOpcodeArmMap`의 스칼라 핸들러 바디를 `oxc-parser`로 한 번 파싱해 `JsAst`로 변환한다. 핸들러 의미가 레거시와 어긋나지 않게 하기 위한 `V2-3b-1` 한정 장치이며, `V2-3b-2`/`V2-6`에서 네이티브 JsAst 핸들러로 교체하고 이 파일을 삭제한다. 변환기는 `_`로 시작하는 미매핑 이름을 만나면 즉시 오류를 낸다.
+3. **`arch/register/legacy-arms.ts`**: 전환 브리지다. 레거시 `buildOpcodeArmMap`의 스칼라 핸들러 바디를 `oxc-parser`로 한 번 파싱해 `JsAst`로 변환한다. 핸들러 의미가 레거시와 어긋나지 않게 하기 위한 `V2-3b-1` 한정 장치이며, `V2-4`/`V2-6`에서 네이티브 JsAst 핸들러로 교체하고 이 파일을 삭제한다. 변환기는 `_`로 시작하는 미매핑 이름을 만나면 즉시 오류를 낸다.
 4. **지원 범위**: logical opcode, 단일 노드, full-mode `env`(전역 읽기/쓰기), async, class, closure, 예외, arguments/rest/spread를 지원한다. 다음은 명시적으로 거부한다.
    - `MESH_JUMP`/`CHAOS_JUMP`, `VmFunction.nodes`, `chaos`, sealed/digest/permutation/engine
    - dynamic superop, 병합 핸들러, handler MBA, per-call LUT, node pool, integrity
    - selective의 strict `env` 상수 쓰기(`Assignment to constant variable`)는 `V2-3b-2`에서 `envBridge` 경로로 추가한다.
 5. **결정론**: 심볼 아레나는 시드 0으로 고정되고, 함수/케이스/헬퍼 순서는 프로그램 순서를 따른다. 같은 프로그램은 같은 소스를 만든다. 출력은 `eval`/`new Function`을 포함하지 않는다.
 6. **검증**: 31개 차분 픽스처(스칼라·분기·루프·클로저·클래스·상속·async·rest/spread·switch·labeled continue·bigint)가 `runVm`과 `ir/oracle`에 대해 같은 `out`을 낸다. 출력은 `oxc-parser`로 재파싱해 오류 0건을 확인한다.
+
+### 4.22 `fast` v2 end-to-end (`V2-3b-2`)
+
+> **상태**: 구현 완료(2026-12-04). `fast` literal 출력이 v2 그래프 → register 컴파일러 → JsAst 이미터 경로로 이동했다. `balanced`/`hardened`와 모든 `packed` 출력은 `V2-4`/`V2-5`까지 v1 경로를 유지한다.
+
+1. **`pipeline/presets.ts`**: 빌드 방식만 결정하는 선언형 레시피다. `mesh/profile.ts`가 기능을 정하고 이 표가 파이프라인을 정한다.
+   - `fast` 레시피: `nodeCount: 1`, 정적 `fuse: true`, `dynamicSuperops: false`. 병합 핸들러·MBA·seal·chaos는 `mesh/profile.ts`가 `fast`에서 이미 꺼 두므로 레시피가 다시 선언하지 않는다.
+   - `v2PipelineRecipe(preset, packaging)`는 `fast` + `literal`에서만 레시피를 돌려준다. `packed` 페이로드는 v1 코덱에 남는다.
+   - `PIPELINE_VERSION`은 컷오버 롤백 스위치다. `1`이면 모든 요청이 v1 경로로 돌아간다.
+   - `fast`의 `nodeCount` 옵션은 범위 검사만 하고 레시피가 항상 1을 쓴다. 공개 동작을 바꾸지 않기 위한 호환 처리다.
+2. **`prepared.ts` 배선**
+   - `compileForPreset`은 레시피가 있으면 `partitionModule` → `compileRegisterModule`을 쓰고, 없으면 기존 `compileModule`/`compileMeshModule`을 쓴다. 결과에 `pipelineVersion`을 함께 돌려준다.
+   - `emitRuntime`은 `pipelineVersion === 2`이면 `emitRegisterRuntime`으로 위임한다. seal/pack/remap/per-call/fiber/chaos는 이 경로에서 실행되지 않는다.
+   - `metadata.pipelineVersion`은 실제로 사용한 파이프라인(`'legacy'` 또는 `'v2'`)을 기록한다. selective 대상이 없어 런타임을 만들지 않아도 요청 기준으로 기록한다.
+3. **selective `envBridge`**: `synthesizeFromIR`이 `capturedOuter.length > 0`일 때 `emitRegisterRuntime({ envBridge: true })`를 전달한다. `buildGlobalHelpers`는 이 모드에서 `Reflect.set(env, …)` 실패를 항상 `TypeError("Assignment to constant variable.")`로 바꾼다(레거시 `envBridge`와 동일).
+4. **프렐류드 tree-shaking**: 이미터는 선택된 arm과 dispatcher catch 경로가 실제로 이름으로 참조한 헬퍼 그룹만 출력한다. 이름 해석은 계속 전체 `helperMap`을 쓰므로 심볼 번호가 밀리지 않고, 사용하지 않는 그룹(TDZ·클로저·인자·숫자·전역·클래스)은 바이트에서 빠진다. 핸들러 탐색(`_bi`/`_ha`)은 예외 되던지기 경로 때문에 항상 포함한다.
+5. **출력 기준선**: v2 `fast` literal은 v1 바이트와 무관하다. 크기 예산(min+gzip `fast` ≤ 5 KiB)과 실행 결정론으로 판정하고, v1 `packed` 해시만 그대로 고정한다.
+6. **검증**: `register-emitter`의 31개 차분 픽스처에 9개 `obfuscate(fast)` full-mode end-to-end 픽스처를 더했다. selective `fast`는 `selective`, `env-bridge`, `preset-mesh`, `prepared`, `obfuscate` G-1 체크섬, `size-gate`가 함께 검증한다.
 
 ---
 

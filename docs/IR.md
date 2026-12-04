@@ -858,6 +858,25 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 5. **경계**: `hardened` 프로필의 `boundaryEntanglement`만 이 경로를 켠다. `balanced`/`fast`는 후보 탐색과 재컴파일을 하지 않는다.
 6. **검증**: `register-entangle`이 cold cross-node `ADD_I32`를 engine 4 tail로 옮기고, 논리 VM·물리 VM·방출 런타임이 같은 값을 내며, 같은 seed에서 결정론적인지 검사한다.
 
+### 4.31 런타임 수명주기 (`V2-5c`)
+
+> **상태**: 구현 완료(2026-12-04). v2 이미터가 per-call LUT, async mesh hop, fiber slice를 옵션으로 지원한다. 공개 `hardened` 컷오버는 `V2-5d`다.
+
+1. **per-call LUT (`perCall`)**
+   - literal은 `_bs`가 decode 대신 `{z:1, m, b}` record를 돌려주고, packed decoder는 `perCall=true`로 같은 record를 보존한다.
+   - frame은 `pk`/`pl`/`pn`/`ep`를 들고, `_ck(f, i)`가 노드별 LUT를 지연 생성한다.
+   - `_mf`가 epoch에 frame을 등록하고, `RET`/unwind/async 취소가 `_xl(f)`로 LUT와 epoch 참조를 해제한다. `perCallStats()`는 종료 시 `refCount 0`·`activeLuts 0`을 확인하는 진단이다.
+2. **async mesh hop (`asyncHops`)**
+   - `AWAIT`가 `f.aw`를 세우고, `MESH_JUMP`/`CHAOS_JUMP`가 `ex.cap`·async frame·hop 예산·미방문 target 조건을 만족하면 `{k:2, r:{fs, f, hk:1, mc, cap}}`를 돌려준다.
+   - `_sr`이 `hk`를 보면 `queueMicrotask` 또는 `Promise.resolve().then`으로 `_hr`을 예약하고, `_hr`이 같은 frame/node에서 dispatcher를 재개한다.
+   - `allowPrelude`가 꺼져 있으면 첫 `await` 전에는 hop하지 않는다. `vn` bitmask로 노드 재방문 hop을 막는다.
+3. **fiber slice (`fiber`)**
+   - 디스패처가 명령마다 `fiberLeft`를 줄이고, `MESH_JUMP`/`CHAOS_JUMP`의 노드 전환 뒤 예산이 소진되면 `_fs(ex, budget - left)`를 호출한다.
+   - async frame(`f.fn.a`)은 슬라이스하지 않고, 핸들러 범위 안이면 `_bi`/`_ha`로 건너뛴다.
+   - `fiberStats()`는 마지막 실행의 `business`/`maintenance`/`decoy` step을 돌려준다.
+4. **경계**: 세 옵션 모두 기본 off다. `fast`/`balanced` 프로필은 per-call·fiber·async hop을 켜지 않으며, `hardened`만 `V2-5d`에서 기본으로 켠다.
+5. **검증**: `register-lifecycle`이 literal/packed per-call decode·epoch 해제·WTF-8, async hop 결과·기본 off, fiber 슬라이스·decoy 상한·기본 off를 검사한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

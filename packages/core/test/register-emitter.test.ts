@@ -4,6 +4,7 @@ import { compileRegisterModule } from '../src/arch/register/compiler.js';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { validateRegisterProgram } from '../src/arch/register/validator.js';
 import { partitionModule } from '../src/graph/partition.js';
+import { obfuscate } from '../src/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
@@ -206,13 +207,78 @@ describe('register JsAst emitter (V2-3b-1)', () => {
     expect(parsed.errors).toEqual([]);
   });
 
-  it('rejects mesh programs until V2-3b-2', () => {
+  it('rejects mesh programs on the single-node runtime', () => {
     const module = lower(
       'let total = 0; for (let i = 0; i < 8; i++) total += i; out = total;',
     );
     const graph = partitionModule(module, { seed: SEED, nodeCount: 2 });
     const compiled = compileRegisterModule(graph, { seed: SEED, fuse: true });
     expect(compiled.program.functions[0]?.nodes?.length).toBeGreaterThan(1);
-    expect(() => emitRegisterRuntime(compiled.program)).toThrow(/single-node|V2-3b-2/);
+    expect(() => emitRegisterRuntime(compiled.program)).toThrow(/single-node|mesh/);
   });
+});
+
+const FAST_OUT = '__vmify_fast_out';
+
+const FAST_CORPUS: readonly Fixture[] = [
+  {
+    name: 'arithmetic and branch',
+    code: `globalThis.${FAST_OUT} = ((2 + 3 * 4) | 0) === 14 ? 'ok' : 'bad';`,
+  },
+  {
+    name: 'loop',
+    code: `let s = 0; for (let i = 0; i < 8; i++) s = (s + i) | 0; globalThis.${FAST_OUT} = s;`,
+  },
+  {
+    name: 'closure',
+    code: `function counter() { let n = 0; return () => ++n; } const c = counter(); globalThis.${FAST_OUT} = c() + c();`,
+  },
+  {
+    name: 'class and super',
+    code: `class A { constructor(v) { this.v = v; } read() { return this.v; } } class B extends A { constructor(v) { super(v + 1); } read() { return super.read() + 1; } } globalThis.${FAST_OUT} = new B(1).read();`,
+  },
+  {
+    name: 'try catch',
+    code: `let x = 1; try { x = 2; throw new RangeError('boom'); } catch (e) { x += e.message.length; } globalThis.${FAST_OUT} = x;`,
+  },
+  {
+    name: 'rest and spread',
+    code: `function f(a, ...rest) { return a + rest.length + [...rest].length; } const { a, ...o } = { a: 1, b: 2, c: 3 }; globalThis.${FAST_OUT} = f(1, 2, 3) + a + Object.keys(o).length;`,
+  },
+  {
+    name: 'switch and for-of',
+    code: `let s = ''; switch (2) { case 1: s = 'a'; break; case 2: s = 'b'; break; default: s = 'c'; } for (const x of [1, 2]) s += String(x); globalThis.${FAST_OUT} = s;`,
+  },
+  {
+    name: 'async await',
+    code: `async function bump(v) { return (await Promise.resolve(v)) + 1; } bump(1).then((v) => { globalThis.${FAST_OUT} = v; });`,
+  },
+  {
+    name: 'bigint',
+    code: `globalThis.${FAST_OUT} = (1n + 2n).toString();`,
+  },
+];
+
+describe('fast end-to-end (V2-3b-2)', () => {
+  for (const fixture of FAST_CORPUS) {
+    it(`obfuscate(fast) matches native for ${fixture.name}`, async () => {
+      delete (globalThis as Record<string, unknown>)[FAST_OUT];
+      new Function(fixture.code)();
+      await flushMicrotasks();
+      const nativeOut = (globalThis as Record<string, unknown>)[FAST_OUT];
+      delete (globalThis as Record<string, unknown>)[FAST_OUT];
+
+      const result = obfuscate(fixture.code, {
+        preset: 'fast',
+        mode: 'full',
+        sourceType: 'module',
+        seed: SEED,
+      });
+      expect(result.metadata.pipelineVersion).toBe('v2');
+      new Function(result.code)();
+      await flushMicrotasks();
+      expect((globalThis as Record<string, unknown>)[FAST_OUT]).toBe(nativeOut);
+      delete (globalThis as Record<string, unknown>)[FAST_OUT];
+    });
+  }
 });

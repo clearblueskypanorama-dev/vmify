@@ -66,34 +66,23 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
 ];
 
 /**
- * `fast` byte baselines. Raw hashes pin the emitted text exactly (including
- * indentation); the minified hashes ignore formatting so a codegen layout
- * refactor only re-pins the raw pair when the new text is intentional. Both
- * pairs are tied to the pinned esbuild (lockfile) because the minified text
- * comes from `minifyCode`.
+ * v1 `packed` byte baselines. The `V2-3b-2` cutover moved `fast` literal output
+ * onto the v2 register pipeline, so literal bytes are no longer pinned; packed
+ * output stays on the v1 payload codec and keeps its exact baselines until
+ * `V2-5`. Both pairs are tied to the pinned esbuild (lockfile) because the
+ * minified text comes from `minifyCode`.
  */
-const FAST_GOLDEN: Readonly<
-  Record<
-    string,
-    { literal: string; packed: string; literalMin: string; packedMin: string }
-  >
-> = {
+const FAST_GOLDEN: Readonly<Record<string, { packed: string; packedMin: string }>> = {
   empty: {
-    literal: 'edfb955122699efbc7286db109ccf2baca8779a5ac6ea4bf614f234032aef09f',
     packed: '82b941eb8323c46b366b31352930256766659ed3b20b30341473ac9b4096513a',
-    literalMin: '481b1319326f5e92cc6a77f02c438431f1bc99ebf535472f8ca4e5643dfa0256',
     packedMin: 'c7965d90a7f09fc76a6e2dcbdbeb6ed8d2d22dce704d088a4bb23dad27feed5b',
   },
   small: {
-    literal: '6524087854f955b45104bed80cfd7819f694bcf47beed4e58824418f0f04a7f8',
     packed: '4148b926c530966892e8886df70da272bb7b1548b22778726aa7c84d60b1de8f',
-    literalMin: '3b49dbdc4146c3c8065d184d8db49b306c8dd0d3812970c59b111f94e8697759',
     packedMin: 'df07a5bb2c624937384cec46bc88be4106a5a66bf02ef4f8c451dfc61adb04f2',
   },
   medium: {
-    literal: '7d96a23500688c4a933445a6732daf0ca4cfcc16be62bf8c73c7ce5e25e2cadb',
     packed: '6ed3a17d3630e70d2c28cd597fdd819a10b7424cfe6a7561ad8e18b3aee9c827',
-    literalMin: '4396ef16d3cff3766d49decd24dc5deb60db4eb11799a410334a7d7d4a1d886d',
     packedMin: '8398c3cf53cd6c97dcf4766fde02417521fe085f534c010305e54d6475540da9',
   },
 };
@@ -135,19 +124,22 @@ describe('G-2 size gate: fixed fixtures', () => {
     });
   }
 
-  it('keeps the M2.2 fast baselines byte-identical', () => {
+  it('keeps v2 fast output deterministic and the v1 packed baselines byte-identical', () => {
     for (const fixture of FIXTURES) {
+      const compiled = () =>
+        obfuscate(fixture.code, {
+          preset: 'fast',
+          mode: 'full',
+          sourceType: 'module',
+          seed: 1,
+        });
+      const first = compiled();
+      const second = compiled();
+      expect(second.code).toBe(first.code);
+      expect(second.metadata.pipelineVersion).toBe('v2');
+      expect(sha256(minifyCode(second.code))).toBe(sha256(minifyCode(first.code)));
+
       const golden = FAST_GOLDEN[fixture.name]!;
-      const literal = obfuscate(fixture.code, {
-        preset: 'fast',
-        mode: 'full',
-        sourceType: 'module',
-        seed: 1,
-      });
-      expect(sha256(literal.code), `${fixture.name} literal`).toBe(golden.literal);
-      expect(sha256(minifyCode(literal.code)), `${fixture.name} literal min`).toBe(
-        golden.literalMin,
-      );
       const packed = obfuscate(fixture.code, {
         preset: 'fast',
         mode: 'full',
@@ -155,6 +147,7 @@ describe('G-2 size gate: fixed fixtures', () => {
         seed: 1,
         packaging: 'packed',
       });
+      expect(packed.metadata.pipelineVersion).toBe('legacy');
       expect(sha256(packed.code), `${fixture.name} packed`).toBe(golden.packed);
       expect(sha256(minifyCode(packed.code)), `${fixture.name} packed min`).toBe(
         golden.packedMin,

@@ -295,6 +295,55 @@ describe('M2.5 selective env bridge', () => {
     ).not.toThrow();
   });
 
+  it('keeps fast selective writes live and rejects const writes through the v2 bridge', async () => {
+    const live = await importEsm(
+      obfuscate(
+        `
+        export let n = 1;
+        export function inc() {
+          "use vmify";
+          n += 10;
+          return n;
+        }
+      `,
+        { preset: 'fast', seed: 5 },
+      ).code,
+    );
+    expect((live.inc as () => number)()).toBe(11);
+    expect(live.n).toBe(11);
+
+    const asyncMod = await importEsm(
+      obfuscate(
+        `
+        let state = 0;
+        export async function step() {
+          "use vmify";
+          state += 1;
+          await null;
+          state += 1;
+          return state;
+        }
+      `,
+        { preset: 'fast', seed: 5 },
+      ).code,
+    );
+    expect(await (asyncMod.step as () => Promise<number>)()).toBe(2);
+
+    const immutable = await importEsm(
+      obfuscate(
+        `
+        const c = 1;
+        export function setC() {
+          "use vmify";
+          c = 2;
+        }
+      `,
+        { preset: 'fast', seed: 5 },
+      ).code,
+    );
+    expectTypeError(() => (immutable.setC as () => void)(), /Assignment to constant variable/);
+  });
+
   it('serializes schema v3 capturedOuter with sorted names and assignability', () => {
     const prepared = prepareIR(`
       let writable = 1;

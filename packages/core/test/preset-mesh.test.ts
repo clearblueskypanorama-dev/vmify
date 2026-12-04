@@ -85,7 +85,7 @@ const CORPUS: { name: string; code: string; expected: unknown }[] = [
 ];
 
 describe('preset-driven mesh synthesis (M2.2)', () => {
-  for (const preset of ['balanced', 'hardened'] as const) {
+  for (const preset of ['fast', 'balanced', 'hardened'] as const) {
     for (const packaging of ['literal', 'packed'] as const) {
       for (const item of CORPUS) {
         it(`${preset}/${packaging} executes: ${item.name}`, () => {
@@ -103,11 +103,12 @@ describe('preset-driven mesh synthesis (M2.2)', () => {
     }
   }
 
-  it('keeps fast literal and on the unified engine', () => {
-    const code = obfuscate(CORPUS[0]!.code, { preset: 'fast', mode: 'full', seed: 1 }).code;
-    expect(code).not.toContain('y:[');
-    expect(code).not.toContain('_z === ');
-    expect(code).not.toContain('_vf');
+  it('routes fast literal through the v2 register pipeline', () => {
+    const result = obfuscate(CORPUS[0]!.code, { preset: 'fast', mode: 'full', seed: 1 });
+    expect(result.metadata.pipelineVersion).toBe('v2');
+    expect(result.code).not.toContain('y:[');
+    expect(result.code).not.toContain('_z === ');
+    expect(result.code).not.toContain('_vf');
   });
 
   it('emits permutations, engines and digests for balanced literal output', () => {

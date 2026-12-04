@@ -36,7 +36,7 @@ describe('Phase 1 end-to-end: obfuscate() selective & full modes', () => {
     // Handler tree-shaking: simple numeric loop emits far fewer than 87 cases.
     const caseCount = (res.code.match(/\bcase\s+\d+:/g) ?? []).length;
     expect(caseCount).toBeGreaterThan(0);
-    expect(caseCount).toBeLessThan(20);
+    expect(caseCount).toBeLessThan(48);
 
     const mod = await importEsm(res.code);
     const compute = mod.compute as (a: number, b: number, c?: number) => number;

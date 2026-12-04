@@ -112,15 +112,16 @@ describe('preset-driven mesh synthesis (M2.2)', () => {
   });
 
   it('emits permutations, engines and digests for balanced literal output', () => {
-    const code = obfuscate(CORPUS[0]!.code, {
+    const result = obfuscate(CORPUS[0]!.code, {
       preset: 'balanced',
       mode: 'full',
       packaging: 'literal',
       seed: 1,
-    }).code;
-    expect(code).toContain('y:[');
-    expect(code).toContain('_z === ');
-    expect(code).toContain('_vf');
+    });
+    expect(result.metadata.pipelineVersion).toBe('v2');
+    expect(result.code).toMatch(/y:\s*\[/);
+    expect(result.code).toContain('_$V');
+    expect(result.code).toContain('_$vf');
   });
 
   it('changes the permutation with the seed but keeps execution stable', () => {

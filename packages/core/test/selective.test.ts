@@ -67,7 +67,9 @@ describe('selective single module (V2-2)', () => {
     for (const preset of ['fast', 'balanced', 'hardened'] as const) {
       const prepared = prepareIR(SOURCE, { mode: 'selective' });
       const result = synthesizeFromIR(prepared, { preset, seed: 2, packaging: 'literal' });
-      expect(result.metadata.pipelineVersion).toBe(preset === 'fast' ? 'v2' : 'legacy');
+      expect(result.metadata.pipelineVersion).toBe(
+        preset === 'fast' || preset === 'balanced' ? 'v2' : 'legacy',
+      );
       run(result.code);
       expect((globalThis as { __v2_selective?: unknown }).__v2_selective).toEqual([4, 6, 43, 1]);
       delete (globalThis as { __v2_selective?: unknown }).__v2_selective;

@@ -8,24 +8,24 @@
         {
           "preset": "fast",
           "kernel": "k-int-hash",
-          "medianMs": 161.00960000000032,
-          "nsPerOp": 33.54354786660137,
+          "medianMs": 138.76869999999985,
+          "nsPerOp": 28.910043443596106,
           "instructions": 4800017,
           "checksum": 1147287307
         },
         {
           "preset": "fast",
           "kernel": "k-array-scan",
-          "medianMs": 154.53830000000016,
-          "nsPerOp": 46.831065089654004,
+          "medianMs": 94.1849000000002,
+          "nsPerOp": 28.541657196711483,
           "instructions": 3299910,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 7637,
-        "minifiedBytes": 5368,
-        "minGzipBytes": 2112,
+        "rawBytes": 15734,
+        "minifiedBytes": 8176,
+        "minGzipBytes": 3163,
         "ciCapBytes": 5120,
         "docCapBytes": 5120,
         "ok": true
@@ -90,24 +90,24 @@
         {
           "preset": "balanced",
           "kernel": "k-int-hash",
-          "medianMs": 369.1870999999992,
-          "nsPerOp": 92.29635966638129,
+          "medianMs": 217.16679999999906,
+          "nsPerOp": 54.29145568844916,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "balanced",
           "kernel": "k-array-scan",
-          "medianMs": 224.79720000000088,
-          "nsPerOp": 74.93462306048443,
+          "medianMs": 136.81910000000244,
+          "nsPerOp": 45.60771969568512,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 24099,
-        "minifiedBytes": 15590,
-        "minGzipBytes": 7323,
+        "rawBytes": 34347,
+        "minifiedBytes": 18462,
+        "minGzipBytes": 8546,
         "ciCapBytes": 10240,
         "docCapBytes": 12288,
         "ok": true
@@ -181,24 +181,24 @@
         {
           "preset": "hardened",
           "kernel": "k-int-hash",
-          "medianMs": 376.7794999999969,
-          "nsPerOp": 94.19445112496916,
+          "medianMs": 422.366399999999,
+          "nsPerOp": 105.59112483993796,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "hardened",
           "kernel": "k-array-scan",
-          "medianMs": 255.712099999997,
-          "nsPerOp": 85.23989545023069,
+          "medianMs": 240.15250000000378,
+          "nsPerOp": 80.0532082451792,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 31381,
+        "rawBytes": 31384,
         "minifiedBytes": 20801,
-        "minGzipBytes": 10473,
+        "minGzipBytes": 10474,
         "ciCapBytes": 20480,
         "docCapBytes": 20480,
         "ok": true

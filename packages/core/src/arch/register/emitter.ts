@@ -18,7 +18,6 @@ import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
 import type { MbaOptions } from '../../runtime/codegen/mba.js';
 import { selectMergeGroups } from '../../runtime/codegen/merge.js';
 import {
-  emitSynthesisSupport,
   hasSynthesisTarget,
   type SynthesisOptions,
 } from '../../runtime/codegen/synthesis.js';
@@ -44,6 +43,7 @@ import {
   buildHandlerHelpers,
   buildMeshHelpers,
   buildNumericHelpers,
+  buildSynthesisHelper,
   buildTdzHelper,
   emitFnv1aMixHelper,
   type RuntimeHelperBuild,
@@ -54,7 +54,7 @@ import {
   type RuntimeBuildContext,
 } from '../../js-ast/context.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
-import { printStatements } from '../../js-ast/printer.js';
+import { printExpression, printStatements } from '../../js-ast/printer.js';
 import {
   buildReleaseFunction,
   buildFrameEnter,
@@ -268,9 +268,14 @@ function rawGlobal(name: string): JsExpr {
 const SYNTH_TARGETS: readonly Int32Op[] = ['ADD_I32', 'SUB_I32', 'BIT_XOR'];
 const SYNTH_PROPS = ['a', 's', 'x'] as const;
 
-function synthesisCallExpr(op: Int32Op, lhs: JsExpr, rhs: JsExpr): JsExpr {
+function synthesisCallExpr(
+  sy: JsExpr,
+  op: Int32Op,
+  lhs: JsExpr,
+  rhs: JsExpr,
+): JsExpr {
   const index = SYNTH_TARGETS.indexOf(op);
-  return call(prop(rawGlobal('_sy'), SYNTH_PROPS[index]!), [lhs, rhs]);
+  return call(prop(sy, SYNTH_PROPS[index]!), [lhs, rhs]);
 }
 
 function shuffleInPlace<T>(values: T[], seed: number): void {
@@ -413,7 +418,7 @@ export function emitRegisterRuntime(
     options.handlerMba === true ? { enabled: true, seed } : undefined;
   const synthesis: SynthesisOptions | undefined =
     options.runtimeSynthesis === true && hasSynthesisTarget(used)
-      ? { seed, ...(mbaOptions === undefined ? {} : { mba: mbaOptions }) }
+      ? { seed }
       : undefined;
   const mbaBase =
     mbaOptions === undefined
@@ -448,6 +453,16 @@ export function emitRegisterRuntime(
     buildClassHelpers(fresh),
     buildMeshHelpers(fresh),
     ...(fiber === undefined ? [] : [buildFiberHelper(fresh, fiber)]),
+    ...(synthesis === undefined
+      ? []
+      : [
+          buildSynthesisHelper(fresh, {
+            seed: synthesis.seed,
+            expression: (op, left, right) => mbaBase(op, left, right),
+            print: (expr) => printExpression(expr, arena),
+            nameOf: (sym) => arena.nameOf(sym),
+          }),
+        ]),
   ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
@@ -513,9 +528,6 @@ export function emitRegisterRuntime(
         }),
       ),
     );
-  }
-  if (synthesis !== undefined) {
-    rawPrelude.push(...namespaceRaw(emitSynthesisSupport(synthesis)));
   }
   if (perCall !== undefined) {
     rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall, '_mx')));
@@ -775,7 +787,7 @@ export function emitRegisterRuntime(
       hooks,
       (op, lhs, rhs) => {
         if (synthesis !== undefined && SYNTH_TARGETS.includes(op)) {
-          return synthesisCallExpr(op, lhs, rhs);
+          return synthesisCallExpr(helper('_sy'), op, lhs, rhs);
         }
         return mbaBase(op, lhs, rhs);
       },
@@ -1406,7 +1418,7 @@ export function emitRegisterRuntime(
           if (synthesis !== undefined) {
             statements.push(expr(assign(
               prop(id(entrySym), 'synthesisMode'),
-              fn([], [ret(prop(rawGlobal('_sy'), 'm'))], true),
+              fn([], [ret(prop(helper('_sy'), 'm'))], true),
             )));
           }
           if (perCall !== undefined) {

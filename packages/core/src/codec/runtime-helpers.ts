@@ -961,3 +961,102 @@ export function buildFiberHelper(
     ],
   };
 }
+
+const SYNTH_TARGETS = ['ADD_I32', 'SUB_I32', 'BIT_XOR'] as const;
+const SYNTH_PROPS = ['a', 's', 'x'] as const;
+const SYNTH_MASK_STEP = 131;
+
+export interface SynthesisHelperOptions {
+  readonly seed: number;
+  /** Builds the guarded Int32 expression from the arrow's parameter symbols. */
+  readonly expression: (
+    op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',
+    left: JsExpr,
+    right: JsExpr,
+  ) => JsExpr;
+  readonly print: (expr: JsExpr) => string;
+  readonly nameOf: (sym: SymId) => string;
+}
+
+/**
+ * Lv.2 handler synthesis (`V2-7c-2b`). The masked source is decoded once at
+ * IIFE init; a blocked `new Function` falls back to the same static arrows.
+ */
+export function buildSynthesisHelper(
+  fresh: (hint?: string) => SymId,
+  options: SynthesisHelperOptions,
+): RuntimeHelperBuild {
+  const xSym = fresh('x');
+  const ySym = fresh('y');
+  const x = id(xSym);
+  const y = id(ySym);
+  const expressions = SYNTH_TARGETS.map((op) => options.expression(op, x, y));
+  const arrows = expressions.map((expression) => fn([xSym, ySym], [ret(expression)]));
+  const source = `return {${SYNTH_TARGETS.map(
+    (_, index) =>
+      `${SYNTH_PROPS[index]}:(${options.nameOf(xSym)},${options.nameOf(ySym)})=>${options.print(expressions[index]!)}`,
+  ).join(',')}};`;
+  const key = deriveSubSeed(options.seed, 'synthesis') >>> 0;
+  const masked = Array.from(source, (char, index) =>
+    (char.charCodeAt(0) ^ ((key + index * SYNTH_MASK_STEP) & 255)) & 255,
+  );
+  const SB = fresh('SB');
+  const sf = fresh('sf');
+  const sy = fresh('sy');
+  const ss = fresh('ss');
+  const o = fresh('o');
+  const e = fresh('e');
+  const i = fresh('i');
+  const assignOp = (op: '+=' | '=', target: JsExpr, value: JsExpr): JsStmt => ({
+    kind: 'expr',
+    expr: { kind: 'assign', op, target, value },
+  });
+  const fallback = object([
+    { key: 'a', value: arrows[0]! },
+    { key: 's', value: arrows[1]! },
+    { key: 'x', value: arrows[2]! },
+    { key: 'm', value: lit('fallback-static') },
+  ]);
+  const body: JsStmt[] = [
+    {
+      kind: 'try',
+      block: [
+        decl(ss, lit(''), 'let'),
+        forRange(i, lit(0), bin('<', id(i), prop(id(SB), 'length')), increment(i), [
+          assignOp(
+            '+=',
+            id(ss),
+            call(prop(global('String'), 'fromCharCode'), [
+              bin(
+                '^',
+                index(id(SB), id(i)),
+                bin(
+                  '&',
+                  bin('+', lit(key), bin('*', id(i), lit(SYNTH_MASK_STEP))),
+                  lit(255),
+                ),
+              ),
+            ]),
+          ),
+        ]),
+        decl(o, call(newExpr(global('Function'), [id(ss)]), [])),
+        ret(object([
+          { key: 'a', value: prop(id(o), 'a') },
+          { key: 's', value: prop(id(o), 's') },
+          { key: 'x', value: prop(id(o), 'x') },
+          { key: 'm', value: lit('synthesized') },
+        ])),
+      ],
+      catchParam: e,
+      catchBlock: [ret(fallback)],
+    },
+  ];
+  return {
+    symbols: { _sy: sy },
+    stmts: [
+      decl(SB, array(masked.map((value) => lit(value)))),
+      decl(sf, fn([], body, true)),
+      decl(sy, call(id(sf), [])),
+    ],
+  };
+}

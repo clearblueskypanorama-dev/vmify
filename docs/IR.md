@@ -806,7 +806,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `RET`는 현재 노드를 해제하고 호출자 노드를 `_ne`로 다시 pin한다. unwind도 프레임마다 `_nr`를 호출한다.
    - async resume은 `_ne`로 노드 코드를 재획득한 뒤 재개한다.
 4. **raw helper namespace**: `_u`, `_bs`, `_ch`, `_V`, `_vf`, `_na`, `_nr`, `_ne` 같은 codec helper는 `_$` 접두사로 방출한다. JsAst 심볼 아레나가 생성하는 `_V` 같은 이름과 충돌하지 않게 하기 위해서다. `_P`는 alias로 연결한다.
-5. **검증**: `register-hardening`이 sealed literal/packed, 반복 호출 pin 균형, cross-node catch의 pool 전이, passive/degrade tamper를 검사한다. `v2-hotfix`와 `pool-runtime`의 기존 계약은 v1 경로에서 계속 유지된다.
+5. **검증**: `register-hardening`이 sealed literal/packed, 반복 호출 pin 균형, cross-node catch의 pool 전이, passive/degrade tamper를 검사한다. `v2-hotfix` 계약은 `V2-6c`에서 emitted v2 경로로 옮겼다.
 
 ### 4.28 `balanced` 공개 컷오버 (`V2-4d-3`)
 
@@ -884,7 +884,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 1. **`pipeline/presets.ts`**: `HARDENED_RECIPE`가 nodeCount 4, fuse, dynamic superops, `π`, engines, chaos를 켠다. `v2PipelineRecipe`는 `fast` literal을 제외한 모든 프리셋·패키징에 레시피를 돌려준다.
 2. **profile 게이트**: `prepared.ts`는 `handlerMba`, `mergedHandlers`, `runtimeSynthesis`, `perCall`, `asyncHops`, `fiber`를 profile에서 그대로 전달한다. `hardened` 기본값은 MBA·merged·async hop·fiber ON, synthesis·per-call OFF다.
 3. **출력 기준선**: `fast` literal golden은 그대로이고, packed는 `V2-6a`에서 v2 기준으로 재고정한다. `balanced`는 V2-4d-3 기준의 결정론·크기 예산을 유지하고, async 오류 정리 경로만 보강됐다. `hardened`는 v1 바이트 고정 대신 결정론·G-3 리포트로 판정한다.
-4. **검증**: `async-contract`가 native/v1 mesh/v2 mesh/v2 emitted 4자 패리티로 `INV-T1~T4`를 통과한다. `preset-mesh`, `selective`, `prepared`, `obfuscate`, `v2-hotfix`, `register-*`, `size-gate`가 회귀를 막고, `bench:m4`가 hardened v2 지표를 재생성한다.
+4. **검증**: `async-contract`가 native/oracle/v2 emitted 3자 패리티로 `INV-T1~T4`를 통과한다. `preset-mesh`, `selective`, `prepared`, `obfuscate`, `v2-hotfix`, `register-*`, `size-gate`가 회귀를 막고, `bench:m4`가 hardened v2 지표를 재생성한다.
 
 ### 4.33 v2 단일 빌드 (`V2-6a`)
 
@@ -906,6 +906,19 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 4. **`m4-gates.ts`**: fiber는 `fiberStats().slices`, async hop은 `hopStats()`, per-call은 `perCallStats()`로 계측한다. `synthesisMode()`는 그대로 쓴다.
 5. **진단**: v2 이미터는 요청 시에만 `counters`를 방출하고 `entry.counters()`/`hopStats()`를 노출한다. `fiberStats()`는 `slices`를 포함한다.
 6. **정리**: v1 ISA 스파이크(`spike-dispatcher`)를 폐기하고 `bench:m33`·`bench:preset`·`bench:m4`를 v2로 재통과시킨다.
+
+### 4.35 v1 삭제와 테스트 기준 전환 (`V2-6c`)
+
+> **상태**: 구현 완료(2026-12-05). v1 컴파일러·이미터·해석기를 삭제하고 `runOracle`/emitted v2를 유일한 실행 기준으로 삼는다.
+
+1. **삭제 범위**: `backends/*`, `runtime/emit.ts`와 v1 전용 `runtime/emit/{cases,frame,prelude,serialize,superops,transition}.ts`, `runtime/vm.ts`, `runtime/fiber.ts`, `runtime/handlers.ts`를 삭제했다. `runtime/index.ts`는 `runtime/types.ts`를 공개하고 v1 VM/emit export를 제거한다.
+2. **타입 이동**: `SeededPrng`는 `mutation/prng.ts`, `VmFunction`/`VmProgram` import는 `runtime/types.ts`로 옮겼다. v2 fiber 이미터는 `FIBER_RATIO_SCALE`을 로컬 상수로 인라인한다.
+3. **테스트 기준**
+   - 의미 차분(`lower`, `differential`, `async`, `callback`, `top-level-await`, `oracle`)은 native JS와 `runOracle`을 비교한다.
+   - `register-*`, `pack`, `chaos-wire`, `v2-hotfix`, `key-blinding`은 v2 `runRegisterPipeline` 산출물과 emitted 런타임/oracle을 사용한다.
+   - v1 전용 ISA·컴파일러·mesh·pool·fiber·per-call 테스트는 삭제하고, 해당 계약은 `register-*`·`preset-mesh`·`prepared`·`bench:m4`가 맡는다.
+4. **경계 수정**: async sealed entry는 cleanup 경로가 프레임 참조를 잃지 않도록 프레임 지역 변수를 `try` 밖에 선언한다. `runOracle`은 regexp 리터럴을 평가할 때마다 새 인스턴스를 만들어 `lastIndex` 공유를 막는다.
+5. **검증**: `npx tsc -b` clean, core 배치 전체 green, bench 21/21, `bench:m4` 재통과(`summary.ok = true`), v1 import 0.
 
 ---
 

@@ -10,6 +10,7 @@ import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
 import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
+import type { DynamicSuperopSpec } from './isa/dynamic-superops.js';
 import { Op, instructionSize } from './isa/spec.js';
 import { buildEngineMaps, type EngineMaps } from './isa/maps.js';
 import { remapProgramOpcodes } from './isa/remap.js';
@@ -292,7 +293,11 @@ interface StubTarget {
   readonly capturedOuter: readonly PreparedOuterBinding[];
 }
 
-function relocateCode(code: Uint16Array, delta: number): Uint16Array {
+function relocateCode(
+  code: Uint16Array,
+  delta: number,
+  superops?: readonly DynamicSuperopSpec[],
+): Uint16Array {
   const relocated = new Uint16Array(code);
   let pc = 0;
   while (pc < relocated.length) {
@@ -300,15 +305,22 @@ function relocateCode(code: Uint16Array, delta: number): Uint16Array {
     if (op === Op.CALL_DIRECT || op === Op.MAKE_FUNCTION || op === Op.MAKE_CLOSURE) {
       relocated[pc + 2] = relocated[pc + 2]! + delta;
     }
-    pc += instructionSize(op);
+    pc += instructionSize(op, superops);
   }
   return relocated;
 }
 
-function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
+function relocateFunctionIds(
+  fn: VmFunction,
+  delta: number,
+  superops?: readonly DynamicSuperopSpec[],
+): VmFunction {
   if (delta === 0) return fn;
   if (fn.nodes !== undefined && fn.nodes.length > 0) {
-    const relocated = fn.nodes.map((node) => ({ ...node, code: relocateCode(node.code, delta) }));
+    const relocated = fn.nodes.map((node) => ({
+      ...node,
+      code: relocateCode(node.code, delta, superops),
+    }));
     // Relocation rewrites call/closure ids, so an emitted digest chain no
     // longer describes the bytes. Recompute it instead of shipping a stale one.
     const digests = relocated.some((node) => node.digest !== undefined)
@@ -320,7 +332,7 @@ function relocateFunctionIds(fn: VmFunction, delta: number): VmFunction {
         : relocated.map((node, index) => ({ ...node, digest: digests[index]! }));
     return { ...fn, code: nodes[0]!.code, nodes };
   }
-  return { ...fn, code: relocateCode(fn.code, delta) };
+  return { ...fn, code: relocateCode(fn.code, delta, superops) };
 }
 
 function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {
@@ -336,14 +348,14 @@ function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {
       entries.push({ fnId: base, viaFactory: false });
       const delta = base - 2;
       for (let i = 2; i < sub.functions.length; i++) {
-        functions.push(relocateFunctionIds(sub.functions[i]!, delta));
+        functions.push(relocateFunctionIds(sub.functions[i]!, delta, sub.superops));
       }
     } else {
       const base = functions.length;
       entries.push({ fnId: base, viaFactory: true });
       const delta = base - 1;
       for (let i = 1; i < sub.functions.length; i++) {
-        functions.push(relocateFunctionIds(sub.functions[i]!, delta));
+        functions.push(relocateFunctionIds(sub.functions[i]!, delta, sub.superops));
       }
     }
   }
@@ -454,6 +466,7 @@ function emitRuntime(
     ...(analysis === undefined ? {} : { analysis }),
     ...(maps === undefined ? {} : { maps }),
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
+    ...(sealed.superops === undefined ? {} : { superops: sealed.superops }),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
     seed,
   });
@@ -506,6 +519,7 @@ function compileForPreset(
     chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
     chaosBudgetBytes: profile.chaos.budgetBytes,
     boundaryEntanglement: profile.chaos.boundaryEntanglement,
+    dynamicSuperops: profile.dynamicSuperops,
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     seed,
   });
@@ -615,13 +629,16 @@ export function synthesizeFromIR(
     };
   }
 
+  // Selective stubs merge multiple sub-programs; ephemeral ids would collide,
+  // so dynamic superops stay off on this path.
+  const selectiveProfile: MeshProfile = { ...profile, dynamicSuperops: false };
   const subPrograms = prepared.targets.map((target) =>
     compileForPreset(
       restoreModuleIR(target.module),
       preset,
       seed,
       options.nodeCount,
-      profile,
+      selectiveProfile,
       chaosPlans,
     ),
   );

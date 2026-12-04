@@ -97,8 +97,17 @@ describe('MeshProfile validation (M3.0)', () => {
 
   it('rejects knobs that land in a later milestone', () => {
     expect(() =>
-      obfuscate(SOURCE, { preset: 'balanced', profile: { dynamicSuperops: true } }),
-    ).toThrow(/M3\.3/);
+      obfuscate(SOURCE, { preset: 'balanced', profile: { handlerMba: true } }),
+    ).toThrow(/M3\.3b/);
+  });
+
+  it('enables dynamic superops for balanced and hardened but not fast', () => {
+    expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
+    expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);
+    expect(MESH_PROFILES.hardened.dynamicSuperops).toBe(true);
+    expect(
+      resolveMeshProfile('balanced', { dynamicSuperops: false }).dynamicSuperops,
+    ).toBe(false);
   });
 
   it('restricts boundary entanglement to hardened and the DAG engine', () => {

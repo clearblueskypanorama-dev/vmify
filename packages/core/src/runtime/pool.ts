@@ -104,7 +104,7 @@ export function sealProgramNodes(program: VmProgram): VmProgram {
     });
     return { ...fn, code: nodes[0]!.code, nodes };
   });
-  return changed ? { functions } : program;
+  return changed ? { ...program, functions } : program;
 }
 
 export function programHasSealedNodes(program: VmProgram): boolean {

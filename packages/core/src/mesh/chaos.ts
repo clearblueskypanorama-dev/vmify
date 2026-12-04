@@ -1,4 +1,5 @@
 import { Op, instructionSize } from '../isa/spec.js';
+import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import { createSeededPrng } from '../mutation/prng.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { layoutOrder } from '../runtime/chaos/index.js';
@@ -57,6 +58,8 @@ export interface ChaosPlannerOptions {
   readonly attachHijacks?: boolean;
   /** Per-engine build plans (`M3.2b`); engines without one are skipped. */
   readonly plans?: ReadonlyMap<number, unknown>;
+  /** Fused handler table (`M3.3a`), needed to scan physical code sizes. */
+  readonly superops?: readonly DynamicSuperopSpec[];
   readonly budgetBytes?: number;
 }
 
@@ -97,6 +100,7 @@ function collectSites(
   nodes: readonly VmNodeCode[],
   functionId: number,
   blockIds: readonly (readonly number[])[] | undefined,
+  superops?: readonly DynamicSuperopSpec[],
 ): ChaosSite[] | null {
   if (nodes.length === 0 || nodes.length > 0xffff) return null;
   const sites: ChaosSite[] = [];
@@ -120,7 +124,7 @@ function collectSites(
           targetPc: code[pc + 2]!,
         });
       }
-      pc += instructionSize(op);
+      pc += instructionSize(op, superops);
     }
   }
   return sites;
@@ -337,7 +341,7 @@ export function planChaosEdges(
   nodes: readonly VmNodeCode[],
   options: ChaosPlannerOptions,
 ): ChaosPlan | null {
-  const sites = collectSites(nodes, options.functionId, options.blockIds);
+  const sites = collectSites(nodes, options.functionId, options.blockIds, options.superops);
   if (sites === null || sites.length === 0 || sites.length > 0xffff) return null;
   const ordered = [...sites].sort(
     (left, right) => left.node - right.node || left.blockId - right.blockId || left.pc - right.pc,

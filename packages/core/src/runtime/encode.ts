@@ -81,6 +81,12 @@ export class Assembler {
     return this.emit(Op.MOV, dst, src);
   }
 
+  /** Emits an ephemeral fused handler: `[id, ...operandWords]` (`M3.3a`). */
+  dynamicSuperop(id: number, operands: readonly number[]): this {
+    this.words.push(id, ...operands);
+    return this;
+  }
+
   bin(op: BinaryOp, dst: number, a: number, b: number): this {
     return this.emit(Op[op], dst, a, b);
   }

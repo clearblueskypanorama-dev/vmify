@@ -5,8 +5,14 @@ import {
   type ChaosEdgeAssignment,
 } from '../mesh/chaos.js';
 import type { EntangleCandidate } from '../mesh/entangle.js';
+import {
+  type DynamicSuperopSite,
+  type DynamicSuperopSites,
+  type DynamicSuperopSpec,
+} from '../isa/dynamic-superops.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { collectFixedSlots, makePermutation, permuteCode } from '../mesh/permute.js';
+import { Op } from '../isa/spec.js';
 import type { MeshNodeView } from '../mesh/types.js';
 import { Assembler, type AssembledCode } from '../runtime/encode.js';
 import { computeDigestChain } from '../runtime/integrity.js';
@@ -57,6 +63,12 @@ export interface MeshSynthesisOptions {
   forcedLayouts?: readonly (readonly number[] | undefined)[];
   /** Pass B only: serialize hijacked ops into engine 4 `prog`. */
   attachHijacks?: boolean;
+  /** Fused handler table shared by pass A and pass B (`M3.3a`). */
+  dynamicSuperopSpecs?: readonly DynamicSuperopSpec[];
+  /** Fused sites for this function, keyed by block id in original op indices. */
+  dynamicSites?: DynamicSuperopSites;
+  /** Pass B: original op indices removed by `removeOps`, keyed by block id. */
+  dynamicRemoved?: ReadonlyMap<number, ReadonlySet<number>>;
   /** Test hook: skip pass B and keep the atomic pass-A result. */
   meshDisablePassB?: boolean;
   /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
@@ -131,12 +143,25 @@ export function compileMeshFunction(
   if (views.length === 0) throw new Error(`mesh: function ${String(fn.id)} has no nodes`);
 
   // Stage 2 (NodePass, pass A).
-  const passA = assembleNodePass(module, fn, views, enabledSuperops);
+  const passA = assembleNodePass(
+    module,
+    fn,
+    views,
+    enabledSuperops,
+    synthesis.dynamicSites,
+    synthesis.dynamicRemoved,
+  );
 
   // Stage 2b: π_k slot permutation.
   const pi: PiResult =
     synthesis.pi === true
-      ? applyPiPass(passA.nodes, fn, synthesis.seed ?? 0, synthesis.forcedLayouts)
+      ? applyPiPass(
+          passA.nodes,
+          fn,
+          synthesis.seed ?? 0,
+          synthesis.forcedLayouts,
+          synthesis.dynamicSuperopSpecs,
+        )
       : { nodes: passA.nodes, layouts: passA.nodes.map(() => undefined) };
 
   // Stage 2c: archetype engine assignment.
@@ -174,7 +199,20 @@ function assembleNodePass(
   fn: FunctionIR,
   views: readonly MeshNodeView[],
   enabledSuperops: ReadonlySet<string>,
+  dynamicSites?: DynamicSuperopSites,
+  dynamicRemoved?: ReadonlyMap<number, ReadonlySet<number>>,
 ): PassA {
+  const sites = rebaseSites(dynamicSites, dynamicRemoved);
+  const siteMaps: DynamicSuperopSites[] = views.map((view) => {
+    const local = new Map<number, readonly DynamicSuperopSite[]>();
+    if (sites === undefined) return local;
+    view.localToGlobal.forEach((globalId, localId) => {
+      const list = globalId >= 0 ? sites.get(globalId) : undefined;
+      if (list !== undefined) local.set(localId, list);
+    });
+    return local;
+  });
+  verifySites(siteMaps, views);
   const assemblers = views.map(
     () => new Assembler(fn.localCount, fn.totalParams, fn.capturedCells),
   );
@@ -194,6 +232,7 @@ function assembleNodePass(
       labels: labelsByNode[nodeIndex]!,
       reads,
       enabledSuperops,
+      ...(siteMaps[nodeIndex]!.size === 0 ? {} : { dynamicSites: siteMaps[nodeIndex] }),
       errorPrefix: 'mesh: ',
       labelFor: (targetId, blockId) =>
         labelFor(labelsByNode[nodeIndex]!, targetId, view.fn, blockId),
@@ -274,10 +313,12 @@ function applyPiPass(
   fn: FunctionIR,
   seed: number,
   forcedLayouts?: readonly (readonly number[] | undefined)[],
+  superops?: readonly DynamicSuperopSpec[],
 ): PiResult {
   const fixed = collectFixedSlots(
     nodes.map((node) => node.code),
     fn.localCount,
+    superops,
   );
   const permutations: readonly (readonly number[] | undefined)[] =
     forcedLayouts ??
@@ -302,7 +343,7 @@ function applyPiPass(
     }
     return {
       ...node,
-      code: permuteCode(node.code, permutation),
+      code: permuteCode(node.code, permutation, superops),
       permutation,
       handlers: node.handlers.map((handler) => {
         if (handler.catchSlot === null) return handler;
@@ -348,6 +389,9 @@ function applyEdgePass(
       : {}),
     ...(synthesis.attachHijacks === true ? { attachHijacks: true } : {}),
     ...(synthesis.chaosPlans !== undefined ? { plans: synthesis.chaosPlans } : {}),
+    ...(synthesis.dynamicSuperopSpecs !== undefined
+      ? { superops: synthesis.dynamicSuperopSpecs }
+      : {}),
     ...(synthesis.chaosBudgetBytes !== undefined
       ? { budgetBytes: synthesis.chaosBudgetBytes }
       : {}),
@@ -383,6 +427,64 @@ function applyEdgePass(
     commits,
     assignments: plan.assignments,
   };
+}
+
+function rebaseSites(
+  sites: DynamicSuperopSites | undefined,
+  removed: ReadonlyMap<number, ReadonlySet<number>> | undefined,
+): DynamicSuperopSites | undefined {
+  if (sites === undefined || removed === undefined) return sites;
+  const rebased = new Map<number, DynamicSuperopSite[]>();
+  for (const [blockId, list] of sites) {
+    const gone = removed.get(blockId);
+    const next: DynamicSuperopSite[] = [];
+    for (const site of list) {
+      let shift = 0;
+      if (gone !== undefined) {
+        for (const index of gone) {
+          if (index < site.start) shift++;
+          else if (index < site.start + site.length) {
+            throw new Error(
+              `mesh: dynamic superop site in block ${String(blockId)} overlaps a removed op`,
+            );
+          }
+        }
+      }
+      next.push({ ...site, start: site.start - shift });
+    }
+    rebased.set(blockId, next);
+  }
+  return rebased;
+}
+
+/** Pass B must see the same op chain at every rebased site. */
+function verifySites(
+  siteMaps: readonly DynamicSuperopSites[],
+  views: readonly MeshNodeView[],
+): void {
+  siteMaps.forEach((sites, nodeIndex) => {
+    const view = views[nodeIndex];
+    if (view === undefined || sites.size === 0) return;
+    for (const block of view.fn.blocks) {
+      const list = sites.get(block.id);
+      if (list === undefined) continue;
+      for (const site of list) {
+        if (site.start + site.length > block.ops.length) {
+          throw new Error(
+            `mesh: dynamic superop site in block ${String(block.id)} exceeds the block`,
+          );
+        }
+        for (let offset = 0; offset < site.length; offset++) {
+          const op = block.ops[site.start + offset]!;
+          if (Op[op.op as keyof typeof Op] !== site.spec.steps[offset]!.op) {
+            throw new Error(
+              `mesh: dynamic superop site in block ${String(block.id)} no longer matches its chain`,
+            );
+          }
+        }
+      }
+    }
+  });
 }
 
 function finalizeFunction(

@@ -19,8 +19,10 @@ import { emitIntegritySupport } from './emit/integrity.js';
 import { emitPrelude } from './emit/prelude.js';
 import { emitNodePoolSupport } from './emit/pool.js';
 import { serializeFunction } from './emit/serialize.js';
+import { buildSuperopArms } from './emit/superops.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
+import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import type { ChaosEngineId, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
@@ -51,6 +53,8 @@ export interface EmitRuntimeOptions {
   stringBlinding?: StringBlindingMode;
   /** Per-engine chaos build plans (`M3.2b`); required for engine 4. */
   chaosPlans?: ReadonlyMap<number, unknown>;
+  /** Fused handler table (`M3.3a`); defaults to `program.superops`. */
+  superops?: readonly DynamicSuperopSpec[];
 }
 
 /**
@@ -77,7 +81,14 @@ export function emitStandaloneRuntime(
       'emitStandaloneRuntime requires analysis and maps for a program with physical opcodes',
     );
   }
-  const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
+  const superops = options.superops ?? program.superops;
+  const used =
+    options.analysis?.usedOpcodes ??
+    collectUsedOpcodes(
+      superops === program.superops
+        ? program
+        : { functions: program.functions, ...(superops === undefined ? {} : { superops }) },
+    );
   // Structural flags must come from the final (possibly sealed) program; only
   // the opcode sets are carried over from the pre-remap analysis.
   const features = detectRuntimeFeatures(program, used);
@@ -87,6 +98,7 @@ export function emitStandaloneRuntime(
     options.analysis,
     options.maps,
     options.seed ?? 0,
+    superops,
   );
 
   const lines: string[] = [];
@@ -145,7 +157,12 @@ export function emitStandaloneRuntime(
     ...emitFrame(
       features,
       engines === undefined
-        ? { cases: buildOpcodeCases(used, features) }
+        ? {
+            cases: [
+              ...buildOpcodeCases(used, features),
+              ...buildSuperopArms(superops, used),
+            ],
+          }
         : { engines },
     ),
   );
@@ -170,9 +187,10 @@ function collectEngineCases(
   analysis: ProgramAnalysis | undefined,
   maps: readonly EngineMaps[] | undefined,
   seed: number,
+  superops?: readonly DynamicSuperopSpec[],
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
-  const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program);
+  const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
   const bodies = buildOpcodeArmMap(features);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
@@ -183,20 +201,22 @@ function collectEngineCases(
       }
       const ordered = [...bodies.keys()].filter((opcode) => opcodes.has(opcode));
       if (map !== undefined) shuffle(ordered, deriveSubSeed(seed, `arm-order:${String(id)}`));
-      return {
-        id,
-        arms: ordered.map((opcode) => {
-          const physical = map === undefined ? opcode : map.enc[opcode];
-          if (physical === undefined) {
-            throw new RangeError(`No physical opcode for logical ${String(opcode)}`);
-          }
-          return formatOpcodeArm(physical, bodies.get(opcode)!);
-        }),
-      };
+      const arms = ordered.map((opcode) => {
+        const physical = map === undefined ? opcode : map.enc[opcode];
+        if (physical === undefined) {
+          throw new RangeError(`No physical opcode for logical ${String(opcode)}`);
+        }
+        return formatOpcodeArm(physical, bodies.get(opcode)!);
+      });
+      arms.push(...buildSuperopArms(superops, opcodes));
+      return { id, arms };
     });
 }
 
-function scanEngineOpcodes(program: VmProgram): Map<number, Set<number>> {
+function scanEngineOpcodes(
+  program: VmProgram,
+  superops?: readonly DynamicSuperopSpec[],
+): Map<number, Set<number>> {
   const sets = new Map<number, Set<number>>();
   const add = (engine: number, code: Uint16Array): void => {
     let set = sets.get(engine);
@@ -204,7 +224,7 @@ function scanEngineOpcodes(program: VmProgram): Map<number, Set<number>> {
       set = new Set<number>();
       sets.set(engine, set);
     }
-    usedOpcodesOfCode(code, set);
+    usedOpcodesOfCode(code, set, superops);
   };
   for (const [fnId, fn] of program.functions.entries()) {
     if (fn.nodes !== undefined && fn.nodes.length > 0) {

@@ -1,3 +1,4 @@
+import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import { Op, definitionOf, instructionSize, type OperandKind } from '../isa/spec.js';
 import { createSeededPrng } from '../mutation/prng.js';
 
@@ -25,6 +26,7 @@ function isPermuted(kind: OperandKind): boolean {
 export function collectFixedSlots(
   codes: readonly Uint16Array[],
   slotCount: number,
+  superops?: readonly DynamicSuperopSpec[],
 ): Set<number> {
   const fixed = new Set<number>();
   for (const code of codes) {
@@ -40,7 +42,7 @@ export function collectFixedSlots(
           if (base + index < slotCount) fixed.add(base + index);
         }
       }
-      pc += instructionSize(op);
+      pc += instructionSize(op, superops);
     }
   }
   return fixed;
@@ -75,21 +77,27 @@ export function makePermutation(
 }
 
 /** Rewrites every slot operand in one node to its physical index. */
-export function permuteCode(code: Uint16Array, permutation: readonly number[]): Uint16Array {
+export function permuteCode(
+  code: Uint16Array,
+  permutation: readonly number[],
+  superops?: readonly DynamicSuperopSpec[],
+): Uint16Array {
   const out = new Uint16Array(code);
   let pc = 0;
   while (pc < out.length) {
     const op = out[pc]!;
     const definition = definitionOf(op);
-    if (definition !== undefined) {
-      definition.operands.forEach((kind, index) => {
+    const operands =
+      definition?.operands ?? superops?.find((spec) => spec.id === op)?.operands;
+    if (operands !== undefined) {
+      operands.forEach((kind, index) => {
         if (!isPermuted(kind)) return;
         const at = pc + 1 + index;
         const logical = out[at]!;
         out[at] = permutation[logical] ?? logical;
       });
     }
-    pc += instructionSize(op);
+    pc += instructionSize(op, superops);
   }
   return out;
 }

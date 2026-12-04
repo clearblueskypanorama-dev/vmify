@@ -1,5 +1,10 @@
 import type { FunctionIR, ModuleIR } from '../ir/types.js';
 import { validateProgram } from '../isa/validate.js';
+import {
+  buildDynamicSuperopPlan,
+  type DynamicSuperopPlan,
+} from './dynamic-superops.js';
+import type { DynamicSuperopSites } from '../isa/dynamic-superops.js';
 import { findEntangleCandidates } from '../mesh/entangle.js';
 import { planMeshFunction } from '../mesh/partition.js';
 import { rewriteMeshFunction } from '../mesh/rewrite.js';
@@ -45,8 +50,12 @@ export interface CompileOptions {
 
 export { collectUsedOpcodes };
 
-function validateOrThrow(functions: readonly VmFunction[], label: string): void {
-  const issues = validateProgram({ functions });
+function validateOrThrow(
+  functions: readonly VmFunction[],
+  label: string,
+  superops?: DynamicSuperopPlan['superops'],
+): void {
+  const issues = validateProgram({ functions }, { ...(superops === undefined ? {} : { superops }) });
   if (issues.length === 0) return;
   const first = issues[0]!;
   throw new Error(
@@ -64,7 +73,10 @@ export function compileModule(module: ModuleIR, options: CompileOptions = {}): V
 
 const PHASE1_SUPEROPS = ['JLT', 'JGT', 'JSEQ', 'JBITNZ', 'ADD_JMP', 'XOR_USHR', 'ROTL'] as const;
 
-export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions, MeshSynthesisOptions {}
+export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions, MeshSynthesisOptions {
+  /** Fuse hot-block runs into ephemeral handlers (`M3.3a`). */
+  dynamicSuperops?: boolean;
+}
 
 /**
  * Compiles a module with a per-function mesh partition. The default path
@@ -74,6 +86,15 @@ export interface MeshCompileOptions extends CompileOptions, MeshPartitionOptions
 export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions = {}): VmProgram {
   const fuse = options.fuse ?? true;
   const enabled = fuse ? new Set<string>(PHASE1_SUPEROPS) : new Set<string>();
+  const dynamicPlan =
+    options.dynamicSuperops === true
+      ? buildDynamicSuperopPlan(module.functions, options.seed ?? 0)
+      : undefined;
+  if (dynamicPlan !== undefined) {
+    // Pure-ALU static idioms would overlap mined dynamic sites.
+    enabled.delete('ROTL');
+    enabled.delete('XOR_USHR');
+  }
   const synthesis: MeshSynthesisOptions = {
     ...(options.engines !== undefined ? { engines: options.engines } : {}),
     ...(options.pi !== undefined ? { pi: options.pi } : {}),
@@ -101,14 +122,21 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
       ...(options.classify !== undefined ? { classify: options.classify } : {}),
       ...(options.archetypes !== undefined ? { archetypes: options.archetypes } : {}),
     });
+    const dynamicSites = dynamicPlan?.sites.get(fn.id);
+    const functionSynthesis: MeshSynthesisOptions = {
+      ...synthesis,
+      ...(dynamicPlan === undefined ? {} : { dynamicSuperopSpecs: dynamicPlan.superops }),
+      ...(dynamicSites === undefined ? {} : { dynamicSites }),
+    };
     if (plan.nodeCount <= 1) {
-      const compiled = compileFunction(module, fn, enabled);
+      const compiled = compileFunction(module, fn, enabled, dynamicSites);
       if (synthesis.engines !== true) return compiled;
       return { ...compiled, engine: plan.nodeArchetypes?.[0] ?? 0 };
     }
+    const excluded = dynamicExclusions(dynamicSites);
     const candidates =
       synthesis.boundaryEntanglement === true
-        ? findEntangleCandidates(fn, plan.assignments)
+        ? findEntangleCandidates(fn, plan.assignments, excluded)
         : undefined;
     const passAViews = rewriteMeshFunction(fn, plan.assignments, plan.nodeCount);
     let captureA: MeshEdgeCapture | undefined;
@@ -118,7 +146,7 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
       passAViews.nodes,
       enabled,
       {
-        ...synthesis,
+        ...functionSynthesis,
         ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
       },
       plan.nodeArchetypes,
@@ -148,7 +176,7 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
           passBViews.nodes,
           enabled,
           {
-            ...synthesis,
+            ...functionSynthesis,
             ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
             forcedEdgeEngines: new Map(
               captureA.assignments.map((assignment) => [
@@ -158,6 +186,7 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
             ),
             forcedLayouts: captureA.layouts,
             attachHijacks: true,
+            dynamicRemoved: removeOps,
           },
           plan.nodeArchetypes,
           {
@@ -169,8 +198,13 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
         if (
           captureB !== undefined &&
           edgePlansReproduce(captureA, captureB) &&
-          validateProgram({ functions: [passB] }, { functionCount: module.functions.length })
-            .length === 0
+          validateProgram(
+            { functions: [passB] },
+            {
+              functionCount: module.functions.length,
+              ...(dynamicPlan === undefined ? {} : { superops: dynamicPlan.superops }),
+            },
+          ).length === 0
         ) {
           return passB;
         }
@@ -180,8 +214,28 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     }
     return passA;
   });
-  if (options.validate !== false) validateOrThrow(functions, 'mesh backend');
-  return { functions };
+  if (options.validate !== false) validateOrThrow(functions, 'mesh backend', dynamicPlan?.superops);
+  return {
+    functions,
+    ...(dynamicPlan === undefined || dynamicPlan.superops.length === 0
+      ? {}
+      : { superops: dynamicPlan.superops }),
+  };
+}
+
+function dynamicExclusions(
+  sites: DynamicSuperopSites | undefined,
+): ReadonlySet<string> | undefined {
+  if (sites === undefined) return undefined;
+  const excluded = new Set<string>();
+  for (const [blockId, list] of sites) {
+    for (const site of list) {
+      for (let offset = 0; offset < site.length; offset++) {
+        excluded.add(`${String(blockId)}:${String(site.start + offset)}`);
+      }
+    }
+  }
+  return excluded;
 }
 
 function removeOpsFromCommits(
@@ -307,6 +361,7 @@ function compileFunction(
   module: ModuleIR,
   fn: FunctionIR,
   enabledSuperops: ReadonlySet<string>,
+  dynamicSites?: DynamicSuperopSites,
 ): VmFunction {
   if (fn.localCount < fn.totalParams) {
     throw new Error(
@@ -325,6 +380,7 @@ function compileFunction(
     labels,
     reads,
     enabledSuperops,
+    ...(dynamicSites === undefined ? {} : { dynamicSites }),
     labelFor: (targetId, blockId) => labelFor(labels, targetId, fn, blockId),
     emitTerminator: (terminator, blockId) =>
       emitTerminator(assembler, fn, blockId, terminator, labels),

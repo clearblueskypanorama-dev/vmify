@@ -2,6 +2,11 @@ import type { VmFunction, VmProgram } from '../runtime/vm.js';
 import { hasChaosEngine } from '../runtime/chaos/registry.js';
 import { plainNodeCodes } from '../runtime/pool.js';
 import {
+  dynamicSuperopSize,
+  dynamicSuperopSpec,
+  type DynamicSuperopSpec,
+} from './dynamic-superops.js';
+import {
   Op,
   type OpDefinition,
   definitionOf,
@@ -38,6 +43,8 @@ export interface ValidateOptions {
   skipDataflow?: boolean;
   /** Total function count of the owning program when validating a single function in isolation. */
   functionCount?: number;
+  /** Fused handler table (`M3.3`); defaults to `program.superops`. */
+  superops?: readonly DynamicSuperopSpec[];
 }
 
 interface DecodedInstruction {
@@ -68,6 +75,7 @@ export function validateProgram(
     );
   }
   const issues: ValidationIssue[] = [];
+  const superops = options.superops ?? program.superops;
   program.functions.forEach((fn, fnId) => {
     checkFunctionShape(fn, fnId, issues);
     const codes =
@@ -95,19 +103,19 @@ export function validateProgram(
         issues.push({ fnId, pc: 0, code: 'empty_code', message: 'function has no instructions' });
         continue;
       }
-      const decoded = decode(view.code, fnId, issues);
+      const decoded = decode(view.code, fnId, issues, superops);
       if (decoded === undefined) continue;
       const functionCount = options.functionCount ?? program.functions.length;
-      checkOperands(functionCount, fn, fnId, view, decoded, issues);
-      checkHandlers(fn, fnId, view, decoded, issues);
-      checkFallThrough(fnId, decoded, issues);
+      checkOperands(functionCount, fn, fnId, view, decoded, issues, superops);
+      checkHandlers(fn, fnId, view, decoded, issues, superops);
+      checkFallThrough(fnId, decoded, issues, superops);
       // A mesh node's entry state comes from another node, so local definite
       // assignment cannot prove it. Structural checks above still run.
       if (options.skipDataflow !== true && view.nodeIndex === null) {
-        checkDefiniteAssignment(fn, fnId, view.code, decoded, issues);
+        checkDefiniteAssignment(fn, fnId, view.code, decoded, issues, superops);
       }
     }
-    checkChaosShape(fn, fnId, views, issues);
+    checkChaosShape(fn, fnId, views, issues, superops);
   });
   return issues;
 }
@@ -123,6 +131,7 @@ function checkChaosShape(
   fnId: number,
   views: readonly CodeView[],
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   const chaos = fn.chaos;
   const hasChaos = chaos !== undefined && chaos.length > 0;
@@ -174,7 +183,9 @@ function checkChaosShape(
     let pc = 0;
     while (pc < code.length) {
       const op = code[pc]!;
-      if (definitionOf(op) === undefined) return;
+      if (definitionOf(op) === undefined && dynamicSuperopSpec(superops, op) === undefined) {
+        return;
+      }
       if (op === Op.MESH_JUMP) meshJumps++;
       if (op === Op.CHAOS_JUMP) {
         chaosJumps++;
@@ -188,7 +199,7 @@ function checkChaosShape(
           });
         }
       }
-      pc += instructionSize(op);
+      pc += instructionSize(op, superops);
     }
   }
   if (hasChaos && meshJumps > 0) {
@@ -239,16 +250,18 @@ function decode(
   code: Uint16Array,
   fnId: number,
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): DecodedInstruction[] | undefined {
   const decoded: DecodedInstruction[] = [];
   let pc = 0;
   while (pc < code.length) {
     const op = code[pc]!;
-    if (definitionOf(op) === undefined) {
+    const spec = dynamicSuperopSpec(superops, op);
+    if (spec === undefined && definitionOf(op) === undefined) {
       issues.push({ fnId, pc, code: 'unknown_opcode', message: `unknown opcode ${String(op)}` });
       return undefined;
     }
-    const size = instructionSize(op);
+    const size = spec === undefined ? instructionSize(op) : dynamicSuperopSize(spec);
     if (pc + size > code.length) {
       issues.push({
         fnId,
@@ -271,43 +284,48 @@ function checkOperands(
   view: CodeView,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   const boundaries = new Set(decoded.map((instruction) => instruction.pc));
   for (const instruction of decoded) {
-    const definition = definitionOf(instruction.op)!;
-    definition.operands.forEach((kind, index) => {
-      const word = view.code[instruction.pc + 1 + index]!;
-      if (isSlotOperand(kind)) {
-        if (word >= fn.slotCount) {
+    const definition = definitionOf(instruction.op);
+    const spec = dynamicSuperopSpec(superops, instruction.op);
+    const operands = definition?.operands ?? spec?.operands;
+    if (operands !== undefined) {
+      operands.forEach((kind, index) => {
+        const word = view.code[instruction.pc + 1 + index]!;
+        if (isSlotOperand(kind)) {
+          if (word >= fn.slotCount) {
+            issues.push({
+              fnId,
+              pc: instruction.pc,
+              code: 'slot_out_of_range',
+              message: `${kind} operand ${String(word)} >= slotCount ${String(fn.slotCount)}`,
+            });
+          }
+          return;
+        }
+        if (kind === 'C') {
+          if (word >= view.consts.length) {
+            issues.push({
+              fnId,
+              pc: instruction.pc,
+              code: 'const_out_of_range',
+              message: `const index ${String(word)} >= consts ${String(view.consts.length)}`,
+            });
+          }
+          return;
+        }
+        if (kind === 'T' && !boundaries.has(word)) {
           issues.push({
             fnId,
             pc: instruction.pc,
-            code: 'slot_out_of_range',
-            message: `${kind} operand ${String(word)} >= slotCount ${String(fn.slotCount)}`,
+            code: 'bad_branch_target',
+            message: `branch target ${String(word)} is not an instruction boundary`,
           });
         }
-        return;
-      }
-      if (kind === 'C') {
-        if (word >= view.consts.length) {
-          issues.push({
-            fnId,
-            pc: instruction.pc,
-            code: 'const_out_of_range',
-            message: `const index ${String(word)} >= consts ${String(view.consts.length)}`,
-          });
-        }
-        return;
-      }
-      if (kind === 'T' && !boundaries.has(word)) {
-        issues.push({
-          fnId,
-          pc: instruction.pc,
-          code: 'bad_branch_target',
-          message: `branch target ${String(word)} is not an instruction boundary`,
-        });
-      }
-    });
+      });
+    }
 
     if (instruction.op === Op.CALL_DIRECT) {
       const callee = view.code[instruction.pc + 2]!;
@@ -332,7 +350,7 @@ function checkOperands(
     }
 
     if (instruction.op === Op.MESH_JUMP) {
-      checkMeshTarget(fn, fnId, view, instruction, issues);
+      checkMeshTarget(fn, fnId, view, instruction, issues, superops);
     }
   }
 }
@@ -343,6 +361,7 @@ function checkMeshTarget(
   view: CodeView,
   instruction: DecodedInstruction,
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   if (view.nodeIndex === null) {
     issues.push({
@@ -365,7 +384,7 @@ function checkMeshTarget(
     });
     return;
   }
-  if (!isInstructionBoundary(target.code, targetPc)) {
+  if (!isInstructionBoundary(target.code, targetPc, superops)) {
     issues.push({
       fnId,
       pc: instruction.pc,
@@ -381,6 +400,7 @@ function checkHandlers(
   view: CodeView,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   const handlers = view.handlers;
   if (handlers === undefined || handlers.length === 0) return;
@@ -414,7 +434,7 @@ function checkHandlers(
         });
         continue;
       }
-      if (!isInstructionBoundary(target.code, handler.catchOffset)) {
+      if (!isInstructionBoundary(target.code, handler.catchOffset, superops)) {
         issues.push({
           fnId,
           pc: 0,
@@ -435,13 +455,19 @@ function checkHandlers(
   }
 }
 
-function isInstructionBoundary(code: Uint16Array, pc: number): boolean {
+function isInstructionBoundary(
+  code: Uint16Array,
+  pc: number,
+  superops?: readonly DynamicSuperopSpec[],
+): boolean {
   let at = 0;
   while (at < code.length) {
     if (at === pc) return true;
     const op = code[at]!;
-    if (definitionOf(op) === undefined) return false;
-    at += instructionSize(op);
+    if (definitionOf(op) === undefined && dynamicSuperopSpec(superops, op) === undefined) {
+      return false;
+    }
+    at += instructionSize(op, superops);
   }
   return false;
 }
@@ -450,10 +476,13 @@ function checkFallThrough(
   fnId: number,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   const last = decoded[decoded.length - 1];
   if (last === undefined) return;
-  const flow = definitionOf(last.op)?.flow;
+  const flow =
+    definitionOf(last.op)?.flow ??
+    (dynamicSuperopSpec(superops, last.op) === undefined ? undefined : 'next');
   if (flow === 'next' || flow === 'branch') {
     issues.push({
       fnId,
@@ -470,6 +499,7 @@ function checkDefiniteAssignment(
   code: Uint16Array,
   decoded: readonly DecodedInstruction[],
   issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
 ): void {
   const byPc = new Map(decoded.map((instruction) => [instruction.pc, instruction]));
   const entry = new Set<number>();
@@ -504,14 +534,30 @@ function checkDefiniteAssignment(
     const instruction = byPc.get(pc);
     const incoming = inState.get(pc);
     if (instruction === undefined || incoming === undefined) continue;
-    const definition = definitionOf(instruction.op)!;
+    const definition = definitionOf(instruction.op);
+    const spec = dynamicSuperopSpec(superops, instruction.op);
+    const written = new Set<number>();
 
-    definition.operands.forEach((kind, index) => {
-      if (!readsSlot(kind)) return;
-      const slot = code[pc + 1 + index]!;
-      if (slot >= fn.slotCount) return;
-      if (!incoming.has(slot)) report(pc, String(slot), slot);
-    });
+    if (spec !== undefined) {
+      // Steps run in order inside one instruction, so a later step may read a
+      // slot an earlier step just wrote.
+      for (const step of spec.steps) {
+        for (let arg = 1; arg < step.args.length; arg++) {
+          const slot = code[pc + 1 + step.args[arg]!]!;
+          if (slot >= fn.slotCount) continue;
+          if (written.has(slot)) continue;
+          if (!incoming.has(slot)) report(pc, `${String(slot)}:${String(step.op)}`, slot);
+        }
+        written.add(code[pc + 1 + step.args[0]!]!);
+      }
+    } else if (definition !== undefined) {
+      definition.operands.forEach((kind, index) => {
+        if (!readsSlot(kind)) return;
+        const slot = code[pc + 1 + index]!;
+        if (slot >= fn.slotCount) return;
+        if (!incoming.has(slot)) report(pc, String(slot), slot);
+      });
+    }
 
     if (instruction.op === Op.CALL_DIRECT) {
       const argCount = code[pc + 3]!;
@@ -525,15 +571,21 @@ function checkDefiniteAssignment(
     }
 
     const outgoing = new Set(incoming);
-    definition.operands.forEach((kind, index) => {
-      if (writesSlot(kind)) outgoing.add(code[pc + 1 + index]!);
-    });
+    if (definition !== undefined) {
+      definition.operands.forEach((kind, index) => {
+        if (writesSlot(kind)) outgoing.add(code[pc + 1 + index]!);
+      });
+    } else {
+      for (const slot of written) outgoing.add(slot);
+    }
 
     const previous = outState.get(pc);
     if (previous !== undefined && sameSet(previous, outgoing)) continue;
     outState.set(pc, outgoing);
 
-    for (const successor of successorsOf(code, instruction, definition)) {
+    const successors =
+      definition === undefined ? [pc + instruction.size] : successorsOf(code, instruction, definition);
+    for (const successor of successors) {
       if (!byPc.has(successor)) continue;
       const existing = inState.get(successor);
       const merged = existing === undefined ? new Set(outgoing) : intersect(existing, outgoing);

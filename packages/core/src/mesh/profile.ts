@@ -88,7 +88,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       boundaryEntanglement: false,
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
-    dynamicSuperops: false,
+    dynamicSuperops: true,
     handlerMba: false,
     mergedHandlers: false,
   },
@@ -107,7 +107,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       boundaryEntanglement: true,
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
-    dynamicSuperops: false,
+    dynamicSuperops: true,
     handlerMba: false,
     mergedHandlers: false,
   },
@@ -127,9 +127,8 @@ const BOOLEAN_FIELDS = [
 
 /** Knobs that exist in the profile contract but land in a later milestone. */
 const MILESTONE_FIELDS: readonly (readonly [keyof MeshProfile, string])[] = [
-  ['dynamicSuperops', 'M3.3'],
-  ['handlerMba', 'M3.3'],
-  ['mergedHandlers', 'M3.3'],
+  ['handlerMba', 'M3.3b'],
+  ['mergedHandlers', 'M3.3b'],
 ];
 
 export function resolveMeshProfile(

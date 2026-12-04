@@ -25,10 +25,13 @@ function inTryRange(exceptions: readonly ExceptionEntry[], blockId: number): boo
 }
 
 function trailingHijackOps(
+  blockId: number,
   ops: readonly IrOp[],
+  excluded: ReadonlySet<string> | undefined,
 ): { readonly index: number; readonly op: HijackedEdgeOp }[] {
   const selected: { readonly index: number; readonly op: HijackedEdgeOp }[] = [];
   for (let index = ops.length - 1; index >= 0 && selected.length < 2; index--) {
+    if (excluded?.has(`${String(blockId)}:${String(index)}`) === true) break;
     const op = ops[index]!;
     if (!HIJACK_OPS.has(op.op)) break;
     if (op.op !== 'ADD_I32' && op.op !== 'SUB_I32' && op.op !== 'BIT_XOR') break;
@@ -43,6 +46,7 @@ function trailingHijackOps(
 export function findEntangleCandidates(
   fn: FunctionIR,
   assignments: ReadonlyMap<number, number>,
+  excluded?: ReadonlySet<string>,
 ): ReadonlyMap<number, EntangleCandidate> {
   const candidates = new Map<number, EntangleCandidate>();
   for (const block of fn.blocks) {
@@ -56,7 +60,7 @@ export function findEntangleCandidates(
     const targetNode = assignments.get(terminator.targetBlock);
     if (targetNode === undefined || targetNode === node) continue;
 
-    const trailing = trailingHijackOps(block.ops);
+    const trailing = trailingHijackOps(block.id, block.ops, excluded);
     if (trailing.length === 0) continue;
     candidates.set(block.id, {
       blockId: block.id,

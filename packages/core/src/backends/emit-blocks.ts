@@ -1,4 +1,5 @@
 import type { ConstantValue, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
+import type { DynamicSuperopSites } from '../isa/dynamic-superops.js';
 import type { Assembler } from '../runtime/encode.js';
 import { emitBlockWithSuperops } from './superops.js';
 
@@ -27,6 +28,8 @@ export interface BlockEmission {
   readonly labels: ReadonlyMap<number, number>;
   readonly reads: ReadonlyMap<number, number> | undefined;
   readonly enabledSuperops: ReadonlySet<string>;
+  /** Fused handler sites for this function (`M3.3a`). */
+  readonly dynamicSites?: DynamicSuperopSites;
   readonly labelFor: (targetId: number, blockId: number) => number;
   readonly emitTerminator: (terminator: IrTerminator, blockId: number) => void;
   /** Prefix for "missing label" errors; the mesh path names its nodes. */
@@ -41,8 +44,7 @@ export interface BlockEmission {
 export function emitBlocks(emission: BlockEmission): void {
   const { module, fn, assembler, labels, reads, enabledSuperops, labelFor, emitTerminator } =
     emission;
-  const prefix = emission.errorPrefix ?? '';
-  for (let index = 0; index < fn.blocks.length; index++) {
+  const prefix = emission.errorPrefix ?? '';  for (let index = 0; index < fn.blocks.length; index++) {
     const block = fn.blocks[index]!;
     const label = labels.get(block.id);
     if (label === undefined) {
@@ -52,11 +54,20 @@ export function emitBlocks(emission: BlockEmission): void {
     const nextBlockId = index + 1 < fn.blocks.length ? fn.blocks[index + 1]!.id : null;
     const emitOne = (op: IrOp): void => emitOp(assembler, module, fn, block.id, op);
     if (reads !== undefined) {
-      emitBlockWithSuperops(assembler, module, block, nextBlockId, reads, enabledSuperops, {
-        emitOp: emitOne,
-        emitTerminator: (terminator) => emitTerminator(terminator, block.id),
-        labelFor: (targetId) => labelFor(targetId, block.id),
-      });
+      emitBlockWithSuperops(
+        assembler,
+        module,
+        block,
+        nextBlockId,
+        reads,
+        enabledSuperops,
+        {
+          emitOp: emitOne,
+          emitTerminator: (terminator) => emitTerminator(terminator, block.id),
+          labelFor: (targetId) => labelFor(targetId, block.id),
+        },
+        emission.dynamicSites?.get(block.id),
+      );
     } else {
       for (const op of block.ops) emitOne(op);
       emitTerminator(block.terminator, block.id);

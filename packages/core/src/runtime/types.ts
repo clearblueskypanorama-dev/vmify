@@ -1,3 +1,4 @@
+import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import type { NodePool } from './pool.js';
 
 export interface VmBlockStart {
@@ -107,6 +108,11 @@ export interface VmFunction {
 
 export interface VmProgram {
   functions: readonly VmFunction[];
+  /**
+   * Ephemeral fused handlers (`M3.3`). Ids `128..135` are ISA fixed points and
+   * never travel on the wire; `runVm`/emitters read them from the program.
+   */
+  superops?: readonly DynamicSuperopSpec[];
 }
 
 export type SlotFile = unknown[] | Float64Array | Int32Array;
@@ -155,6 +161,11 @@ export interface VmRunOptions {
    * `invertible-dag` engine; plans never travel on the wire.
    */
   chaosPlans?: ReadonlyMap<number, unknown>;
+  /**
+   * Fused handler table for unpacked or reconstructed programs (`M3.3`).
+   * Defaults to `program.superops`.
+   */
+  superops?: readonly DynamicSuperopSpec[];
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -256,6 +267,8 @@ export interface RuntimeContext {
   engineMaps?: readonly (readonly number[] | undefined)[];
   /** Per-engine chaos build plans (`M3.2b`); absent for non-DAG programs. */
   chaosPlans?: ReadonlyMap<number, unknown>;
+  /** Fused handler table (`M3.3`); defaults to `program.superops`. */
+  superops?: readonly DynamicSuperopSpec[];
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

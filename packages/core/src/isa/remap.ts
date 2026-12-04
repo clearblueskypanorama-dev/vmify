@@ -1,6 +1,7 @@
 import { computeDigestChain } from '../runtime/integrity.js';
 import type { VmChaosEdge, VmFunction, VmNodeCode, VmProgram } from '../runtime/types.js';
 import type { EngineMaps } from './maps.js';
+import { isDynamicSuperopId } from './dynamic-superops.js';
 import { instructionSize } from './spec.js';
 
 /**
@@ -15,14 +16,22 @@ export function remapProgramOpcodes(
   program: VmProgram,
   maps: readonly EngineMaps[],
 ): VmProgram {
-  return { functions: program.functions.map((fn) => remapFunction(fn, maps)) };
+  const superops = program.superops;
+  return {
+    ...program,
+    functions: program.functions.map((fn) => remapFunction(fn, maps, superops)),
+  };
 }
 
-function remapFunction(fn: VmFunction, maps: readonly EngineMaps[]): VmFunction {
+function remapFunction(
+  fn: VmFunction,
+  maps: readonly EngineMaps[],
+  superops: VmProgram['superops'],
+): VmFunction {
   if (fn.nodes !== undefined && fn.nodes.length > 0) {
     const nodes = fn.nodes.map((node) => {
       const engine = node.engine ?? fn.engine ?? 0;
-      return { ...node, code: remapCode(node.code, encFor(maps, engine)) };
+      return { ...node, code: remapCode(node.code, encFor(maps, engine), superops) };
     });
     const withDigests = nodes.some((node) => node.digest !== undefined)
       ? attachDigests(nodes, fn.chaos)
@@ -36,7 +45,7 @@ function remapFunction(fn: VmFunction, maps: readonly EngineMaps[]): VmFunction 
   }
   return {
     ...fn,
-    code: remapCode(fn.code, encFor(maps, fn.engine ?? 0)),
+    code: remapCode(fn.code, encFor(maps, fn.engine ?? 0), superops),
     physical: true,
   };
 }
@@ -47,13 +56,18 @@ function encFor(maps: readonly EngineMaps[], engine: number): readonly number[] 
   return map.enc;
 }
 
-function remapCode(code: Uint16Array, enc: readonly number[]): Uint16Array {
+function remapCode(
+  code: Uint16Array,
+  enc: readonly number[],
+  superops: VmProgram['superops'],
+): Uint16Array {
   const remapped = new Uint16Array(code);
   let pc = 0;
   while (pc < remapped.length) {
     const logical = remapped[pc]!;
-    remapped[pc] = enc[logical] ?? logical;
-    pc += instructionSize(logical);
+    // Dynamic superop ids are ISA fixed points and keep their identity.
+    if (!isDynamicSuperopId(logical)) remapped[pc] = enc[logical] ?? logical;
+    pc += instructionSize(logical, superops);
   }
   return remapped;
 }

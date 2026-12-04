@@ -156,7 +156,14 @@ export function opcodeName(op: number): string {
 }
 
 /** Word length of an instruction, or 1 for an unknown opcode. */
-export function instructionSize(op: number): number {
+export function instructionSize(
+  op: number,
+  superops?: readonly { readonly id: number; readonly operands: readonly OperandKind[] }[],
+): number {
+  if (superops !== undefined && op >= 128) {
+    const spec = superops.find((entry) => entry.id === op);
+    if (spec !== undefined) return 1 + spec.operands.length;
+  }
   const definition = BY_ID.get(op);
   return definition === undefined ? 1 : 1 + definition.operands.length;
 }

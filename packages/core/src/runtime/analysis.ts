@@ -18,19 +18,24 @@ export interface ProgramAnalysis {
 export function analyzeProgram(program: VmProgram): ProgramAnalysis {
   const usedOpcodes = new Set<number>();
   const engineOpcodes = new Map<number, Set<number>>();
+  const superops = program.superops;
 
   program.functions.forEach((fn, fnId) => {
     if (fn.nodes !== undefined && fn.nodes.length > 0) {
       const codes = plainNodeCodes(fn, fnId);
       fn.nodes.forEach((node, nodeIndex) => {
         const code = codes[nodeIndex]!;
-        usedOpcodesOfCode(code, usedOpcodes);
-        usedOpcodesOfCode(code, engineSet(engineOpcodes, node.engine ?? fn.engine ?? 0));
+        usedOpcodesOfCode(code, usedOpcodes, superops);
+        usedOpcodesOfCode(
+          code,
+          engineSet(engineOpcodes, node.engine ?? fn.engine ?? 0),
+          superops,
+        );
       });
       return;
     }
-    usedOpcodesOfCode(fn.code, usedOpcodes);
-    usedOpcodesOfCode(fn.code, engineSet(engineOpcodes, fn.engine ?? 0));
+    usedOpcodesOfCode(fn.code, usedOpcodes, superops);
+    usedOpcodesOfCode(fn.code, engineSet(engineOpcodes, fn.engine ?? 0), superops);
   });
 
   return {

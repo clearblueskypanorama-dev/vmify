@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
+import { dynamicSuperopSpec, type DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import {
   addAny,
   divideAny,
@@ -181,6 +182,7 @@ export function runVm(
     ...(pool === undefined ? {} : { pool }),
     ...(options.engineMaps === undefined ? {} : { engineMaps: options.engineMaps }),
     ...(options.chaosPlans === undefined ? {} : { chaosPlans: options.chaosPlans }),
+    ...(options.superops === undefined ? {} : { superops: options.superops }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -196,6 +198,42 @@ export function runVm(
   }
   releaseExecution(pool, frames);
   throw new TypeError('the VM entry function suspended unexpectedly');
+}
+
+/**
+ * Executes one ephemeral fused handler (`M3.3a`). Steps run in order and use
+ * the canonical `Int32` semantics of their `Op` handlers.
+ */
+function runDynamicSuperop(
+  slots: SlotFile,
+  code: Uint16Array,
+  pc: number,
+  spec: DynamicSuperopSpec,
+): number {
+  const base = pc + 1;
+  for (const step of spec.steps) {
+    const dst = code[base + step.args[0]!]!;
+    const a = code[base + step.args[1]!]!;
+    if (step.op === Op.MOV) {
+      slots[dst] = slots[a]!;
+      continue;
+    }
+    const b = code[base + step.args[2]!]!;
+    const left = slots[a] as number;
+    const right = slots[b] as number;
+    if (step.op === Op.ADD_I32) slots[dst] = (left + right) | 0;
+    else if (step.op === Op.SUB_I32) slots[dst] = (left - right) | 0;
+    else if (step.op === Op.MUL_I32) slots[dst] = (left * right) | 0;
+    else if (step.op === Op.IMUL32) slots[dst] = Math.imul(left, right);
+    else if (step.op === Op.BIT_AND) slots[dst] = left & right;
+    else if (step.op === Op.BIT_OR) slots[dst] = left | right;
+    else if (step.op === Op.BIT_XOR) slots[dst] = left ^ right;
+    else if (step.op === Op.SHL) slots[dst] = left << right;
+    else if (step.op === Op.SHR) slots[dst] = left >> right;
+    else if (step.op === Op.USHR) slots[dst] = left >>> right;
+    else throw new RangeError(`unsupported superop step ${String(step.op)}`);
+  }
+  return pc + 1 + spec.operands.length;
 }
 
 function makeFrame(
@@ -340,6 +378,17 @@ function drive(
       }
       for (;;) {
         const rawOp = code[pc]!;
+        const superop = dynamicSuperopSpec(
+          context.superops ?? context.program.superops,
+          rawOp,
+        );
+        if (superop !== undefined) {
+          if (counters !== undefined) {
+            counters[rawOp] = (counters[rawOp] ?? 0) + 1;
+          }
+          pc = runDynamicSuperop(slots, code, pc, superop);
+          continue;
+        }
         const op = (
           context.engineMaps === undefined
             ? rawOp

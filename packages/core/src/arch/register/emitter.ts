@@ -14,6 +14,13 @@ import { emitChaosSupport } from '../../runtime/emit/chaos.js';
 import { emitIntegritySupport } from '../../runtime/emit/integrity.js';
 import { emitNodePoolSupport } from '../../runtime/emit/pool.js';
 import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
+import type { MbaOptions } from '../../runtime/emit/mba.js';
+import { selectMergeGroups } from '../../runtime/emit/merge.js';
+import {
+  emitSynthesisSupport,
+  hasSynthesisTarget,
+  type SynthesisOptions,
+} from '../../runtime/emit/synthesis.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
 import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {
@@ -52,6 +59,8 @@ import {
 } from '../../pipeline/runner.js';
 import type { RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
+import { wrapInt32Mba, type Int32Op } from './mba.js';
+import { buildMergedArm } from './merge.js';
 
 /**
  * Register runtime emitter (`V2-4a`).
@@ -85,6 +94,12 @@ export interface RegisterEmitOptions {
   readonly maxResidentNodes?: number;
   /** Integrity mismatch response (`passive` by default). */
   readonly tamper?: TamperPolicy;
+  /** Seeded MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`V2-5a`). */
+  readonly handlerMba?: boolean;
+  /** Share decode across same-signature cold handler arms (`V2-5a`). */
+  readonly mergedHandlers?: boolean;
+  /** Lv.2 `new Function` handler synthesis (`V2-5a`, CSP opt-in). */
+  readonly runtimeSynthesis?: boolean;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -233,6 +248,14 @@ function rawGlobal(name: string): JsExpr {
   return { kind: 'global', name: rawName(name) };
 }
 
+const SYNTH_TARGETS: readonly Int32Op[] = ['ADD_I32', 'SUB_I32', 'BIT_XOR'];
+const SYNTH_PROPS = ['a', 's', 'x'] as const;
+
+function synthesisCallExpr(op: Int32Op, lhs: JsExpr, rhs: JsExpr): JsExpr {
+  const index = SYNTH_TARGETS.indexOf(op);
+  return call(prop(rawGlobal('_sy'), SYNTH_PROPS[index]!), [lhs, rhs]);
+}
+
 function shuffleInPlace<T>(values: T[], seed: number): void {
   const prng = createSeededPrng(seed);
   for (let index = values.length - 1; index > 0; index--) {
@@ -361,6 +384,7 @@ export function emitRegisterRuntime(
   const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
   const features = detectRuntimeFeatures(program, used);
 
+  const seed = options.seed ?? 0;
   const hooks = options.hooks ?? [];
   const session = createRuntimeBuildSession({ seed: 0 });
   const arena = session.arena;
@@ -368,6 +392,16 @@ export function emitRegisterRuntime(
   const fresh = (): SymId => buildContext.freshSym();
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxDepth = options.maxCallDepth ?? 12000;
+  const mbaOptions: MbaOptions | undefined =
+    options.handlerMba === true ? { enabled: true, seed } : undefined;
+  const synthesis: SynthesisOptions | undefined =
+    options.runtimeSynthesis === true && hasSynthesisTarget(used)
+      ? { seed, ...(mbaOptions === undefined ? {} : { mba: mbaOptions }) }
+      : undefined;
+  const mbaBase =
+    mbaOptions === undefined
+      ? buildContext.emitInt32Binary
+      : wrapInt32Mba(buildContext.emitInt32Binary, seed);
 
   const P = fresh();
   const D = fresh();
@@ -402,7 +436,6 @@ export function emitRegisterRuntime(
     }
   }
   const release = buildRelease(hooks, buildContext);
-  const seed = options.seed ?? 0;
   const blinded =
     options.packed === undefined && options.stringBlinding !== undefined
       ? {
@@ -448,6 +481,9 @@ export function emitRegisterRuntime(
         }),
       ),
     );
+  }
+  if (synthesis !== undefined) {
+    rawPrelude.push(...namespaceRaw(emitSynthesisSupport(synthesis)));
   }
   const postPrelude: string[] = [];
   if (features.hasNodePool || features.hasIntegrity) {
@@ -655,7 +691,16 @@ export function emitRegisterRuntime(
     fresh,
     helper,
     readConst: (indexExpr) => readConstHook(frameSymbols, indexExpr),
-    int32: composeInt32Binary(hooks, buildContext.emitInt32Binary, buildContext),
+    int32: composeInt32Binary(
+      hooks,
+      (op, lhs, rhs) => {
+        if (synthesis !== undefined && SYNTH_TARGETS.includes(op)) {
+          return synthesisCallExpr(op, lhs, rhs);
+        }
+        return mbaBase(op, lhs, rhs);
+      },
+      buildContext,
+    ),
     ...(release === undefined ? {} : { release: release.sym }),
     nodeBeforeSwitch,
     nodeAfterSwitch,
@@ -672,13 +717,30 @@ export function emitRegisterRuntime(
     if (options.maps !== undefined && engine !== undefined) {
       shuffleInPlace(entries, deriveSubSeed(seed, `arm-order:${String(engine)}`));
     }
-    return entries.map(([opcode, body]) => {
-      const label =
-        options.maps === undefined || engine === undefined
-          ? opcode
-          : (options.maps[engine]?.enc[opcode] ?? opcode);
-      return { tests: [lit(label)], body: [...body, breakStmt] };
-    });
+    const labelOf = (opcode: number): number =>
+      options.maps === undefined || engine === undefined
+        ? opcode
+        : (options.maps[engine]?.enc[opcode] ?? opcode);
+    const cases: { tests: readonly JsExpr[]; body: readonly JsStmt[] }[] = [];
+    const merged = new Set<number>();
+    if (options.mergedHandlers === true && engine !== undefined && engine <= 2) {
+      const groups = selectMergeGroups(
+        entries.map(([opcode]) => opcode),
+        deriveSubSeed(seed, `merge-engine:${String(engine)}`),
+      );
+      for (const group of groups) {
+        cases.push({
+          tests: group.map((opcode) => lit(labelOf(opcode))),
+          body: [...buildMergedArm(group, armEnv, labelOf), breakStmt],
+        });
+        for (const opcode of group) merged.add(opcode);
+      }
+    }
+    for (const [opcode, body] of entries) {
+      if (merged.has(opcode)) continue;
+      cases.push({ tests: [lit(labelOf(opcode))], body: [...body, breakStmt] });
+    }
+    return cases;
   };
   const includedHelpers = helperGroups.filter((build) =>
     Object.keys(build.symbols).some((name) => neededHelpers.has(name)),
@@ -1050,6 +1112,21 @@ export function emitRegisterRuntime(
   ];
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
+  const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
+  const entryStatements: JsStmt[] =
+    synthesis === undefined
+      ? [ret(entryArrow)]
+      : (() => {
+          const entrySym = fresh();
+          return [
+            decl(entrySym, entryArrow),
+            expr(assign(
+              prop(id(entrySym), 'synthesisMode'),
+              fn([], [ret(prop(rawGlobal('_sy'), 'm'))], true),
+            )),
+            ret(id(entrySym)),
+          ];
+        })();
   let outer: readonly JsStmt[] = [
     decl(
       P,
@@ -1067,7 +1144,7 @@ export function emitRegisterRuntime(
     decl(sr, fn([srCtx, srR], srBody)),
     decl(ra, fn([raCtx, raR, raOk, raV], raBody)),
     decl(sa, fn([saCtx, saId, saA, saCells, saTv, saHm], saBody)),
-    ret(fn([enId, enA, enTv, enEnv], entryBody, true)),
+    ...entryStatements,
   ];
   for (const hook of hooks) {
     if (hook.transformProgramAst !== undefined) {

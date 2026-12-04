@@ -253,7 +253,8 @@ IR Bytecode → Compact Varint 직렬화
    - `passive` 기본 방출 코드에는 `debugger`·무한 루프·강제 크래시가 0건이며, DevTools/Profiler/Coverage에서 실행이 중단되지 않아야 한다. `aggressiveTrap`/`degradeOnTamper`는 명시 opt-in에서만 등장하고 상호 배타다.
 5. **CSP·Lv.2 (`M4.5`)**:
    - `runtimeSynthesis: false`(기본) 방출 코드에 `eval`/`new Function`/문자열 `setTimeout`/동적 `import()`가 0건이어야 한다.
-   - Lv.2 opt-in은 세션/에폭당 1회만 조립하고, 차단된 타깃 환경에서 static 폴백 및 런타임 진단 상태(`synthesisMode: 'fallback-static'`)를 기록한다.
+   - Lv.2 opt-in은 세션/에폭당 1회만 조립하고, M4.5 범위는 MBA 대상 산술 핸들러 3종(`ADD_I32`/`SUB_I32`/`BIT_XOR`)이다. 차단된 타깃 환경에서 inline 식 static 폴백 및 런타임 진단 상태(`synthesisMode: 'synthesized' | 'fallback-static'`)를 기록한다. 디스패처 전체 합성은 후속 과제다.
+   - `tamperResponse` 게이트: `passive`/`degrade` 방출 코드에 `debugger` 0건, `trap`에만 `debugger` 존재. `passive`는 불일치 시 통제된 `RangeError`, `degrade`는 조용한 진행을 검증한다.
 6. **무회귀**: `fast` literal golden SHA-256 불변, 기존 `balanced`/`hardened` G-3 지표(AST 유사도·엔트로피·명령 수) 무회귀.
 
 ---

@@ -261,5 +261,6 @@ interface CallFrame {
    - `VmRunOptions.perCallStats`/standalone `perCallStats()`가 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 노출한다(`M4.4` 구현 완료).
    - `NodePool`의 pinned `node.code`는 epoch wipe 대상이 아니다.
 4. **Opt-in 하드닝 (`runtimeSynthesis`/`tamperResponse`/`allowPreludeHop`, `M4.5`)**:
-   - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, 차단된 타깃 환경에서는 static 폴백으로 전환하며 **런타임 진단 상태**(`synthesisMode: 'fallback-static'`)에 기록한다.
-   - `tamperResponse` 기본값은 `passive`다. `degrade`/`trap`은 `hardened` opt-in 전용이며 상호 배타다. `passive` 방출 코드에는 `debugger`·무한 루프·강제 크래시가 없어야 한다.
+   - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, M4.5 범위는 MBA 대상 산술 핸들러 3종(`ADD_I32`/`SUB_I32`/`BIT_XOR`)이다. 차단된 타깃 환경에서는 inline 식 static 폴백으로 전환하며 **런타임 진단 상태**(`synthesisMode: 'synthesized' | 'fallback-static'`)에 기록한다.
+   - `tamperResponse` 기본값은 `passive`다. `passive`는 `INV-C1` 불일치 시 통제된 `RangeError`로 중단하며 `debugger`·무한 루프·프로세스 강제 크래시가 없다. `degrade`는 검증을 무시하고 변조 코드를 실행하고, `trap`은 `debugger;` 후 `RangeError`를 던진다. `degrade`/`trap`은 `hardened` opt-in 전용이며 상호 배타다.
+   - `allowPreludeHop`은 `asyncMeshHopping: true`에서만 허용하고 첫 `await` 이전 hop을 예외 허용한다. 이는 `INV-T3` 규칙 2의 명시적 예외이며 `metadata.profile`에 남긴다.

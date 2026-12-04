@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.4` 구현 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.4` 구현 완료, `M4.5` 설계 확정)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -59,17 +59,22 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 ### D36. Lv.2 런타임 합성 (`runtimeSynthesis`, `M4.5`)
 
-- **Opt-in 전용**이며 CSP 기본 경로에서 제외한다. `new Function`은 **세션/에폭당 1회** 핸들러·디스패처 조립에만 사용하고, 함수 호출·루프 반복마다 생성하는 것을 금지한다.
-- `new Function`이 차단된 타깃 환경에서는 **명시적 static 폴백**으로 전환하고 **런타임 진단 상태**(예: 런타임 인스턴스 상태/테스트 훅의 `synthesisMode: 'fallback-static'`)에 기록한다(빌드 타임 `ObfuscateResult.metadata`와 혼동하지 않는다). 조용히 무시하지 않는다.
+- **Opt-in 전용**이며 CSP 기본 경로에서 제외한다. `new Function`은 **세션/에폭당 1회** 핸들러 조립에만 사용하고, 함수 호출·루프 반복마다 생성하는 것을 금지한다.
+- **M4.5 범위**: 디스패처 전체가 아니라 **MBA 대상 산술 핸들러 3종(`ADD_I32`, `SUB_I32`, `BIT_XOR`)**을 합성한다. 소스는 시드 기반으로 마스킹한 문자열로 방출하고, IIFE 초기화 시 1회 디코드한 뒤 `new Function`으로 `{ [op]: (x, y) => ... }`를 만든다. MBA가 켜진 hardened에서는 같은 MBA 식을 합성 소스에 넣는다.
+- **디스패처 골격은 static 유지**: 전체 `_dr` 합성은 수십 개 클로저 헬퍼 의존성과 static fallback 이중 방출로 크기·복잡도가 커지므로 M4.5에서 제외하고 후속 과제로 남긴다. 합성된 핸들러는 기존 static 디스패처가 호출한다.
+- `new Function`이 차단된 타깃 환경에서는 원래 inline 식으로 **명시적 static 폴백**하고 **런타임 진단 상태**(`synthesisMode: 'synthesized' | 'fallback-static'`)에 기록한다(빌드 타임 `ObfuscateResult.metadata`와 혼동하지 않는다). 조용히 무시하지 않는다.
 - `runtimeSynthesis: false`(기본) 방출 코드에는 `eval`, `new Function`, 문자열 `setTimeout`/`setInterval`, 동적 `import()`가 **0건**이어야 한다(정적 검사 게이트).
 
 ### D37. 탐지/대응 분리, 단일 정본 `profile`, 그리고 명시적 예외 (`M4.5`)
 
-- **`profile` 단일 정본 & 호환 별칭 규칙**: Phase 4 노브의 단일 정본은 `ObfuscateOptions.profile`이다. 기존 최상위 옵션(`fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`)은 호환 별칭으로만 정규화하며, 최상위 옵션과 `profile` 값이 서로 충돌하면(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`) 즉시 오류로 거부한다.
+- **`profile` 단일 정본 & 호환 별칭 규칙**: Phase 4 노브의 단일 정본은 `ObfuscateOptions.profile`이다. 기존 최상위 옵션(`fiberInterleaving`·`perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`)은 호환 별칭으로만 정규화하며, 최상위 옵션과 `profile` 값이 서로 충돌하면(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`) 즉시 오류로 거부한다. `aggressiveTrap: true`는 `tamperResponse: 'trap'`, `degradeOnTamper: true`는 `'degrade'`로 정규화한다.
 - **기본 대응은 `passive`**다. `tamperResponse: 'degrade' | 'trap'`은 `hardened`에서만 명시적으로 켤 수 있고, 두 옵션(`degradeOnTamper`/`aggressiveTrap`)을 동시에 `true`로 주면 `Error`로 거부한다.
-- `degrade`는 조용한 결과 오염을 허용하는 대신 명시적 opt-in에서만 동작하고, `passive` 기본 경로에서는 절대 사용하지 않는다.
-- `allowPreludeHop`은 `asyncMeshHopping`이 켜진 경우에만 허용하고, `INV-T3` 규칙 2의 예외임을 `metadata.profile`에 남긴다.
-- **도구 호환**: `passive` 방출 코드에는 `debugger` 문·무한 루프·강제 크래시가 없어야 하며, DevTools/Profiler/Coverage와 Sentry류 APM에서 실행이 중단되지 않아야 한다([THREAT_MODEL.md](../THREAT_MODEL.md) §5.2).
+- **대응 정의**:
+  - `passive`(기본): `INV-C1` 불일치 시 **통제된 `RangeError`로 실행을 중단**한다. `debugger`·무한 루프·프로세스 강제 크래시는 없다.
+  - `degrade`: 불일치를 무시하고 변조된 코드를 그대로 실행한다(조용한 결과 오염). 명시적 opt-in에서만 동작한다.
+  - `trap`: 방출 런타임에 `debugger;`를 실행한 뒤 `RangeError`를 던진다. opt-in 전용이며 `debugger` 문은 이 경로에만 등장한다.
+- `allowPreludeHop`은 `asyncMeshHopping`이 켜진 경우에만 허용하고, 첫 `await` 이전 hop을 예외적으로 허용한다. `INV-T3` 규칙 2의 예외임을 `metadata.profile`에 남긴다.
+- **도구 호환**: `passive`/`degrade` 방출 코드에는 `debugger` 문·무한 루프·강제 크래시가 없어야 하며, DevTools/Profiler/Coverage와 Sentry류 APM에서 실행이 중단되지 않아야 한다([THREAT_MODEL.md](../THREAT_MODEL.md) §5.2).
 
 ### D38. `G-4` 검증 체계 — 결정론 CI + 커밋 리포트
 
@@ -102,7 +107,7 @@ export interface MeshProfile {
 }
 ```
 
-- **프리셋 기본값**: `fast`는 전 필드 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`를 켰다. `balanced`는 `fiberInterleaving` opt-in이며 `decoyRatio`는 자동 승격하지 않는다(명시 시 `<= 0.15`).
+- **프리셋 기본값**: `fast`는 전 필드 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`를 켰다. `M4.5` 필드는 모든 프리셋에서 `runtimeSynthesis: false`/`allowPreludeHop: false`/`tamperResponse: 'passive'`가 기본이며, `balanced`/`hardened`의 명시 opt-in으로만 바뀐다. `balanced`는 `fiberInterleaving` opt-in이며 `decoyRatio`는 자동 승격하지 않는다(명시 시 `<= 0.15`).
 - **유효성**: `asyncHopBudget ∈ [0, 8]`(정수; `> 0`은 `asyncMeshHopping` 필요, `asyncMeshHopping: true`에서 `0` 명시 거부·생략 시 기본 예산 `8` 승격), `fiberSliceBudget >= 1`(정수; 기본값 `128` 이외의 오버라이드는 `fiberInterleaving` 필요), `decoyRatio ∈ [0, 0.35]`(비-hardened는 `≤ 0.15`), `decoyRatio > 0`은 `fiberInterleaving` 필요, `allowPreludeHop`은 `asyncMeshHopping` 필요, `tamperResponse != 'passive'`는 `hardened` 전용.
 - **와이어 불변**: Phase 4는 **wire v5를 유지**한다. fiber·hop·per-call key는 런타임 프레임 상태이지 와이어 필드가 아니다.
 
@@ -117,7 +122,7 @@ export interface MeshProfile {
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
 | **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 구현 완료) |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 (`M4.4` 구현 완료) |
-| **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |
+| **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 (`M4.5` 설계 확정) |
 | **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |
 
 각 단위는 `tsc`·영향 테스트·배치 전체 스위트를 통과한 뒤 독립 커밋한다.

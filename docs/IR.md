@@ -971,6 +971,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **버그 수정**: `V2-7b`의 공유 WTF-8 빌더가 3바이트 분기에서 첫 continuation 바이트를 12비트 위치에 놓던 순서 오류를 바로잡았다. packed/literal 모두 원래 순서로 복원됐다.
 4. **검증**: `key-blinding` 11개, `register-emitter`/`preset-mesh`/`pack`/`obfuscate`/`prepared` 113개 green, `npx tsc -b` clean.
 
+### 4.42 per-call LUT의 JsAst 전환 (`V2-7c-2b-3`)
+
+> **상태**: 구현 완료(2026-12-05). `_PS`/`_EP`/`_ck`/`_xl`/`_rv`/`_km`이 helper map으로 들어갔다.
+
+1. **`buildPerCallHelper`**: 카운터, epoch, LUT 디코더, release를 JsAst로 만든다. `_mx`는 per-call 헬퍼 안에 로컬로 두어 raw `_$mx`와의 심볼 결합을 피한다.
+2. **호출 지점**: `mfBody`가 helper 맵을 먼저 쓰도록 `helper()` 정의를 `helperMap` 직후로 옮겼다. `arms.ts`의 `_xl`도 `env.helper('_xl')`로 바꿨다.
+3. **불변**: bench의 per-call 지표는 `decodes 1,002`, `bytes 12,036`, `refCount 0`, `activeLuts 0`으로 동일하다.
+4. **검증**: `register-lifecycle`, `v2-hotfix`, `register-hardening`, `pack`, `register-emitter`, `preset-mesh` 114개 green, `bench:m4` ok.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

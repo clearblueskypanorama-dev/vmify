@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -97,7 +97,7 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 | `V2-4b` | Phase E1 | mesh 디스패처, slot permutation(`π_k`) | `nodeCount` 2~3 차분·예외·`finally` 순서 일치 (`V2-4b` 구현 완료) |
 | `V2-4c` | Phase E2~E3 | ISA permutation, key blinding, v2 packed codec | literal/packed × 시드 차분, key-blinding 벡터, 결정론 해시 (`V2-4c` 구현 완료) |
 | `V2-4d-1` | Phase E4 | chaos canopy artifact plugin, `CHAOS_JUMP`, `_ch` | hop 차분·강제 엔진 패리티·결정론 (`V2-4d-1` 구현 완료) |
-| `V2-4d-2` | Phase E5 | integrity/seal, node pool | tamper 3단계, pool 통계, `V2-0` 회귀 |
+| `V2-4d-2` | Phase E5 | integrity/seal, node pool | tamper 3단계, pool 통계, `V2-0` 회귀 (`V2-4d-2` 구현 완료) |
 | `V2-4d-3` | Phase E5 | `balanced` 공개 컷오버 | `balanced` literal/packed 차분 + G-3 지표 무회귀 |
 | `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
 | `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |

@@ -809,8 +809,8 @@ export function emitStringDecodeToLines(
     `${indent}while (${counter} < ${bytes}.length) {`,
     `${indent}  const f = ${bytes}[${counter}++];`,
     `${indent}  if (f < 128) ${out} += String.fromCharCode(f);`,
-    `${indent}  else if ((f & 224) === 192) ${out} += String.fromCharCode(((${bytes}[${counter}++] & 63) << 6) | (f & 31));`,
-    `${indent}  else ${out} += String.fromCharCode(((${bytes}[${counter}++] & 63) << 12) | ((${bytes}[${counter}++] & 63) << 6) | (f & 15));`,
+    `${indent}  else if ((f & 224) === 192) ${out} += String.fromCharCode(((f & 31) << 6) | (${bytes}[${counter}++] & 63));`,
+    `${indent}  else ${out} += String.fromCharCode(((f & 15) << 12) | ((${bytes}[${counter}++] & 63) << 6) | (${bytes}[${counter}++] & 63));`,
     `${indent}}`,
   ];
 }
@@ -1059,4 +1059,129 @@ export function buildSynthesisHelper(
       decl(sy, call(id(sf), [])),
     ],
   };
+}
+
+/**
+ * Literal key-blinding decoder (`V2-7c-2b-2`). `_bs(s, ms)` turns the masked
+ * base64 payload back into a string, or into a per-call record when the caller
+ * asked for one.
+ */
+export function buildBlindHelper(
+  fresh: (hint?: string) => SymId,
+  mode: StringBlindingMode,
+  perCall = false,
+): RuntimeHelperBuild {
+  const bs = fresh('bs');
+  const s = fresh('s');
+  const ms = fresh('ms');
+  const b = fresh('b');
+  const v = fresh('v');
+  const nb = fresh('nb');
+  const i = fresh('i');
+  const c = fresh('c');
+  const d = fresh('d');
+  const st = fresh('st');
+  const o = fresh('o');
+  const f = fresh('f');
+  const t1 = fresh('t1');
+  const t2 = fresh('t2');
+  const A = (
+    op: '=' | '+=' | '-=' | '^=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
+  const digit = cond(
+    bin('&&', bin('>=', id(c), lit(65)), bin('<=', id(c), lit(90))),
+    bin('-', id(c), lit(65)),
+    cond(
+      bin('&&', bin('>=', id(c), lit(97)), bin('<=', id(c), lit(122))),
+      bin('-', id(c), lit(71)),
+      cond(
+        bin('&&', bin('>=', id(c), lit(48)), bin('<=', id(c), lit(57))),
+        bin('+', id(c), lit(4)),
+        cond(bin('===', id(c), lit(43)), lit(62), lit(63)),
+      ),
+    ),
+  );
+  const body: JsStmt[] = [
+    decl(b, array([])),
+    decl(v, lit(0), 'let'),
+    decl(nb, lit(0), 'let'),
+    forRange(i, lit(0), bin('<', id(i), prop(id(s), 'length')), increment(i), [
+      decl(c, call(prop(id(s), 'charCodeAt'), [id(i)])),
+      ifStmt(bin('===', id(c), lit(61)), [{ kind: 'break' }]),
+      decl(d, digit),
+      A('=', id(v), bin('&', bin('|', bin('<<', id(v), lit(6)), id(d)), lit(0xffffff))),
+      A('+=', id(nb), lit(6)),
+      ifStmt(bin('>=', id(nb), lit(8)), [
+        A('-=', id(nb), lit(8)),
+        expr(call(prop(id(b), 'push'), [bin('&', bin('>>', id(v), id(nb)), lit(255))])),
+      ]),
+    ]),
+  ];
+
+  if (perCall) {
+    body.push(ret(object([
+      { key: 'z', value: lit(1) },
+      { key: 'm', value: bin('>>>', id(ms), lit(0)) },
+      { key: 'b', value: newExpr(global('Uint8Array'), [id(b)]) },
+    ])));
+  } else {
+    body.push(decl(st, bin('||', bin('>>>', id(ms), lit(0)), lit(0x6d2b79f5)), 'let'));
+    body.push(forRange(i, lit(0), bin('<', id(i), prop(id(b), 'length')), increment(i), [
+      A('^=', id(st), bin('<<', id(st), lit(13))),
+      A('^=', id(st), bin('>>>', id(st), lit(17))),
+      A('^=', id(st), bin('<<', id(st), lit(5))),
+      A('=', id(st), bin('>>>', id(st), lit(0))),
+      A('^=', index(id(b), id(i)), bin('&', id(st), lit(255))),
+    ]));
+    if (mode === 'utf16') {
+      body.push(decl(o, lit(''), 'let'));
+      body.push(forRange(
+        i,
+        lit(0),
+        bin('<', bin('+', id(i), lit(1)), prop(id(b), 'length')),
+        assign(id(i), bin('+', id(i), lit(2))),
+        [
+          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+            bin('|', index(id(b), id(i)), bin('<<', index(id(b), bin('+', id(i), lit(1))), lit(8))),
+          ])),
+        ],
+      ));
+      body.push(ret(id(o)));
+    } else {
+      body.push(decl(o, lit(''), 'let'));
+      body.push(decl(i, lit(0), 'let'));
+      body.push(whileStmt(bin('<', id(i), prop(id(b), 'length')), [
+        decl(f, index(id(b), id(i))),
+        A('+=', id(i), lit(1)),
+        ifStmt(bin('<', id(f), lit(128)), [
+          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [id(f)])),
+        ], [
+          ifStmt(bin('===', bin('&', id(f), lit(224)), lit(192)), [
+            decl(t1, index(id(b), id(i))),
+            A('+=', id(i), lit(1)),
+            A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+              bin('|', bin('<<', bin('&', id(f), lit(31)), lit(6)), bin('&', id(t1), lit(63))),
+            ])),
+          ], [
+            decl(t1, index(id(b), id(i))),
+            A('+=', id(i), lit(1)),
+            decl(t2, index(id(b), id(i))),
+            A('+=', id(i), lit(1)),
+            A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
+              bin(
+                '|',
+                bin('|', bin('<<', bin('&', id(f), lit(15)), lit(12)), bin('<<', bin('&', id(t1), lit(63)), lit(6))),
+                bin('&', id(t2), lit(63)),
+              ),
+            ])),
+          ]),
+        ]),
+      ]));
+      body.push(ret(id(o)));
+    }
+  }
+
+  return { symbols: { _bs: bs }, stmts: [decl(bs, fn([s, ms], body))] };
 }

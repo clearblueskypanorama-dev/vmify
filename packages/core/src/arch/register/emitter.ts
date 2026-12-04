@@ -9,7 +9,6 @@ import {
 import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
-import { emitStringBlindSupport } from '../../runtime/codegen/blind.js';
 import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { emitIntegritySupport } from '../../runtime/codegen/integrity.js';
 import { emitNodePoolSupport } from '../../runtime/codegen/pool.js';
@@ -36,6 +35,7 @@ import type {
 import { collectUsedOpcodes } from '../../runtime/used.js';
 import {
   buildArgsHelpers,
+  buildBlindHelper,
   buildClassHelpers,
   buildClosureHelpers,
   buildFiberHelper,
@@ -442,7 +442,18 @@ export function emitRegisterRuntime(
   const sr = fresh();
   const ra = fresh();
   const sa = fresh();
+  const blinded =
+    options.packed === undefined && options.stringBlinding !== undefined
+      ? {
+          table: buildBlindedStringTable(program, seed),
+          mode: options.stringBlinding,
+        }
+      : undefined;
 
+  const preTableHelpers: readonly RuntimeHelperBuild[] =
+    blinded === undefined || blinded.table.size === 0
+      ? []
+      : [buildBlindHelper(fresh, blinded.mode, perCall !== undefined)];
   const helperGroups: readonly RuntimeHelperBuild[] = [
     buildTdzHelper(fresh),
     buildClosureHelpers(fresh, { P, mf, dr, sa }),
@@ -473,34 +484,12 @@ export function emitRegisterRuntime(
     ['_ra', ra],
     ['_sa', sa],
   ]);
-  for (const build of helperGroups) {
+  for (const build of [...preTableHelpers, ...helperGroups]) {
     for (const [name, sym] of Object.entries(build.symbols)) {
       helperMap.set(name, sym);
     }
   }
   const release = buildRelease(hooks, buildContext);
-  const blinded =
-    options.packed === undefined && options.stringBlinding !== undefined
-      ? {
-          table: buildBlindedStringTable(program, seed),
-          mode: options.stringBlinding,
-        }
-      : undefined;
-  const emitConst: ConstEmitter = (value) => {
-    if (blinded !== undefined && typeof value === 'string') {
-      const entry = blinded.table.get(value);
-      if (entry !== undefined) {
-        return call(rawGlobal('_bs'), [
-          lit(base64Encode(maskedStringBytes(value, entry.maskSeed, blinded.mode))),
-          lit(entry.maskSeed),
-        ]);
-      }
-    }
-    return constExpr(value);
-  };
-  const functionTable = options.packed === undefined
-    ? program.functions.map((entry) => functionExpr(entry, emitConst))
-    : [];
   const rawPrelude: string[] =
     options.packed !== undefined
       ? namespaceRaw(
@@ -512,9 +501,7 @@ export function emitRegisterRuntime(
             perCall !== undefined,
           ),
         )
-      : blinded === undefined || blinded.table.size === 0
-        ? []
-        : namespaceRaw(emitStringBlindSupport(blinded.mode, perCall !== undefined));
+      : [];
   // `V2-7b`: one FNV-1a mix helper per bundle when any accumulator is present.
   const fnvNeeded =
     features.hasNodePool || features.hasIntegrity || perCall !== undefined;
@@ -735,6 +722,21 @@ export function emitRegisterRuntime(
     neededHelpers.add(name);
     return id(sym);
   };
+  const emitConst: ConstEmitter = (value) => {
+    if (blinded !== undefined && typeof value === 'string') {
+      const entry = blinded.table.get(value);
+      if (entry !== undefined) {
+        return call(helper('_bs'), [
+          lit(base64Encode(maskedStringBytes(value, entry.maskSeed, blinded.mode))),
+          lit(entry.maskSeed),
+        ]);
+      }
+    }
+    return constExpr(value);
+  };
+  const functionTable = options.packed === undefined
+    ? program.functions.map((entry) => functionExpr(entry, emitConst))
+    : [];
   const frameSymbols: FrameSymbols = {
     ctx: drCtx,
     exec: drEx,
@@ -1479,6 +1481,7 @@ export function emitRegisterRuntime(
     (hook) => hook.emitRuntimeSupport?.(buildContext) ?? [],
   );
   let outer: readonly JsStmt[] = [
+    ...preTableHelpers.flatMap((build) => build.stmts),
     ...supportStatements,
     decl(
       P,

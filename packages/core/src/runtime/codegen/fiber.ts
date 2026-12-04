@@ -1,10 +1,11 @@
 import { deriveSubSeed } from '../../mutation/seed.js';
-import { FIBER_RATIO_SCALE } from '../fiber.js';
 import type { FiberPolicy } from '../types.js';
 
+/** Fixed-point scale for the emitted slice ratio (16.16). */
+const FIBER_RATIO_SCALE = 0x10000;
+
 /**
- * Emits the M4.3 fiber scheduler as plain JS. `runtime/fiber.ts` is the
- * reference implementation; slice counts and accounting must match exactly.
+ * Emits the M4.3 fiber scheduler as plain JS.
  */
 export function emitFiberSupport(policy: FiberPolicy): string[] {
   const seed = deriveSubSeed(policy.seed >>> 0, 'fiber');

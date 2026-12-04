@@ -1,4 +1,4 @@
-import type { VmFunction, VmProgram } from '../runtime/vm.js';
+import type { VmFunction, VmProgram } from '../runtime/types.js';
 import { hasChaosEngine } from '../runtime/chaos/registry.js';
 import { plainNodeCodes } from '../runtime/pool.js';
 import {

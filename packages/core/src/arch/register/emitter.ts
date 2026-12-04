@@ -1256,27 +1256,31 @@ export function emitRegisterRuntime(
       { key: 'rs', value: id(saRs) },
       { key: 'rj', value: id(saRj) },
     ])),
+    ...(needsRel ? [decl(saEx, undefined, 'let')] : []),
     tryStmt(
       [
         ...(needsRel
           ? [
-              decl(saEx, object([
-                {
-                  key: 'fs',
-                  value: array([
-                    call(id(mf), [
-                      id(saId),
-                      id(saA),
-                      lit(-1),
-                      id(saTv),
-                      id(saCells),
-                      un('void', lit(0)),
-                      id(saHm),
+              expr(assign(
+                id(saEx),
+                object([
+                  {
+                    key: 'fs',
+                    value: array([
+                      call(id(mf), [
+                        id(saId),
+                        id(saA),
+                        lit(-1),
+                        id(saTv),
+                        id(saCells),
+                        un('void', lit(0)),
+                        id(saHm),
+                      ]),
                     ]),
-                  ]),
-                },
-                { key: 'cap', value: id(saCap) },
-              ])),
+                  },
+                  { key: 'cap', value: id(saCap) },
+                ]),
+              )),
               ...(fiber === undefined
                 ? []
                 : [expr(assign(id(lastEx), id(saEx)))]),

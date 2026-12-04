@@ -5,7 +5,6 @@ export * from './options.js';
 export * from './ir/index.js';
 export * as arch from './arch/register/index.js';
 export * as isa from './isa/index.js';
-export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
 export * as graph from './graph/index.js';
 export * as mesh from './mesh/index.js';

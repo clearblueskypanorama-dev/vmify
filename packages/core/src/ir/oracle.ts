@@ -104,9 +104,13 @@ function constantToValue(constant: ConstantValue | undefined, index: number): un
 }
 
 function readConstant(ctx: OracleContext, index: number): unknown {
+  const constant = ctx.module.constants[index];
+  // A regexp literal creates a fresh instance on every evaluation, so its
+  // `lastIndex` must not be shared through the constant cache.
+  if (constant?.kind === 'regexp') return constantToValue(constant, index);
   const cached = ctx.constants[index];
   if (cached?.done === true) return cached.value;
-  const value = constantToValue(ctx.module.constants[index], index);
+  const value = constantToValue(constant, index);
   ctx.constants[index] = { done: true, value };
   return value;
 }

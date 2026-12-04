@@ -1,4 +1,8 @@
-import type { SeededPrng } from '../backends/types.js';
+export interface SeededPrng {
+  nextU32(): number;
+  nextFloat(): number;
+  nextInt(maxExclusive: number): number;
+}
 
 /** Deterministic mulberry32 PRNG for polymorphic/metamorphic passes. */
 export function createSeededPrng(seed: number): SeededPrng {

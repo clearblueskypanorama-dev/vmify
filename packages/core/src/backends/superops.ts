@@ -1,200 +1,18 @@
 import type { BasicBlock, FunctionIR, IrOp, IrTerminator, ModuleIR } from '../ir/types.js';
 import type { DynamicSuperopSite } from '../isa/dynamic-superops.js';
 import type { Assembler } from '../runtime/encode.js';
+import { countBlockReads } from '../arch/register/peephole.js';
+import {
+  STATIC_SUPEROP_META,
+  type StaticSuperopName,
+} from '../arch/register/spec.js';
 import type { NodeAssignment, SuperopPattern, SuperopPlan } from './types.js';
 
-export type SuperopName = 'JLT' | 'JGT' | 'JSEQ' | 'JBITNZ' | 'ADD_JMP' | 'XOR_USHR' | 'ROTL';
-
-const SUPEROP_META: Record<SuperopName, { id: number; opcodes: string[] }> = {
-  JLT: { id: 23, opcodes: ['LT', 'JMP_IF_FALSE'] },
-  JGT: { id: 24, opcodes: ['GT', 'JMP_IF_FALSE'] },
-  JSEQ: { id: 25, opcodes: ['SEQ', 'JMP_IF_FALSE'] },
-  JBITNZ: { id: 26, opcodes: ['BIT_AND', 'SEQ', 'JMP_IF_FALSE'] },
-  XOR_USHR: { id: 27, opcodes: ['USHR', 'BIT_XOR'] },
-  ROTL: { id: 28, opcodes: ['SHL', 'USHR', 'BIT_OR'] },
-  ADD_JMP: { id: 29, opcodes: ['ADD_I32', 'JMP'] },
-};
-
-function addSlotRead(counts: Map<number, number>, slot: number): void {
-  counts.set(slot, (counts.get(slot) ?? 0) + 1);
-}
+export type SuperopName = StaticSuperopName;
 
 /** Counts every slot read across all blocks of a function for safe dead-temp checks. */
 export function countSlotReads(fn: FunctionIR): Map<number, number> {
-  const counts = new Map<number, number>();
-  for (const block of fn.blocks) {
-    for (const op of block.ops) {
-      switch (op.op) {
-        case 'MOV':
-        case 'CHECK_TDZ':
-        case 'STORE_GLOBAL':
-        case 'CELL_NEW':
-        case 'CELL_GET':
-        case 'NEG':
-        case 'POS':
-        case 'NOT':
-        case 'BIT_NOT':
-        case 'TYPEOF':
-        case 'VOID':
-        case 'GET_KEYS':
-        case 'REQUIRE_OBJECT':
-        case 'SET_THIS':
-          addSlotRead(counts, 'src' in op ? op.src : 'initSrc' in op ? op.initSrc : 'cellSlot' in op ? op.cellSlot : op.obj);
-          break;
-        case 'CELL_SET':
-          addSlotRead(counts, op.cellSlot);
-          addSlotRead(counts, op.src);
-          break;
-        case 'INC':
-        case 'DEC':
-        case 'POST_INC':
-        case 'POST_DEC':
-          addSlotRead(counts, op.target);
-          break;
-        case 'ADD_ANY':
-        case 'ADD_I32':
-        case 'SUB_I32':
-        case 'MUL_I32':
-        case 'SUB_ANY':
-        case 'MUL_ANY':
-        case 'DIV_ANY':
-        case 'MOD_ANY':
-        case 'POW_ANY':
-        case 'BIT_AND':
-        case 'BIT_OR':
-        case 'BIT_XOR':
-        case 'SHL':
-        case 'SHR':
-        case 'USHR':
-        case 'EQ':
-        case 'NEQ':
-        case 'SEQ':
-        case 'SNEQ':
-        case 'LT':
-        case 'LTE':
-        case 'GT':
-        case 'GTE':
-          addSlotRead(counts, op.a);
-          addSlotRead(counts, op.b);
-          break;
-        case 'IN':
-          addSlotRead(counts, op.key);
-          addSlotRead(counts, op.obj);
-          break;
-        case 'INSTANCEOF':
-          addSlotRead(counts, op.lhs);
-          addSlotRead(counts, op.rhs);
-          break;
-        case 'ARR_NEW':
-          for (let i = 0; i < op.count; i++) addSlotRead(counts, op.startSlot + i);
-          break;
-        case 'ARR_PUSH':
-          addSlotRead(counts, op.array);
-          addSlotRead(counts, op.src);
-          break;
-        case 'OBJ_SPREAD':
-          addSlotRead(counts, op.obj);
-          addSlotRead(counts, op.src);
-          break;
-        case 'GET_PROP':
-        case 'DEL_PROP':
-          addSlotRead(counts, op.obj);
-          addSlotRead(counts, op.key);
-          break;
-        case 'SET_PROP':
-          addSlotRead(counts, op.obj);
-          addSlotRead(counts, op.key);
-          addSlotRead(counts, op.val);
-          break;
-        case 'MAKE_CLOSURE':
-          for (let i = 0; i < op.cellCount; i++) addSlotRead(counts, op.cellStartSlot + i);
-          break;
-        case 'CALL':
-          addSlotRead(counts, op.callee);
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'CALL_DIRECT':
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'CALL_METHOD':
-          addSlotRead(counts, op.obj);
-          addSlotRead(counts, op.key);
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'NEW':
-          addSlotRead(counts, op.ctor);
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'CALL_ARGS':
-          addSlotRead(counts, op.callee);
-          addSlotRead(counts, op.thisVal);
-          addSlotRead(counts, op.args);
-          break;
-        case 'NEW_ARGS':
-          addSlotRead(counts, op.ctor);
-          addSlotRead(counts, op.args);
-          break;
-        case 'SUPER_CALL_ARGS':
-          addSlotRead(counts, op.args);
-          break;
-        case 'MAKE_CLASS':
-          addSlotRead(counts, op.ctor);
-          addSlotRead(counts, op.parent);
-          break;
-        case 'GET_SUPER':
-          addSlotRead(counts, op.key);
-          break;
-        case 'CALL_SUPER':
-          addSlotRead(counts, op.key);
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'SUPER_CALL':
-          for (let i = 0; i < op.argCount; i++) addSlotRead(counts, op.argStartSlot + i);
-          break;
-        case 'SET_HOME':
-          addSlotRead(counts, op.closure);
-          addSlotRead(counts, op.home);
-          break;
-        case 'ARRAY_REST':
-          addSlotRead(counts, op.src);
-          break;
-        case 'OBJECT_REST':
-          addSlotRead(counts, op.src);
-          addSlotRead(counts, op.exclusions);
-          break;
-        case 'CONST':
-        case 'LOAD_UNINIT':
-        case 'LOAD_GLOBAL':
-        case 'TYPEOF_GLOBAL':
-        case 'OBJ_NEW':
-        case 'GET_THIS':
-        case 'GET_ARGS':
-        case 'MAKE_FUNCTION':
-        case 'NEW_TARGET':
-        case 'REST_ARGS':
-          break;
-      }
-    }
-    switch (block.terminator.op) {
-      case 'JMP_IF_FALSE':
-        addSlotRead(counts, block.terminator.condSlot);
-        break;
-      case 'RET':
-        addSlotRead(counts, block.terminator.valSlot);
-        break;
-      case 'THROW':
-        addSlotRead(counts, block.terminator.errSlot);
-        break;
-      case 'AWAIT':
-        addSlotRead(counts, block.terminator.promiseSlot);
-        break;
-      case 'JMP':
-      case 'MESH_JUMP':
-      case 'END_FINALLY':
-        break;
-    }
-  }
-  return counts;
+  return countBlockReads(fn.blocks);
 }
 
 function isZeroConst(module: ModuleIR, constIdx: number): boolean {
@@ -206,6 +24,22 @@ function numberConstOf(module: ModuleIR, op: IrOp | undefined): number | undefin
   if (op?.op !== 'CONST') return undefined;
   const c = module.constants[op.constIdx];
   return c?.kind === 'number' ? c.value : undefined;
+}
+
+/** Nearest constant written to `slot` before `before`, stopping at an overwrite. */
+function shiftConstantBefore(
+  module: ModuleIR,
+  ops: readonly IrOp[],
+  before: number,
+  slot: number,
+): number | undefined {
+  for (let index = before - 1; index >= 0; index--) {
+    const op = ops[index]!;
+    if (op.op === 'CONST' && op.dst === slot) return numberConstOf(module, op);
+    if ('dst' in op && op.dst === slot) return undefined;
+    if ('target' in op && op.target === slot) return undefined;
+  }
+  return undefined;
 }
 
 /** Scans assigned blocks and reports frequency of fusible Phase 1 superoperator idioms. */
@@ -311,7 +145,21 @@ export function mineRegisterSuperoperators(
             reads.get(op1.dst) === 1 &&
             ((op2.a === op0.dst && op2.b === op1.dst) || (op2.b === op0.dst && op2.a === op1.dst))
           ) {
-            bump('ROTL');
+            // ROTL is only valid when the two shifts are constants that sum to
+            // 32; the emitter checks the same condition before fusing.
+            if (module !== undefined) {
+              const k1 = shiftConstantBefore(module, ops, i, op0.b);
+              const k2 = shiftConstantBefore(module, ops, i + 1, op1.b);
+              if (
+                k1 !== undefined &&
+                k2 !== undefined &&
+                k1 > 0 &&
+                k1 < 32 &&
+                k1 + k2 === 32
+              ) {
+                bump('ROTL');
+              }
+            }
           }
         }
       }
@@ -320,11 +168,11 @@ export function mineRegisterSuperoperators(
 
   const patterns: SuperopPattern[] = [];
   for (const [name, frequency] of counts) {
-    const meta = SUPEROP_META[name];
+    const meta = STATIC_SUPEROP_META[name];
     patterns.push({
       id: meta.id,
       name,
-      opcodes: meta.opcodes,
+      opcodes: [...meta.opcodes],
       frequency,
     });
   }

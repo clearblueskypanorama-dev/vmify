@@ -280,6 +280,14 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     const parentFn = info?.parentFunctionId ?? null;
     parentLower.set(lowerId, parentFn === null ? 0 : (lowerIdByScopeFn.get(parentFn) ?? 0));
   }
+  const isDescendantOf = (fnId: number, owner: number): boolean => {
+    let current = fnId;
+    while (current !== -1) {
+      if (current === owner) return true;
+      current = parentLower.get(current) ?? -1;
+    }
+    return false;
+  };
   const functionNodeByLowerId = new Map<number, AstNode>();
   for (const entry of functions) functionNodeByLowerId.set(entry.fnId, entry.node);
 
@@ -329,6 +337,10 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
       selfOwner ?? (declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0));
     const refLower = reference.functionId === null ? 0 : (lowerIdByScopeFn.get(reference.functionId) ?? 0);
     if (refLower === 0) continue;
+    // A target's own-name cell only exists inside that target's subtree. A
+    // sibling target must read the name through the live env bridge instead of
+    // capturing a cell it never initialized.
+    if (selfOwner !== undefined && !isDescendantOf(refLower, selfOwner)) continue;
     let current = refLower;
     while (current !== declLower && current !== -1) {
       addCaptured(current, binding.id);

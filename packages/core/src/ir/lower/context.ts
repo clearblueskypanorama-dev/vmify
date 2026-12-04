@@ -123,6 +123,14 @@ export class ModuleBuilder {
     this.constants.push(value);
     return this.constants.length - 1;
   }
+
+  /** Function that owns a target's own-name cell, if `bindingId` is one. */
+  selfOwnerOf(bindingId: number): number | undefined {
+    for (const [fnId, id] of this.selfBindings) {
+      if (id === bindingId) return fnId;
+    }
+    return undefined;
+  }
 }
 
 /**
@@ -188,7 +196,12 @@ export class LowerContext {
 
   /** True when a binding lives outside the selectively lowered forest. */
   isOuterBinding(binding: BindingInfo): boolean {
-    return this.outerBindings.has(binding.id);
+    if (this.outerBindings.has(binding.id)) return true;
+    // A target's self cell is local to that target (and its descendants). A
+    // sibling reads the name through the env bridge, not an uninitialized cell.
+    const owner = this.module.selfOwnerOf(binding.id);
+    if (owner === undefined || owner === this.functionId) return false;
+    return !this.capturedBindings.includes(binding.id);
   }
 
   build(

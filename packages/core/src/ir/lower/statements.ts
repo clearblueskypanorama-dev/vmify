@@ -29,6 +29,14 @@ export function lowerStatement(ctx: LowerContext, node: AstNode): void {
     }
     case 'ExpressionStatement': {
       const expression = asNode(node.expression);
+      // A directive prologue entry is a bare string literal: it has no runtime
+      // effect, and keeping it would leak `"use vmify"` into the constant pool.
+      if (
+        expression?.type === 'Literal' &&
+        typeof (expression as { readonly value?: unknown }).value === 'string'
+      ) {
+        return;
+      }
       if (expression !== undefined) ctx.dispatch.lowerExpression(ctx, expression);
       return;
     }

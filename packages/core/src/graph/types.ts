@@ -39,6 +39,8 @@ export interface RegionNode {
   readonly engineVariant: number;
   readonly isHot: boolean;
   readonly blocks: readonly BasicBlock[];
+  /** Original function block id for each node-local block index. */
+  readonly sourceBlockIds: readonly number[];
   readonly exceptions: readonly ExceptionEntry[];
   readonly slotLayout: readonly number[];
 }

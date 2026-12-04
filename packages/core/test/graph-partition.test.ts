@@ -53,7 +53,11 @@ describe('graph partition (V2-2)', () => {
         expect(region.blocks.map((block) => block.id)).toEqual(
           region.blocks.map((_, index) => index),
         );
+        expect(region.sourceBlockIds).toHaveLength(region.blocks.length);
       }
+      expect(
+        node.nodes.flatMap((region) => region.sourceBlockIds).sort((a, b) => a - b),
+      ).toEqual(fn.blocks.map((block) => block.id).sort((a, b) => a - b));
       expect(node.nodes.length).toBeGreaterThanOrEqual(1);
     }
   });

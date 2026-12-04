@@ -61,6 +61,7 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
       engineVariant: plan.nodeArchetypes?.[nodeId] ?? 0,
       isHot: blocks.some((block) => block.isHotLoop),
       blocks: localBlocks,
+      sourceBlockIds: blocks.map((block) => block.id),
       exceptions: fn.exceptions.filter((entry) =>
         blocks.some(
           (block) =>

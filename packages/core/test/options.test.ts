@@ -1,31 +1,54 @@
 import { describe, expect, it } from 'vitest';
 import { obfuscate } from '../src/index.js';
-import { assertSupportedOptions, type ObfuscateOptions } from '../src/options.js';
+import { assertSupportedOptions } from '../src/options.js';
 
-/** Options that are declared but not wired; enabling one must fail loudly. */
-const UNIMPLEMENTED = [
-  'runtimeSynthesis',
-  'allowPreludeHop',
-  'aggressiveTrap',
-  'degradeOnTamper',
-] as const satisfies readonly (keyof ObfuscateOptions)[];
-
-describe('unsupported obfuscate options', () => {
-  for (const name of UNIMPLEMENTED) {
-    it(`rejects ${name}: true`, () => {
-      expect(() => obfuscate('out = 1;', { [name]: true })).toThrow(/"\w+" is not implemented yet/);
-      expect(() => obfuscate('out = 1;', { [name]: true })).toThrow(name);
-    });
-
-    it(`accepts ${name}: false`, () => {
+describe('Phase 4 option aliases (M4.5)', () => {
+  it('accepts every Phase 4 alias', () => {
+    for (const name of [
+      'fiberInterleaving',
+      'perCallDecode',
+      'runtimeSynthesis',
+      'allowPreludeHop',
+      'aggressiveTrap',
+      'degradeOnTamper',
+    ] as const) {
       expect(() => obfuscate('out = 1;', { [name]: false })).not.toThrow();
-    });
-  }
+    }
+  });
 
-  it('names every requested option in one error', () => {
-    expect(() =>
-      assertSupportedOptions({ runtimeSynthesis: true, aggressiveTrap: true }),
-    ).toThrow(/"runtimeSynthesis", "aggressiveTrap" are not implemented yet/);
+  it('normalizes synthesis and prelude-hop aliases into the profile', () => {
+    const hardened = obfuscate('out = 1;', {
+      preset: 'hardened',
+      runtimeSynthesis: true,
+      allowPreludeHop: true,
+    });
+    expect(hardened.metadata.profile).toMatchObject({
+      runtimeSynthesis: true,
+      allowPreludeHop: true,
+    });
+
+    const balanced = obfuscate('out = 1;', {
+      preset: 'balanced',
+      runtimeSynthesis: true,
+      allowPreludeHop: true,
+      profile: { asyncMeshHopping: true },
+    });
+    expect(balanced.metadata.profile).toMatchObject({
+      runtimeSynthesis: true,
+      allowPreludeHop: true,
+    });
+  });
+
+  it('normalizes tamper aliases into a single response tier', () => {
+    const trap = obfuscate('out = 1;', { preset: 'hardened', aggressiveTrap: true });
+    expect(trap.metadata.profile.tamperResponse).toBe('trap');
+    const degrade = obfuscate('out = 1;', {
+      preset: 'hardened',
+      degradeOnTamper: true,
+    });
+    expect(degrade.metadata.profile.tamperResponse).toBe('degrade');
+    const passive = obfuscate('out = 1;', { preset: 'hardened' });
+    expect(passive.metadata.profile.tamperResponse).toBe('passive');
   });
 
   it('normalizes the implemented per-call alias into the profile', () => {
@@ -90,6 +113,18 @@ describe('unsupported obfuscate options', () => {
         profile: { perCallDecode: true },
       }),
     ).toThrow(/conflicts with profile\.perCallDecode/);
+    expect(() =>
+      assertSupportedOptions({
+        runtimeSynthesis: false,
+        profile: { runtimeSynthesis: true },
+      }),
+    ).toThrow(/conflicts with profile\.runtimeSynthesis/);
+    expect(() =>
+      assertSupportedOptions({
+        allowPreludeHop: false,
+        profile: { allowPreludeHop: true },
+      }),
+    ).toThrow(/conflicts with profile\.allowPreludeHop/);
   });
 
   it('is a no-op for implemented options', () => {

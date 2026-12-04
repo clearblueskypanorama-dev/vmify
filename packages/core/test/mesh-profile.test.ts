@@ -243,10 +243,23 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(() => resolveMeshProfile('fast', { perCallDecode: true })).toThrow(/fast/);
   });
 
-  it('rejects Phase 4 features until their milestone lands', () => {
-    expect(() => resolveMeshProfile('hardened', { runtimeSynthesis: true })).toThrow(/M4\.5/);
-    expect(() => resolveMeshProfile('hardened', { tamperResponse: 'trap' })).toThrow(/M4\.5/);
-    expect(() => resolveMeshProfile('hardened', { tamperResponse: 'degrade' })).toThrow(/M4\.5/);
+  it('accepts Phase 4 hardening knobs as opt-ins', () => {
+    expect(
+      resolveMeshProfile('hardened', { runtimeSynthesis: true }).runtimeSynthesis,
+    ).toBe(true);
+    expect(
+      resolveMeshProfile('balanced', { runtimeSynthesis: true }).runtimeSynthesis,
+    ).toBe(true);
+    expect(resolveMeshProfile('hardened', { allowPreludeHop: true })).toMatchObject({
+      allowPreludeHop: true,
+      asyncMeshHopping: true,
+    });
+    expect(resolveMeshProfile('hardened', { tamperResponse: 'trap' }).tamperResponse).toBe(
+      'trap',
+    );
+    expect(
+      resolveMeshProfile('hardened', { tamperResponse: 'degrade' }).tamperResponse,
+    ).toBe('degrade');
   });
 
   it('validates Phase 4 budgets, caps and couplings before the milestone gate', () => {

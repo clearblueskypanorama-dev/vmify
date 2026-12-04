@@ -187,6 +187,15 @@ function lowerIdentifier(ctx: LowerContext, node: AstNode): number {
   }
   const binding = ctx.bindings.get(reference.bindingId);
   if (binding === undefined) throw new Error(`unknown binding ${String(reference.bindingId)}`);
+  if (ctx.isOuterBinding(binding)) {
+    const dst = ctx.alloc();
+    ctx.emit({
+      op: 'LOAD_GLOBAL',
+      dst,
+      nameConstIdx: ctx.module.addConstant({ kind: 'string', value: binding.name }),
+    });
+    return dst;
+  }
   const cell = ctx.cellSlots.get(binding.id);
   if (cell !== undefined) {
     const dst = ctx.alloc();
@@ -223,7 +232,12 @@ function lowerUnary(ctx: LowerContext, node: AstNode): number {
   }
   if (operator === 'typeof' && argument.type === 'Identifier') {
     const reference = ctx.references.get(startOf(argument));
-    if (reference !== undefined && reference.bindingId === null) {
+    const binding =
+      reference?.bindingId == null ? undefined : ctx.bindings.get(reference.bindingId);
+    if (
+      reference !== undefined &&
+      (reference.bindingId === null || (binding !== undefined && ctx.isOuterBinding(binding)))
+    ) {
       const dst = ctx.alloc();
       ctx.emit({
         op: 'TYPEOF_GLOBAL',
@@ -377,7 +391,7 @@ function lowerUpdate(ctx: LowerContext, node: AstNode): number {
   if (binding !== undefined) ctx.rejectImmutableWrite(argument, binding);
   const increment = node.operator === '++';
   const work = ctx.alloc();
-  if (binding === undefined) {
+  if (binding === undefined || ctx.isOuterBinding(binding)) {
     ctx.emit({
       op: 'LOAD_GLOBAL',
       dst: work,
@@ -397,15 +411,7 @@ function lowerUpdate(ctx: LowerContext, node: AstNode): number {
       ? { op: increment ? 'INC' : 'DEC', target: work }
       : { op: increment ? 'POST_INC' : 'POST_DEC', dst, target: work },
   );
-  if (binding === undefined) {
-    ctx.emit({
-      op: 'STORE_GLOBAL',
-      nameConstIdx: ctx.module.addConstant({ kind: 'string', value: String(argument.name) }),
-      src: work,
-    });
-  } else {
-    ctx.writeBinding(binding, work);
-  }
+  ctx.storeReference(argument, binding, work);
   if (node.prefix === true) {
     ctx.emit({ op: 'MOV', dst, src: work });
   }

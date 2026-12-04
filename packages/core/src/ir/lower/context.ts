@@ -16,6 +16,12 @@ export class UnsupportedSyntaxError extends Error {
 
 export interface LowerOptions {
   sourceType?: 'module' | 'script';
+  /**
+   * `V2-2` selective lowering. When present, only these top-level function
+   * nodes and their nested functions are lowered; bindings declared outside
+   * that forest become globals for the host `env` bridge.
+   */
+  targetStarts?: readonly number[];
 }
 
 export interface LoweredProgram {
@@ -108,6 +114,8 @@ export class ModuleBuilder {
   readonly capturedByFunction = new Map<number, number[]>();
   /** functionId → binding ids declared here that need a cell. */
   readonly cellBindings = new Map<number, Set<number>>();
+  /** functionId → the function's own name binding, lowered as a local cell. */
+  readonly selfBindings = new Map<number, number>();
 
   addConstant(value: ConstantValue): number {
     const existing = this.constants.findIndex((entry) => sameConstant(entry, value));
@@ -172,8 +180,15 @@ export class LowerContext {
     readonly functionId: number,
     readonly capturedBindings: readonly number[],
     readonly dispatch: LowerDispatch,
+    readonly outerBindings: ReadonlySet<number> = new Set<number>(),
+    readonly selfBindingId: number | undefined = undefined,
   ) {
     this.currentScopeId = scopeId;
+  }
+
+  /** True when a binding lives outside the selectively lowered forest. */
+  isOuterBinding(binding: BindingInfo): boolean {
+    return this.outerBindings.has(binding.id);
   }
 
   build(
@@ -216,6 +231,7 @@ export class LowerContext {
       this.capturedSlots.push(slot);
     }
     this.initializeScope(this.scopeId);
+    this.initializeSelfBinding();
     if (usesArguments) {
       // The `arguments` binding is an implicit parameter, written before defaults
       // so `function f(a = arguments.length) {}` sees the real argument list.
@@ -474,6 +490,9 @@ export class LowerContext {
 
   rejectImmutableWrite(node: AstNode, binding: BindingInfo | undefined): void {
     if (binding === undefined) return;
+    // Outer bindings become strict `env` stores, so an immutable outer binding
+    // must fail at runtime exactly like the host would.
+    if (this.isOuterBinding(binding)) return;
     if (binding.kind === 'const') {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'const reassignment needs a runtime TypeError');
     }
@@ -482,9 +501,25 @@ export class LowerContext {
     }
   }
 
+  /**
+   * A selectively lowered target owns its own name: recursion must resolve
+   * inside the frame, not through the host `env`. One cell per frame keeps the
+   * value stable for `f === f` while `CALL_DIRECT` still skips the cell.
+   */
+  private initializeSelfBinding(): void {
+    const bindingId = this.selfBindingId;
+    if (bindingId === undefined) return;
+    const cell = this.alloc();
+    this.cellSlots.set(bindingId, cell);
+    const undefinedValue = this.undefinedSlot();
+    this.emit({ op: 'CELL_NEW', dst: cell, initSrc: undefinedValue });
+    const closure = this.alloc();
+    this.functionValue(this.functionId, closure);
+    this.emit({ op: 'CELL_SET', cellSlot: cell, src: closure });
+  }
+
   /** Builds a callable value for `fnId`, supplying captured cells from this frame. */
-  functionValue(fnId: number, dst: number): void {
-    const captured = this.module.capturedByFunction.get(fnId) ?? [];
+  functionValue(fnId: number, dst: number): void {    const captured = this.module.capturedByFunction.get(fnId) ?? [];
     if (captured.length === 0) {
       this.emit({ op: 'MAKE_FUNCTION', dst, fnId });
       return;
@@ -501,6 +536,14 @@ export class LowerContext {
   }
 
   writeBinding(binding: BindingInfo, value: number): void {
+    if (this.isOuterBinding(binding)) {
+      this.emit({
+        op: 'STORE_GLOBAL',
+        nameConstIdx: this.module.addConstant({ kind: 'string', value: binding.name }),
+        src: value,
+      });
+      return;
+    }
     const cell = this.cellSlots.get(binding.id);
     if (cell !== undefined) {
       this.emit({ op: 'CELL_SET', cellSlot: cell, src: value });
@@ -514,6 +557,10 @@ export class LowerContext {
    * cell so closures from earlier iterations keep the value they saw.
    */
   writeTarget(binding: BindingInfo, value: number, fresh: boolean): void {
+    if (this.isOuterBinding(binding)) {
+      this.writeBinding(binding, value);
+      return;
+    }
     const cell = this.cellSlots.get(binding.id);
     if (fresh && cell !== undefined && binding.perIteration) {
       this.emit({ op: 'CELL_NEW', dst: cell, initSrc: value });
@@ -523,10 +570,13 @@ export class LowerContext {
   }
 
   storeReference(node: AstNode, binding: BindingInfo | undefined, value: number): void {
-    if (binding === undefined) {
+    if (binding === undefined || this.isOuterBinding(binding)) {
       this.emit({
         op: 'STORE_GLOBAL',
-        nameConstIdx: this.module.addConstant({ kind: 'string', value: String(node.name) }),
+        nameConstIdx: this.module.addConstant({
+          kind: 'string',
+          value: binding?.name ?? String(node.name),
+        }),
         src: value,
       });
       return;

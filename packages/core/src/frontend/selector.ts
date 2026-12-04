@@ -23,8 +23,6 @@ export interface SelectedTarget {
   /** Offset of the function's `BlockStatement` body (for in-place body replacement). */
   readonly bodyStart: number;
   readonly bodyEnd: number;
-  /** Standalone compilable module source with `"use vmify"` removed. */
-  readonly standaloneSource: string;
   /** Outer lexical bindings bridged through `env`, sorted by name. */
   readonly capturedOuter: readonly CapturedOuterBinding[];
 }
@@ -60,12 +58,6 @@ function collectScopeSubtree(scopes: ScopeGraph, rootScopeId: number): Set<numbe
     }
   }
   return set;
-}
-
-function stripDirective(source: string, nodeStart: number, nodeEnd: number, directive: AstNode): string {
-  const dirStart = startOf(directive);
-  const dirEnd = typeof directive.end === 'number' ? directive.end : dirStart;
-  return source.slice(nodeStart, dirStart) + source.slice(dirEnd, nodeEnd);
 }
 
 /** Returns `base`, or a deterministic `base_<n>` suffix that is not in `taken`. */
@@ -112,7 +104,6 @@ function findDirectEval(root: AstNode): AstNode | undefined {
  * §4.4 and §4.14).
  */
 export function selectVmifyTargets(
-  source: string,
   program: AstNode,
   scopes: ScopeGraph,
 ): SelectedTarget[] {
@@ -121,7 +112,7 @@ export function selectVmifyTargets(
   const scopesById = new Map<number, ScopeInfo>();
   for (const scope of scopes.scopes) scopesById.set(scope.id, scope);
 
-  const selectedNodes: { node: AstNode; directive: AstNode }[] = [];
+  const selectedNodes: AstNode[] = [];
 
   const walk = (node: AstNode): void => {
     if (
@@ -129,9 +120,8 @@ export function selectVmifyTargets(
       node.type === 'FunctionExpression' ||
       node.type === 'ArrowFunctionExpression'
     ) {
-      const directive = findVmifyDirective(node);
-      if (directive !== undefined) {
-        selectedNodes.push({ node, directive });
+      if (findVmifyDirective(node) !== undefined) {
+        selectedNodes.push(node);
         // Nested functions inside a selected target compile inside the same VM module.
         return;
       }
@@ -148,7 +138,7 @@ export function selectVmifyTargets(
   walk(program);
 
   const targets: SelectedTarget[] = [];
-  for (const { node, directive } of selectedNodes) {
+  for (const node of selectedNodes) {
     const fnStart = startOf(node);
     const fnEnd = typeof node.end === 'number' ? node.end : fnStart;
     const body = asNode(node.body)!;
@@ -204,14 +194,9 @@ export function selectVmifyTargets(
         : undefined;
 
     const outerCaptured = new Map<string, boolean>();
-    const isArrowTarget = node.type === 'ArrowFunctionExpression';
-    let readsOuterArguments = false;
     for (const ref of scopes.references) {
       if (!subtree.has(ref.scopeId)) continue;
-      if (ref.bindingId === null) {
-        if (isArrowTarget && ref.name === 'arguments') readsOuterArguments = true;
-        continue;
-      }
+      if (ref.bindingId === null) continue;
       const binding = bindings.get(ref.bindingId);
       if (binding === undefined) continue;
       if (subtree.has(binding.scopeId)) continue;
@@ -229,7 +214,6 @@ export function selectVmifyTargets(
         continue;
       }
 
-      if (isArrowTarget && binding.name === 'arguments') readsOuterArguments = true;
       const bindingScope = scopesById.get(binding.scopeId);
       const readOnly =
         binding.kind === 'const' ||
@@ -242,7 +226,6 @@ export function selectVmifyTargets(
       if (existing === undefined || !assignable) outerCaptured.set(binding.name, assignable);
     }
 
-    const stripped = stripDirective(source, fnStart, fnEnd, directive);
     const kind: SelectedTarget['kind'] =
       node.type === 'FunctionDeclaration'
         ? 'declaration'
@@ -253,26 +236,6 @@ export function selectVmifyTargets(
     const capturedOuter = [...outerCaptured.entries()]
       .map(([capturedName, assignable]) => ({ name: capturedName, assignable }))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const capturedNames = capturedOuter.map((entry) => entry.name);
-    const factoryName = pickFreshIdentifier('__vmify_factory', capturedNames);
-    // `arguments` inside an arrow target must stay unresolved so it reaches `env`;
-    // a function factory would bind it to the factory's own (empty) arguments.
-    const capturesOuterArguments = isArrowTarget && readsOuterArguments;
-
-    let standaloneSource: string;
-    if (kind === 'declaration') {
-      // `export default function () {}` has no id; give it a synthetic name for standalone parsing.
-      const entryName = name === '' ? pickFreshIdentifier('__vmify_entry', capturedNames) : name;
-      const declSrc =
-        name === ''
-          ? stripped.replace(/^(async\s+)?function\b/, `$1function ${entryName}`)
-          : stripped;
-      standaloneSource = `function ${factoryName}() { ${declSrc} return ${entryName}; }`;
-    } else if (capturesOuterArguments) {
-      standaloneSource = `const ${factoryName} = () => (${stripped});`;
-    } else {
-      standaloneSource = `function ${factoryName}() { return (${stripped}); }`;
-    }
 
     targets.push({
       kind,
@@ -283,7 +246,6 @@ export function selectVmifyTargets(
       end: fnEnd,
       bodyStart,
       bodyEnd,
-      standaloneSource,
       capturedOuter,
     });
   }

@@ -146,4 +146,15 @@ export interface ModuleIR {
   strict: boolean;
   constants: ConstantValue[];
   functions: FunctionIR[];
+  /**
+   * Named entry points (`V2-2`). Full mode leaves this absent and uses function
+   * 0; selective mode lists each `"use vmify"` target so the host stubs can call
+   * its lowered function directly.
+   */
+  entries?: readonly ModuleEntry[];
+}
+
+export interface ModuleEntry {
+  readonly key: string;
+  readonly fnId: number;
 }

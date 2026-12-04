@@ -9,9 +9,7 @@ import {
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
-import type { ConstantValue, FunctionIR, ModuleIR } from './ir/types.js';
-import type { DynamicSuperopSpec } from './isa/dynamic-superops.js';
-import { Op, instructionSize } from './isa/spec.js';
+import type { ConstantValue, FunctionIR, ModuleEntry, ModuleIR } from './ir/types.js';
 import { buildEngineMaps, type EngineMaps } from './isa/maps.js';
 import { remapProgramOpcodes } from './isa/remap.js';
 import { validateProgram } from './isa/validate.js';
@@ -32,9 +30,8 @@ import { chaosEngineIdFor } from './runtime/chaos/registry.js';
 import { buildChaosPlans } from './runtime/chaos/plans.js';
 import { analyzeProgram, type ProgramAnalysis } from './runtime/analysis.js';
 import { emitStandaloneRuntime } from './runtime/emit.js';
-import { computeDigestChain } from './runtime/integrity.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
-import type { VmFunction, VmProgram } from './runtime/types.js';
+import type { VmProgram } from './runtime/types.js';
 
 export interface PrepareOptions {
   sourceType?: 'module' | 'script';
@@ -75,6 +72,7 @@ export interface PreparedModuleIR {
   strict: boolean;
   constants: PreparedConstant[];
   functions: FunctionIR[];
+  entries?: readonly ModuleEntry[];
 }
 
 export interface PreparedOuterBinding {
@@ -90,12 +88,12 @@ export interface PreparedTarget {
   start: number;
   end: number;
   capturedOuter: PreparedOuterBinding[];
-  /** Lowered standalone module for this target. */
-  module: PreparedModuleIR;
+  /** Function id of this target inside the shared selective module. */
+  entryFnId: number;
 }
 
 export interface PreparedModule {
-  schemaVersion: 2;
+  schemaVersion: 3;
   sourceType: 'module' | 'script';
   mode: CompileMode;
   /** Original source, retained for selective stub splicing. */
@@ -104,20 +102,16 @@ export interface PreparedModule {
   runtimeInsertOffset: number;
   /** Runtime binding name, chosen to avoid module and enclosing-scope bindings. */
   runtimeFnName: string;
-  /** Full-mode lowered module; empty in selective mode. */
+  /** Lowered module: the full program, or the shared selective target module. */
   module: PreparedModuleIR;
   targets: PreparedTarget[];
   maxCallDepth: number;
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const RUNTIME_BINDING_NAME = TOP_LEVEL_RUNTIME_BINDINGS[0];
 const STUB_REST_NAME = STUB_LOCAL_RESERVED[0];
 const STUB_SETTER_VALUE = STUB_LOCAL_RESERVED[1];
-
-function emptyModule(sourceType: 'module' | 'script'): PreparedModuleIR {
-  return { sourceType, strict: false, constants: [], functions: [] };
-}
 
 function encodeConstant(constant: ConstantValue): PreparedConstant {
   if (constant.kind !== 'number') return constant;
@@ -151,6 +145,9 @@ function prepareModuleIR(module: ModuleIR): PreparedModuleIR {
     strict: module.strict,
     constants: module.constants.map(encodeConstant),
     functions: module.functions,
+    ...(module.entries === undefined
+      ? {}
+      : { entries: module.entries.map((entry) => ({ ...entry })) }),
   };
 }
 
@@ -160,6 +157,9 @@ function restoreModuleIR(prepared: PreparedModuleIR): ModuleIR {
     strict: prepared.strict,
     constants: prepared.constants.map(decodeConstant),
     functions: prepared.functions,
+    ...(prepared.entries === undefined
+      ? {}
+      : { entries: prepared.entries.map((entry) => ({ ...entry })) }),
   };
 }
 
@@ -252,7 +252,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
     };
   }
 
-  const targets = selectVmifyTargets(code, root, scopes);
+  const targets = selectVmifyTargets(root, scopes);
   const runtimeFnName = pickFreshIdentifier(
     RUNTIME_BINDING_NAME,
     collectRuntimeBindingNames(
@@ -260,26 +260,26 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
       targets.map((target) => target.start),
     ),
   );
-  const preparedTargets: PreparedTarget[] = targets.map((target) => {
-    const subParsed = parseSync('target.mjs', target.standaloneSource, {
-      sourceType: 'module',
-      preserveParens: false,
-      showSemanticErrors: true,
-    });
-    if (subParsed.errors.length > 0) {
-      throw new SyntaxError(subParsed.errors[0]?.message ?? 'Failed to parse virtualized target');
-    }
-    const { module } = lowerProgram(subParsed.program, { sourceType: 'module' });
-    return {
-      kind: target.kind,
-      name: target.name,
-      paramCount: target.paramCount,
-      start: target.start,
-      end: target.end,
-      capturedOuter: target.capturedOuter.map((binding) => ({ ...binding })),
-      module: prepareModuleIR(module),
-    };
-  });
+  // Targets are always lowered with module semantics, matching the old
+  // standalone wrapper parse. Selective script input only keeps its native
+  // surrounding code; `with`/direct-eval checks run in the selector first.
+  const lowered = lowerProgram(root, {
+    sourceType: 'module',
+    targetStarts: targets.map((target) => target.start),
+  }).module;
+  const entries = lowered.entries ?? [];
+  if (entries.length !== targets.length) {
+    throw new RangeError('selective lowering did not produce one entry per target');
+  }
+  const preparedTargets: PreparedTarget[] = targets.map((target, index) => ({
+    kind: target.kind,
+    name: target.name,
+    paramCount: target.paramCount,
+    start: target.start,
+    end: target.end,
+    capturedOuter: target.capturedOuter.map((binding) => ({ ...binding })),
+    entryFnId: entries[index]!.fnId,
+  }));
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -288,7 +288,7 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
     source: code,
     runtimeInsertOffset: findRuntimeInsertionOffset(root),
     runtimeFnName,
-    module: emptyModule(sourceType),
+    module: prepareModuleIR(lowered),
     targets: preparedTargets,
     maxCallDepth,
   };
@@ -299,75 +299,6 @@ interface StubTarget {
   readonly name: string;
   readonly paramCount: number;
   readonly capturedOuter: readonly PreparedOuterBinding[];
-}
-
-function relocateCode(
-  code: Uint16Array,
-  delta: number,
-  superops?: readonly DynamicSuperopSpec[],
-): Uint16Array {
-  const relocated = new Uint16Array(code);
-  let pc = 0;
-  while (pc < relocated.length) {
-    const op = relocated[pc]!;
-    if (op === Op.CALL_DIRECT || op === Op.MAKE_FUNCTION || op === Op.MAKE_CLOSURE) {
-      relocated[pc + 2] = relocated[pc + 2]! + delta;
-    }
-    pc += instructionSize(op, superops);
-  }
-  return relocated;
-}
-
-function relocateFunctionIds(
-  fn: VmFunction,
-  delta: number,
-  superops?: readonly DynamicSuperopSpec[],
-): VmFunction {
-  if (delta === 0) return fn;
-  if (fn.nodes !== undefined && fn.nodes.length > 0) {
-    const relocated = fn.nodes.map((node) => ({
-      ...node,
-      code: relocateCode(node.code, delta, superops),
-    }));
-    // Relocation rewrites call/closure ids, so an emitted digest chain no
-    // longer describes the bytes. Recompute it instead of shipping a stale one.
-    const digests = relocated.some((node) => node.digest !== undefined)
-      ? computeDigestChain(relocated, fn.chaos)
-      : undefined;
-    const nodes =
-      digests === undefined
-        ? relocated
-        : relocated.map((node, index) => ({ ...node, digest: digests[index]! }));
-    return { ...fn, code: nodes[0]!.code, nodes };
-  }
-  return { ...fn, code: relocateCode(fn.code, delta, superops) };
-}
-
-function mergeSelectivePrograms(subPrograms: readonly VmProgram[]): {
-  program: VmProgram;
-  entries: { fnId: number; viaFactory: boolean }[];
-} {
-  const functions: VmFunction[] = [];
-  const entries: { fnId: number; viaFactory: boolean }[] = [];
-  for (const sub of subPrograms) {
-    const targetFn = sub.functions[2];
-    if (targetFn !== undefined && targetFn.capturedSlots.length === 0) {
-      const base = functions.length;
-      entries.push({ fnId: base, viaFactory: false });
-      const delta = base - 2;
-      for (let i = 2; i < sub.functions.length; i++) {
-        functions.push(relocateFunctionIds(sub.functions[i]!, delta, sub.superops));
-      }
-    } else {
-      const base = functions.length;
-      entries.push({ fnId: base, viaFactory: true });
-      const delta = base - 1;
-      for (let i = 1; i < sub.functions.length; i++) {
-        functions.push(relocateFunctionIds(sub.functions[i]!, delta, sub.superops));
-      }
-    }
-  }
-  return { program: { functions }, entries };
 }
 
 /**
@@ -407,7 +338,7 @@ function buildParams(target: StubTarget, preserveMetadata: boolean, taken: Set<s
 
 function buildStub(
   target: StubTarget,
-  entry: { fnId: number; viaFactory: boolean },
+  entryFnId: number,
   runtimeFnName: string,
   preserveMetadata: boolean,
 ): string {
@@ -423,11 +354,9 @@ function buildStub(
   if (restName !== undefined) taken.add(restName);
   const envArg = buildEnv(target, taken);
   const callExpr = (argsExpr: string): string =>
-    entry.viaFactory
-      ? `${runtimeFnName}(${String(entry.fnId)}, [], this, ${envArg}).apply(this, ${argsExpr})`
-      : target.capturedOuter.length === 0
-        ? `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this)`
-        : `${runtimeFnName}(${String(entry.fnId)}, ${argsExpr}, this, ${envArg})`;
+    target.capturedOuter.length === 0
+      ? `${runtimeFnName}(${String(entryFnId)}, ${argsExpr}, this)`
+      : `${runtimeFnName}(${String(entryFnId)}, ${argsExpr}, this, ${envArg})`;
 
   if (target.kind === 'declaration') {
     const fnName = target.name ? ` ${target.name}` : '';
@@ -667,35 +596,32 @@ export function synthesizeFromIR(
     };
   }
 
-  // Selective stubs merge multiple sub-programs; ephemeral ids would collide,
-  // so dynamic superops stay off on this path.
-  const selectiveProfile: MeshProfile = { ...profile, dynamicSuperops: false };
-  const subPrograms = prepared.targets.map((target) =>
-    compileForPreset(
-      restoreModuleIR(target.module),
-      preset,
-      seed,
-      options.nodeCount,
-      selectiveProfile,
-      chaosPlans,
-    ),
+  // One shared module: target and nested function ids are already unique, so
+  // dynamic superops no longer need to be disabled on the selective path.
+  const module = restoreModuleIR(prepared.module);
+  const program = compileForPreset(
+    module,
+    preset,
+    seed,
+    options.nodeCount,
+    profile,
+    chaosPlans,
   );
-  const { program, entries } = mergeSelectivePrograms(subPrograms);
   const issues = validateProgram(program);
   if (issues.length > 0) {
     const first = issues[0]!;
     throw new Error(
-      `selective merge produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+      `selective module produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
     );
   }
-  const emission = remapForEmission(program, seed, selectiveProfile);
+  const emission = remapForEmission(program, seed, profile);
   const runtimeCode = emitRuntime(
     emission.program,
     runtimeFnName,
     prepared.maxCallDepth,
     seed,
     packaging,
-    selectiveProfile,
+    profile,
     envBridge,
     emission.analysis,
     emission.maps,
@@ -703,10 +629,10 @@ export function synthesizeFromIR(
   );
 
   const edits = prepared.targets
-    .map((target, index) => ({
+    .map((target) => ({
       start: target.start,
       end: target.end,
-      replacement: buildStub(target, entries[index]!, runtimeFnName, preserveMetadata),
+      replacement: buildStub(target, target.entryFnId, runtimeFnName, preserveMetadata),
     }))
     .sort((a, b) => b.start - a.start);
 
@@ -728,7 +654,7 @@ export function synthesizeFromIR(
       seed,
       packaging,
       virtualizedFunctions: prepared.targets.map((target) => target.name || '<anonymous>'),
-      profile: selectiveProfile,
+      profile,
     },
   };
 }

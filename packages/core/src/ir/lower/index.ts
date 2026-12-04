@@ -1,4 +1,5 @@
 import { asNode, asNodes, startOf, type AstNode } from '../ast.js';
+import type { FunctionIR } from '../types.js';
 import { analyzeScopes, type BindingInfo, type ReferenceInfo } from '../scope.js';
 import { lowerCall, lowerNew } from './calls.js';
 import { lowerClass } from './classes.js';
@@ -101,6 +102,93 @@ function collectClassMethodValues(node: AstNode, out: Set<number>): void {
 }
 
 /**
+ * Unreachable function 0 for selective modules. Keeping the slot preserves
+ * contiguous ids (`CALL_DIRECT` indexes `functions` directly).
+ */
+function emptyEntryFunction(): FunctionIR {
+  return {
+    id: 0,
+    name: '<module>',
+    strict: true,
+    isAsync: false,
+    isArrow: false,
+    usesArguments: false,
+    isMappedArguments: false,
+    paramCount: 0,
+    totalParams: 0,
+    localCount: 1,
+    capturedCells: [],
+    blocks: [
+      {
+        id: 0,
+        loopDepth: 0,
+        isHotLoop: false,
+        ops: [{ op: 'LOAD_UNINIT', dst: 0 }],
+        terminator: { op: 'RET', valSlot: 0 },
+      },
+    ],
+    exceptions: [],
+  };
+}
+
+/**
+ * `V2-2` selective forest: targets plus every function nested inside one.
+ * Sibling and enclosing functions stay native.
+ */
+function collectIncludedFunctionStarts(
+  root: AstNode,
+  targets: ReadonlySet<number>,
+): Set<number> {
+  const included = new Set<number>();
+  const walk = (node: AstNode, inside: boolean): void => {
+    const isFunction =
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression';
+    const next = inside || (isFunction && targets.has(startOf(node)));
+    if (isFunction && next) included.add(startOf(node));
+    for (const value of Object.values(node)) {
+      const child = asNode(value);
+      if (child !== undefined) {
+        walk(child, next);
+        continue;
+      }
+      for (const entry of asNodes(value)) walk(entry, next);
+    }
+  };
+  walk(root, false);
+  return included;
+}
+
+/** The binding a function uses for its own name, if it has one. */
+function selfBindingOf(
+  scopes: import('../scope.js').ScopeGraph,
+  node: AstNode,
+): BindingInfo | undefined {
+  const start = startOf(node);
+  const id = asNode(node.id);
+  if (node.type === 'FunctionDeclaration') {
+    const name = id?.name;
+    if (name === undefined) return undefined;
+    const fnScope = scopes.scopes.find(
+      (scope) => scope.kind === 'function' && scope.start === start,
+    );
+    if (fnScope === undefined) return undefined;
+    return scopes.bindings.find(
+      (binding) =>
+        binding.scopeId === fnScope.parentId &&
+        binding.name === String(name) &&
+        binding.kind === 'function',
+    );
+  }
+  const nameScope = scopes.scopes.find(
+    (scope) => scope.kind === 'function-name' && scope.start === start,
+  );
+  if (nameScope === undefined) return undefined;
+  return scopes.bindings.find((binding) => binding.scopeId === nameScope.id);
+}
+
+/**
  * AST to `FunctionIR` for the v0 subset.
  *
  * Only module source is accepted: module top-level bindings are module-scoped,
@@ -124,11 +212,20 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
 
   const module = new ModuleBuilder();
   const statements = asNodes(root.body);
+  const selective = options.targetStarts !== undefined;
+  const targetStarts = options.targetStarts ?? [];
+  const includedStarts = selective
+    ? collectIncludedFunctionStarts(root, new Set(targetStarts))
+    : undefined;
 
   // Function ids first: calls and function values need the target id before
   // bodies are lowered. Declarations, expressions and arrows share the table.
-  const functionNodes: AstNode[] = [];
-  collectFunctions(root, functionNodes);
+  const collectedFunctions: AstNode[] = [];
+  collectFunctions(root, collectedFunctions);
+  const functionNodes =
+    includedStarts === undefined
+      ? collectedFunctions
+      : collectedFunctions.filter((node) => includedStarts.has(startOf(node)));
   const methodValueStarts = new Set<number>();
   collectClassMethodValues(root, methodValueStarts);
   const functions: { node: AstNode; fnId: number }[] = [];
@@ -183,6 +280,39 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     const parentFn = info?.parentFunctionId ?? null;
     parentLower.set(lowerId, parentFn === null ? 0 : (lowerIdByScopeFn.get(parentFn) ?? 0));
   }
+  const functionNodeByLowerId = new Map<number, AstNode>();
+  for (const entry of functions) functionNodeByLowerId.set(entry.fnId, entry.node);
+
+  // `V2-2` selective forest: classify bindings that live outside it as globals,
+  // then give each target its own-name cell so recursion stays inside the frame.
+  const includedScopeFnIds = new Set<number>();
+  if (selective) {
+    for (const entry of functions) {
+      const innerScope = scopes.scopes.find(
+        (scope) => scope.kind === 'function' && scope.start === startOf(entry.node),
+      );
+      const info = scopes.functions.find((scopeFn) => scopeFn.scopeId === innerScope?.id);
+      if (info !== undefined) includedScopeFnIds.add(info.id);
+    }
+    for (const start of targetStarts) {
+      const node = functionNodeByLowerId.get(module.functionIdByStart.get(start) ?? -1);
+      const fnId = module.functionIdByStart.get(start);
+      if (node === undefined || fnId === undefined) continue;
+      const binding = selfBindingOf(scopes, node);
+      if (binding !== undefined) module.selfBindings.set(fnId, binding.id);
+    }
+  }
+  const outerBindings = new Set<number>();
+  if (selective) {
+    for (const binding of scopes.bindings) {
+      const owner = scopes.scopes[binding.scopeId]?.functionId ?? null;
+      if (owner === null || !includedScopeFnIds.has(owner)) outerBindings.add(binding.id);
+    }
+    for (const bindingId of module.selfBindings.values()) outerBindings.delete(bindingId);
+  }
+  const selfOwnerByBinding = new Map<number, number>();
+  for (const [fnId, bindingId] of module.selfBindings) selfOwnerByBinding.set(bindingId, fnId);
+
   const addCaptured = (fnId: number, bindingId: number): void => {
     const list = module.capturedByFunction.get(fnId) ?? [];
     if (!list.includes(bindingId)) list.push(bindingId);
@@ -192,9 +322,13 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     if (reference.bindingId === null) continue;
     const binding = bindings.get(reference.bindingId);
     if (binding === undefined) continue;
+    if (outerBindings.has(binding.id)) continue;
+    const selfOwner = selfOwnerByBinding.get(binding.id);
     const declFnScope = scopes.scopes[binding.scopeId]?.functionId ?? null;
-    const declLower = declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0);
+    const declLower =
+      selfOwner ?? (declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0));
     const refLower = reference.functionId === null ? 0 : (lowerIdByScopeFn.get(reference.functionId) ?? 0);
+    if (refLower === 0) continue;
     let current = refLower;
     while (current !== declLower && current !== -1) {
       addCaptured(current, binding.id);
@@ -206,16 +340,22 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     for (const bindingId of list) {
       const binding = bindings.get(bindingId);
       if (binding === undefined) continue;
+      if (outerBindings.has(bindingId)) continue;
+      const selfOwner = selfOwnerByBinding.get(bindingId);
       const declFnScope = scopes.scopes[binding.scopeId]?.functionId ?? null;
-      const declLower = declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0);
+      const declLower =
+        selfOwner ?? (declFnScope === null ? 0 : (lowerIdByScopeFn.get(declFnScope) ?? 0));
       const set = module.cellBindings.get(declLower) ?? new Set<number>();
       set.add(bindingId);
       module.cellBindings.set(declLower, set);
     }
   }
+  for (const [fnId, bindingId] of module.selfBindings) {
+    const set = module.cellBindings.get(fnId) ?? new Set<number>();
+    set.add(bindingId);
+    module.cellBindings.set(fnId, set);
+  }
 
-  const functionNodeByLowerId = new Map<number, AstNode>();
-  for (const entry of functions) functionNodeByLowerId.set(entry.fnId, entry.node);
   const superAllowed = new Map<number, boolean>();
   // `super` resolves against a class method's home object. Object-literal
   // methods have their own home and are not modeled, so reject them instead of
@@ -237,18 +377,22 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     return allowed;
   };
 
-  // Entry function keeps id 0.
+  // Entry function keeps id 0. Selective output has no module frame: stubs call
+  // the target entries directly, so 0 is an unreachable placeholder that keeps
+  // function ids contiguous.
   module.functions.push(
-    new LowerContext(
-      module,
-      scopes,
-      references,
-      bindings,
-      0,
-      0,
-      module.capturedByFunction.get(0) ?? [],
-      DISPATCH,
-    ).build('<module>', true, 0, 0, statements, containsTopLevelAwait(root)),
+    selective
+      ? emptyEntryFunction()
+      : new LowerContext(
+          module,
+          scopes,
+          references,
+          bindings,
+          0,
+          0,
+          module.capturedByFunction.get(0) ?? [],
+          DISPATCH,
+        ).build('<module>', true, 0, 0, statements, containsTopLevelAwait(root)),
   );
 
   for (const entry of functions) {
@@ -284,6 +428,8 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
         entry.fnId,
         module.capturedByFunction.get(entry.fnId) ?? [],
         DISPATCH,
+        outerBindings,
+        module.selfBindings.get(entry.fnId),
       ).build(
         String(asNode(entry.node.id)?.name ?? (isArrow ? '<arrow>' : 'anonymous')),
         info.strict,
@@ -300,12 +446,23 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
     );
   }
 
+  const entries = selective
+    ? targetStarts.map((start, index) => {
+        const fnId = module.functionIdByStart.get(start);
+        if (fnId === undefined) {
+          throw new UnsupportedSyntaxError('Program', start, 'target function was not lowered');
+        }
+        return { key: `target:${String(index)}`, fnId };
+      })
+    : undefined;
+
   return {
     module: {
       sourceType: 'module',
       strict: true,
       constants: module.constants,
       functions: module.functions,
+      ...(entries === undefined ? {} : { entries }),
     },
     scopes,
   };

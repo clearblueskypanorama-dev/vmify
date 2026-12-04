@@ -962,6 +962,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **불변**: synthesis는 opt-in이라 fast/balanced/hardened 기본 크기는 바뀌지 않는다.
 4. **검증**: `register-shapes`(synthesized/fallback-static, seed·MBA 변형), `register-emitter`, `preset-mesh`, `pack` 105개 green. `size-gate` 5개, `bench:m4` ok.
 
+### 4.41 literal key blinding의 JsAst 전환 (`V2-7c-2b-2`)
+
+> **상태**: 구현 완료(2026-12-05). `_bs`가 helper map의 pre-table 단계로 들어갔다.
+
+1. **`buildBlindHelper`**: base64 디코드, xorshift 마스크, UTF-16/WTF-8 디코드를 JsAst로 만든다. per-call 모드면 `{ z, m, b }` 레코드를 반환한다.
+2. **pre-table helper**: `_bs`는 함수 테이블 초기화에서 호출되므로 `preTableHelpers`로 `P` 선언 이전에 방출한다. `helperMap`에는 등록해 `emitConst`가 `helper('_bs')`로 참조한다.
+3. **버그 수정**: `V2-7b`의 공유 WTF-8 빌더가 3바이트 분기에서 첫 continuation 바이트를 12비트 위치에 놓던 순서 오류를 바로잡았다. packed/literal 모두 원래 순서로 복원됐다.
+4. **검증**: `key-blinding` 11개, `register-emitter`/`preset-mesh`/`pack`/`obfuscate`/`prepared` 113개 green, `npx tsc -b` clean.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7a`·`V2-7b`·`V2-7c-1`·`V2-7c-2a`·`V2-7c-2b-1` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7a`·`V2-7b`·`V2-7c-1`·`V2-7c-2a`·`V2-7c-2b-1`·`V2-7c-2b-2` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -150,6 +150,7 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-7c-1` | Phase E9c-1 | `features/` 레이아웃, `emitRuntimeSupport` | 동작 불변, 배치 green (`V2-7c-1` 구현 완료) |
 | `V2-7c-2a` | Phase E9c-2a | fiber support JsAst 전환 | helper map/tree-shaking, `fiber.ts` 삭제 (`V2-7c-2a` 구현 완료) |
 | `V2-7c-2b-1` | Phase E9c-2b-1 | runtime synthesis JsAst 전환 | synthesized/fallback-static 패리티 (`V2-7c-2b-1` 구현 완료) |
+| `V2-7c-2b-2` | Phase E9c-2b-2 | literal key-blinding JsAst 전환, pre-table helper | `_bs` pre-table, WTF-8 순서 수정 (`V2-7c-2b-2` 구현 완료) |
 | `V2-8` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 
 각 마일스톤은 문서 커밋 → 코드·테스트 커밋 순서를 따른다. `balanced` 기본값이 `packed`이므로 packed 이관은 `V2-4c`, 공개 컷오버는 `V2-4d`에서 한 번만 수행한다.

@@ -6,6 +6,7 @@ export * from './ir/index.js';
 export * as isa from './isa/index.js';
 export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
+export * as graph from './graph/index.js';
 export * as mesh from './mesh/index.js';
 export * as mutation from './mutation/index.js';
 export * as pack from './pack/index.js';

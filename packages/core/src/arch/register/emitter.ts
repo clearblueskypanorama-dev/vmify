@@ -9,20 +9,20 @@ import {
 import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
-import { emitStringBlindSupport } from '../../runtime/emit/blind.js';
-import { emitChaosSupport } from '../../runtime/emit/chaos.js';
-import { emitFiberSupport } from '../../runtime/emit/fiber.js';
-import { emitIntegritySupport } from '../../runtime/emit/integrity.js';
-import { emitNodePoolSupport } from '../../runtime/emit/pool.js';
-import { emitPerCallSupport } from '../../runtime/emit/percall.js';
-import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
-import type { MbaOptions } from '../../runtime/emit/mba.js';
-import { selectMergeGroups } from '../../runtime/emit/merge.js';
+import { emitStringBlindSupport } from '../../runtime/codegen/blind.js';
+import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
+import { emitFiberSupport } from '../../runtime/codegen/fiber.js';
+import { emitIntegritySupport } from '../../runtime/codegen/integrity.js';
+import { emitNodePoolSupport } from '../../runtime/codegen/pool.js';
+import { emitPerCallSupport } from '../../runtime/codegen/percall.js';
+import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
+import type { MbaOptions } from '../../runtime/codegen/mba.js';
+import { selectMergeGroups } from '../../runtime/codegen/merge.js';
 import {
   emitSynthesisSupport,
   hasSynthesisTarget,
   type SynthesisOptions,
-} from '../../runtime/emit/synthesis.js';
+} from '../../runtime/codegen/synthesis.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
 import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {

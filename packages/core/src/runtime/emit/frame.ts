@@ -1,6 +1,6 @@
 import type { RuntimeFeatures } from '../features.js';
 import type { AsyncHopPolicy, FiberPolicy, PerCallPolicy } from '../types.js';
-import type { SynthesisOptions } from './synthesis.js';
+import type { SynthesisOptions } from '../codegen/synthesis.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {

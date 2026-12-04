@@ -11,8 +11,8 @@ import {
   emitMapQueueArm,
   emitMapQueuePrelude,
   emitPingPongArm,
-} from '../emit/chaos-arms.js';
-import { emitInvertibleDagArm } from '../emit/invertible.js';
+} from '../codegen/chaos-arms.js';
+import { emitInvertibleDagArm } from '../codegen/invertible.js';
 import { createInvertiblePlan, runInvertibleDag } from './invertible.js';
 import {
   CHAOS_MAX_SLOTS,

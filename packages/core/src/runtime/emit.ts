@@ -7,29 +7,29 @@ import { createSeededPrng } from '../mutation/prng.js';
 import type { ProgramAnalysis } from './analysis.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from './features.js';
 import { buildOpcodeArmMap, buildOpcodeCases, formatOpcodeArm } from './emit/cases.js';
-import { emitStringBlindSupport } from './emit/blind.js';
-import { emitChaosSupport } from './emit/chaos.js';
+import { emitStringBlindSupport } from './codegen/blind.js';
+import { emitChaosSupport } from './codegen/chaos.js';
 import {
   emitAsyncSupport,
   emitEntryPoint,
   emitFrame,
   type EngineCases,
 } from './emit/frame.js';
-import { emitFiberSupport } from './emit/fiber.js';
-import { emitPerCallSupport } from './emit/percall.js';
-import { emitIntegritySupport } from './emit/integrity.js';
+import { emitFiberSupport } from './codegen/fiber.js';
+import { emitPerCallSupport } from './codegen/percall.js';
+import { emitIntegritySupport } from './codegen/integrity.js';
 import {
   emitSynthesisSupport,
   hasSynthesisTarget,
   type SynthesisOptions,
-} from './emit/synthesis.js';
+} from './codegen/synthesis.js';
 import { emitPrelude } from './emit/prelude.js';
-import { emitNodePoolSupport } from './emit/pool.js';
+import { emitNodePoolSupport } from './codegen/pool.js';
 import { serializeFunction } from './emit/serialize.js';
 import { buildSuperopArms } from './emit/superops.js';
-import { formatMergedArm, selectMergeGroups } from './emit/merge.js';
-import type { MbaOptions } from './emit/mba.js';
-import { emitUnpackDecoder } from './emit/unpack.js';
+import { formatMergedArm, selectMergeGroups } from './codegen/merge.js';
+import type { MbaOptions } from './codegen/mba.js';
+import { emitUnpackDecoder } from './codegen/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import type {

@@ -1,8 +1,8 @@
 import { Op } from '../../isa/spec.js';
 import type { AsyncHopPolicy, FiberPolicy } from '../types.js';
 import type { RuntimeFeatures } from '../features.js';
-import { int32Expression, type MbaOptions } from './mba.js';
-import { synthesisCall, type SynthesisOptions } from './synthesis.js';
+import { int32Expression, type MbaOptions } from '../codegen/mba.js';
+import { synthesisCall, type SynthesisOptions } from '../codegen/synthesis.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 /** Records one handler body; the caller chooses the physical `case` label. */

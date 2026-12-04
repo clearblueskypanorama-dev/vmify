@@ -1,6 +1,5 @@
 import { parseSync } from 'oxc-parser';
 import { emitRegisterRuntime } from './arch/register/emitter.js';
-import { compileMeshModule, compileModule } from './backends/register.js';
 import {
   pickFreshIdentifier,
   selectVmifyTargets,
@@ -33,7 +32,6 @@ import { packProgram } from './pack/index.js';
 import { chaosEngineIdFor } from './runtime/chaos/registry.js';
 import { buildChaosPlans } from './runtime/chaos/plans.js';
 import { analyzeProgram, type ProgramAnalysis } from './runtime/analysis.js';
-import { emitStandaloneRuntime } from './runtime/emit.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
 import type { VmProgram } from './runtime/types.js';
 
@@ -379,7 +377,6 @@ function buildStub(
 
 function emitRuntime(
   program: VmProgram,
-  pipelineVersion: PipelineVersion,
   runtimeFnName: string,
   maxCallDepth: number,
   seed: number,
@@ -392,59 +389,6 @@ function emitRuntime(
   hooks?: readonly RuntimeHooks[],
 ): string {
   const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
-  if (pipelineVersion === 'v2') {
-    const sealed = profile.seal ? sealProgramNodes(program) : program;
-    const v2Packed =
-      packaging === 'packed'
-        ? packProgram(sealed, {
-            seed,
-            ...(stringBlinding === undefined ? {} : { stringBlinding }),
-          })
-        : undefined;
-    return emitRegisterRuntime(sealed, {
-      runtimeFnName,
-      maxCallDepth,
-      seed,
-      ...(envBridge ? { envBridge: true } : {}),
-      ...(hooks === undefined || hooks.length === 0 ? {} : { hooks }),
-      ...(analysis === undefined ? {} : { analysis }),
-      ...(maps === undefined ? {} : { maps }),
-      ...(v2Packed === undefined ? {} : { packed: v2Packed }),
-      ...(stringBlinding === undefined ? {} : { stringBlinding }),
-      ...(chaosPlans === undefined ? {} : { chaosPlans }),
-      ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
-      ...(profile.handlerMba ? { handlerMba: true } : {}),
-      ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-      ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
-      ...(profile.perCallDecode
-        ? {
-            perCall: {
-              epochKey: deriveSubSeed(seed, 'percall'),
-              mode: profile.keyBlindingMode,
-            },
-          }
-        : {}),
-      ...(profile.asyncMeshHopping
-        ? {
-            asyncHops: {
-              budget: profile.asyncHopBudget,
-              seed,
-              ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-            },
-          }
-        : {}),
-      ...(profile.fiberInterleaving
-        ? {
-            fiber: {
-              budget: profile.fiberSliceBudget,
-              ratio: profile.decoyRatio,
-              seed,
-            },
-          }
-        : {}),
-      ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
-    });
-  }
   const sealed = profile.seal ? sealProgramNodes(program) : program;
   const packed =
     packaging === 'packed'
@@ -453,19 +397,29 @@ function emitRuntime(
           ...(stringBlinding === undefined ? {} : { stringBlinding }),
         })
       : undefined;
-  return emitStandaloneRuntime(sealed, {
+  return emitRegisterRuntime(sealed, {
     runtimeFnName,
     maxCallDepth,
-    ...(packed ? { packed } : {}),
-    ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
+    seed,
     ...(envBridge ? { envBridge: true } : {}),
+    ...(hooks === undefined || hooks.length === 0 ? {} : { hooks }),
     ...(analysis === undefined ? {} : { analysis }),
     ...(maps === undefined ? {} : { maps }),
+    ...(packed === undefined ? {} : { packed }),
+    ...(stringBlinding === undefined ? {} : { stringBlinding }),
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
-    ...(sealed.superops === undefined ? {} : { superops: sealed.superops }),
+    ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(stringBlinding === undefined ? {} : { stringBlinding }),
+    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
+    ...(profile.perCallDecode
+      ? {
+          perCall: {
+            epochKey: deriveSubSeed(seed, 'percall'),
+            mode: profile.keyBlindingMode,
+          },
+        }
+      : {}),
     ...(profile.asyncMeshHopping
       ? {
           asyncHops: {
@@ -484,17 +438,7 @@ function emitRuntime(
           },
         }
       : {}),
-    ...(profile.perCallDecode
-      ? {
-          perCall: {
-            epochKey: deriveSubSeed(seed, 'percall'),
-            mode: profile.keyBlindingMode,
-          },
-        }
-      : {}),
-    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
     ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
-    seed,
   });
 }
 
@@ -506,8 +450,8 @@ interface EmissionProgram {
 
 /**
  * Stage 4 order (`docs/IR.md` §4.16): analyze the logical program, remap
- * opcodes, then seal/pack/emit. `fast` keeps the logical path so its bytes and
- * literal golden stay unchanged.
+ * opcodes, then seal/pack/emit. `fast` has no ISA permutation, so it keeps the
+ * logical path.
  */
 function remapForEmission(program: VmProgram, seed: number, profile: MeshProfile): EmissionProgram {
   if (!profile.isaPermutation) return { program };
@@ -523,9 +467,8 @@ interface PresetCompilation {
 }
 
 /**
- * `V2-3b-2` moves `fast` onto the v2 graph → register compiler pipeline. The
- * mesh presets stay on the v1 mesh compiler until `V2-4`/`V2-5`. The recipe
- * decides only the build; `mesh/profile.ts` still decides the features.
+ * `V2-6a` makes the register pipeline the only build path. The recipe decides
+ * only the build; `mesh/profile.ts` still decides the features.
  */
 function compileForPreset(
   module: ModuleIR,
@@ -533,63 +476,34 @@ function compileForPreset(
   seed: number,
   nodeCount: number | undefined,
   profile: MeshProfile,
-  packaging: Packaging,
   chaosPlans?: ReadonlyMap<number, unknown>,
 ): PresetCompilation {
-  const recipe = v2PipelineRecipe(preset, packaging);
-  if (recipe !== undefined) {
-    assertNodeCount(preset, nodeCount);
-    const resolvedNodeCount =
-      preset === 'fast' ? recipe.nodeCount : resolveNodeCount(preset, nodeCount);
-    const pipeline = runRegisterPipeline(module, recipe, {
-      seed,
-      nodeCount: resolvedNodeCount,
-      slotPermutation: recipe.slotPermutation && profile.pi,
-      engines: recipe.engines && profile.engines,
-      ...(recipe.chaos && profile.chaos.enabled
-        ? {
-            chaos: {
-              seed,
-              maxHops: profile.chaos.maxHops,
-              engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
-              budgetBytes: profile.chaos.budgetBytes,
-              boundaryEntanglement: profile.chaos.boundaryEntanglement,
-              ...(chaosPlans === undefined ? {} : { plans: chaosPlans }),
-            },
-          }
-        : {}),
-    });
-    return {
-      program: pipeline.compilation.program,
-      pipelineVersion: recipe.version,
-      hooks: pipeline.hooks,
-    };
-  }
-  if (preset === 'fast') {
-    assertNodeCount(preset, nodeCount);
-    return {
-      program: compileModule(module, { fuse: true }),
-      pipelineVersion: 'legacy',
-    };
-  }
+  assertNodeCount(preset, nodeCount);
+  const recipe = v2PipelineRecipe(preset);
+  const resolvedNodeCount =
+    preset === 'fast' ? recipe.nodeCount : resolveNodeCount(preset, nodeCount);
+  const pipeline = runRegisterPipeline(module, recipe, {
+    seed,
+    nodeCount: resolvedNodeCount,
+    slotPermutation: recipe.slotPermutation && profile.pi,
+    engines: recipe.engines && profile.engines,
+    ...(recipe.chaos && profile.chaos.enabled
+      ? {
+          chaos: {
+            seed,
+            maxHops: profile.chaos.maxHops,
+            engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+            budgetBytes: profile.chaos.budgetBytes,
+            boundaryEntanglement: profile.chaos.boundaryEntanglement,
+            ...(chaosPlans === undefined ? {} : { plans: chaosPlans }),
+          },
+        }
+      : {}),
+  });
   return {
-    program: compileMeshModule(module, {
-      fuse: true,
-      archetypes: true,
-      nodeCount: resolveNodeCount(preset, nodeCount),
-      engines: profile.engines,
-      pi: profile.pi,
-      integrity: profile.integrity,
-      chaos: profile.chaos.enabled,
-      chaosMaxHops: profile.chaos.maxHops,
-      chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
-      chaosBudgetBytes: profile.chaos.budgetBytes,
-      boundaryEntanglement: profile.chaos.boundaryEntanglement,
-      dynamicSuperops: profile.dynamicSuperops,
-      ...(chaosPlans === undefined ? {} : { chaosPlans }),
-      seed,
-    }),
-    pipelineVersion: 'legacy',
+    program: pipeline.compilation.program,
+    pipelineVersion: recipe.version,
+    hooks: pipeline.hooks,
   };
 }
 
@@ -646,8 +560,6 @@ export function synthesizeFromIR(
     seed,
     profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
   );
-  const requestedPipeline: PipelineVersion =
-    v2PipelineRecipe(preset, packaging) === undefined ? 'legacy' : 'v2';
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
@@ -657,13 +569,11 @@ export function synthesizeFromIR(
       seed,
       options.nodeCount,
       profile,
-      packaging,
       chaosPlans,
     );
     const emission = remapForEmission(compilation.program, seed, profile);
     const runtimeCode = emitRuntime(
       emission.program,
-      compilation.pipelineVersion,
       runtimeFnName,
       prepared.maxCallDepth,
       seed,
@@ -697,7 +607,7 @@ export function synthesizeFromIR(
         mode: prepared.mode,
         seed,
         packaging,
-        pipelineVersion: requestedPipeline,
+        pipelineVersion: 'v2',
         virtualizedFunctions: [],
         profile,
       },
@@ -713,7 +623,6 @@ export function synthesizeFromIR(
     seed,
     options.nodeCount,
     profile,
-    packaging,
     chaosPlans,
   );
   const program = compilation.program;
@@ -727,7 +636,6 @@ export function synthesizeFromIR(
   const emission = remapForEmission(program, seed, profile);
   const runtimeCode = emitRuntime(
     emission.program,
-    compilation.pipelineVersion,
     runtimeFnName,
     prepared.maxCallDepth,
     seed,

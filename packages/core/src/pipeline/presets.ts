@@ -1,4 +1,4 @@
-import type { ObfuscatePreset, Packaging } from '../options.js';
+import type { ObfuscatePreset } from '../options.js';
 
 /**
  * Declarative v2 pipeline recipes (`V2-3b-2`, `docs/IR.md` §4.22).
@@ -20,12 +20,6 @@ export interface PipelineRecipe {
   readonly engines: boolean;
   readonly chaos: boolean;
 }
-
-/**
- * Rollback switch for the v2 cutover. All presets join the v2 pipeline in
- * `V2-5d`; `fast` packed stays on the v1 codec.
- */
-export const PIPELINE_VERSION: PipelineVersion = 'v2';
 
 const FAST_RECIPE: PipelineRecipe = {
   version: 'v2',
@@ -58,19 +52,13 @@ const HARDENED_RECIPE: PipelineRecipe = {
 };
 
 /**
- * Returns the v2 recipe for a request, or `undefined` when the v1 code path has
- * to serve it.
+ * Returns the v2 recipe for a preset.
  *
- * `fast` stays literal-only so the existing packed golden keeps its v1 codec.
- * `balanced` and `hardened` use v2 for both literal and packed output after
- * their cutovers.
+ * `V2-6a` removes the `fast` packed exception: every preset and packaging uses
+ * the register pipeline, and the packed codec now wraps v2 bytecode.
  */
-export function v2PipelineRecipe(
-  preset: ObfuscatePreset,
-  packaging: Packaging,
-): PipelineRecipe | undefined {
-  if (PIPELINE_VERSION !== 'v2') return undefined;
-  if (preset === 'fast') return packaging === 'literal' ? FAST_RECIPE : undefined;
+export function v2PipelineRecipe(preset: ObfuscatePreset): PipelineRecipe {
+  if (preset === 'fast') return FAST_RECIPE;
   if (preset === 'balanced') return BALANCED_RECIPE;
   return HARDENED_RECIPE;
 }

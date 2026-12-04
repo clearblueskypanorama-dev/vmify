@@ -177,6 +177,68 @@ describe('per-call decoding (M4.4)', () => {
     expect(emitted.activeLuts).toBe(0);
   });
 
+  it('round-trips wtf8 records including a lone surrogate', () => {
+    const code = `
+      function f() { const s = "\\u{1F600}-\\uD800"; return s.length + s.charCodeAt(3); }
+      out = f();
+    `;
+    const policy: PerCallPolicy = { ...POLICY, mode: 'wtf8' };
+    const sandbox = makeSandbox();
+    const stats = freshStats();
+    const blinded = blindProgramConstants(compile(code), 1, 'wtf8');
+    runVm(blinded, 0, [], {
+      globals: sandbox,
+      perCall: policy,
+      perCallStats: stats,
+    });
+    expect(sandbox.out).toBe(nativeOutcome(code));
+    expect(stats.refCount).toBe(0);
+
+    const runner = (() => {
+      const emitted = emitStandaloneRuntime(compile(code), {
+        runtimeFnName: '__pc_run',
+        stringBlinding: 'wtf8',
+        perCall: policy,
+      });
+      return (new Function(`${emitted}\nreturn __pc_run;`) as () => EmittedRunner)();
+    })();
+    const direct = makeSandbox();
+    runner(0, [], undefined, direct);
+    expect(direct.out).toBe(nativeOutcome(code));
+  });
+
+  it('keeps node-local LUTs correct across mesh transitions', () => {
+    const code = `
+      function sum(n) {
+        if (n <= 0) return 0;
+        const tag = "n";
+        return sum(n - 1) + tag.length;
+      }
+      out = sum(20);
+    `;
+    const program = compileMeshModule(lower(code), { ...MESH, nodeCount: 4 });
+    const { globals, stats } = run(program);
+    expect(globals.out).toBe(nativeOutcome(code));
+    expect(stats.decodes).toBeGreaterThan(0);
+    expect(stats.refCount).toBe(0);
+    expect(stats.activeLuts).toBe(0);
+  });
+
+  it('clears the epoch when an entry throw escapes runVm', () => {
+    const code = `
+      function boom() { const s = "escaping"; throw new Error(s); }
+      boom();
+    `;
+    const sandbox = makeSandbox();
+    const stats = freshStats();
+    const blinded = blindProgramConstants(compile(code), 1, POLICY.mode);
+    expect(() =>
+      runVm(blinded, 0, [], { globals: sandbox, perCall: POLICY, perCallStats: stats }),
+    ).toThrow('escaping');
+    expect(stats.refCount).toBe(0);
+    expect(stats.activeLuts).toBe(0);
+  });
+
   it('decodes lazily in a packed opt-in bundle', async () => {
     const source = `globalThis.__pc_packed = "packed-" + "string";`;
     const result = obfuscate(source, {

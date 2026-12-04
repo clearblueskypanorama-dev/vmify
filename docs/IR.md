@@ -985,7 +985,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 > **상태**: 구현 완료(2026-12-05). `_na`/`_nr`/`_ne`가 helper map으로 들어갔다.
 
 1. **`buildNodePoolHelper`**: `Map` 내장 캡처, `_nu` unseal(카오스 fold + 코드 해시), `_np`/`_nv` LRU, `_na`/`_nr`/`_ne` 핀 관리를 JsAst로 만든다.
-2. **`P` 전달**: 함수 테이블 심볼을 빌더에 넘겨 `_P[id].n`/`.x`를 직접 참조한다. raw `_P` alias는 더 이상 방출하지 않는다.
+2. **`P` 전달**: 함수 테이블 심볼을 빌더에 넘겨 `_P[id].n`/`.x`를 직접 참조한다. raw `_P` alias와 raw `_mx` prelude도 더 이상 방출하지 않는다.
 3. **정리**: `runtime/codegen/pool.ts`를 삭제하고 `arms.ts`/이미터의 `_na`/`_nr`/`_ne` 참조를 `helper`/`env.helper`로 바꿨다.
 4. **검증**: `register-hardening`/`register-mesh`/`pack`/`preset-mesh`/`register-lifecycle` 75개 green.
 

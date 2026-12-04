@@ -1,5 +1,6 @@
 import { Op } from '../../isa/spec.js';
 import type { RuntimeFeatures } from '../features.js';
+import { int32Expression, type MbaOptions } from './mba.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 /** Records one handler body; the caller chooses the physical `case` label. */
@@ -12,16 +13,18 @@ type Add = (opcode: number, body: string) => void;
  */
 const RELOAD = 'c = f.c; k = f.k;';
 
-function emitArithmetic(add: Add): void {
+function emitArithmetic(add: Add, mba?: MbaOptions): void {
+  const left = 's[c[pc+2]]';
+  const right = 's[c[pc+3]]';
   add(Op.CONST, 's[c[pc+1]] = k[c[pc+2]]; pc += 3;');
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
-  add(Op.ADD_I32, 's[c[pc+1]] = (s[c[pc+2]] + s[c[pc+3]]) | 0; pc += 4;');
-  add(Op.SUB_I32, 's[c[pc+1]] = (s[c[pc+2]] - s[c[pc+3]]) | 0; pc += 4;');
+  add(Op.ADD_I32, `s[c[pc+1]] = ${int32Expression(Op.ADD_I32, left, right, mba)!}; pc += 4;`);
+  add(Op.SUB_I32, `s[c[pc+1]] = ${int32Expression(Op.SUB_I32, left, right, mba)!}; pc += 4;`);
   add(Op.MUL_I32, 's[c[pc+1]] = (s[c[pc+2]] * s[c[pc+3]]) | 0; pc += 4;');
   add(Op.IMUL32, 's[c[pc+1]] = Math.imul(s[c[pc+2]], s[c[pc+3]]); pc += 4;');
   add(Op.BIT_AND, 's[c[pc+1]] = s[c[pc+2]] & s[c[pc+3]]; pc += 4;');
   add(Op.BIT_OR, 's[c[pc+1]] = s[c[pc+2]] | s[c[pc+3]]; pc += 4;');
-  add(Op.BIT_XOR, 's[c[pc+1]] = s[c[pc+2]] ^ s[c[pc+3]]; pc += 4;');
+  add(Op.BIT_XOR, `s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, left, right, mba)!}; pc += 4;`);
   add(Op.SHL, 's[c[pc+1]] = s[c[pc+2]] << s[c[pc+3]]; pc += 4;');
   add(Op.SHR, 's[c[pc+1]] = s[c[pc+2]] >> s[c[pc+3]]; pc += 4;');
   add(Op.USHR, 's[c[pc+1]] = s[c[pc+2]] >>> s[c[pc+3]]; pc += 4;');
@@ -311,12 +314,15 @@ function emitAnyValues(add: Add, features: RuntimeFeatures): void {
 }
 
 /** Builds every handler body in ISA order; callers filter and label it. */
-export function buildOpcodeArmMap(features: RuntimeFeatures): Map<number, string> {
+export function buildOpcodeArmMap(
+  features: RuntimeFeatures,
+  mba?: MbaOptions,
+): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
     if (!arms.has(opcode)) arms.set(opcode, body);
   };
-  emitArithmetic(add);
+  emitArithmetic(add, mba);
   emitControlFlow(add, features);
   emitCalls(add, features);
   emitCells(add);
@@ -335,9 +341,10 @@ export function formatOpcodeArm(opcode: number, body: string): string {
 export function buildOpcodeCases(
   used: ReadonlySet<number>,
   features: RuntimeFeatures,
+  mba?: MbaOptions,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, body] of buildOpcodeArmMap(features)) {
+  for (const [opcode, body] of buildOpcodeArmMap(features, mba)) {
     if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;

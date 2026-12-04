@@ -95,10 +95,17 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/keyBlindingMode/);
   });
 
-  it('rejects knobs that land in a later milestone', () => {
+  it('restricts handler MBA and merged handlers to hardened', () => {
     expect(() =>
       obfuscate(SOURCE, { preset: 'balanced', profile: { handlerMba: true } }),
-    ).toThrow(/M3\.3b/);
+    ).toThrow(/preset "hardened"/);
+    expect(() =>
+      obfuscate(SOURCE, { preset: 'balanced', profile: { mergedHandlers: true } }),
+    ).toThrow(/preset "hardened"/);
+    expect(MESH_PROFILES.hardened.handlerMba).toBe(true);
+    expect(MESH_PROFILES.hardened.mergedHandlers).toBe(true);
+    expect(MESH_PROFILES.balanced.handlerMba).toBe(false);
+    expect(MESH_PROFILES.balanced.mergedHandlers).toBe(false);
   });
 
   it('enables dynamic superops for balanced and hardened but not fast', () => {

@@ -20,6 +20,8 @@ import { emitPrelude } from './emit/prelude.js';
 import { emitNodePoolSupport } from './emit/pool.js';
 import { serializeFunction } from './emit/serialize.js';
 import { buildSuperopArms } from './emit/superops.js';
+import { formatMergedArm, selectMergeGroups } from './emit/merge.js';
+import type { MbaOptions } from './emit/mba.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
@@ -55,6 +57,10 @@ export interface EmitRuntimeOptions {
   chaosPlans?: ReadonlyMap<number, unknown>;
   /** Fused handler table (`M3.3a`); defaults to `program.superops`. */
   superops?: readonly DynamicSuperopSpec[];
+  /** Emit MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`M3.3b`). */
+  handlerMba?: boolean;
+  /** Merge cold data/control handler arms (`M3.3b`). */
+  mergedHandlers?: boolean;
 }
 
 /**
@@ -92,6 +98,8 @@ export function emitStandaloneRuntime(
   // Structural flags must come from the final (possibly sealed) program; only
   // the opcode sets are carried over from the pre-remap analysis.
   const features = detectRuntimeFeatures(program, used);
+  const mba: MbaOptions | undefined =
+    options.handlerMba === true ? { enabled: true, seed: options.seed ?? 0 } : undefined;
   const engines = collectEngineCases(
     program,
     features,
@@ -99,6 +107,8 @@ export function emitStandaloneRuntime(
     options.maps,
     options.seed ?? 0,
     superops,
+    mba,
+    options.mergedHandlers === true,
   );
 
   const lines: string[] = [];
@@ -159,7 +169,7 @@ export function emitStandaloneRuntime(
       engines === undefined
         ? {
             cases: [
-              ...buildOpcodeCases(used, features),
+              ...buildOpcodeCases(used, features, mba),
               ...buildSuperopArms(superops, used),
             ],
           }
@@ -188,10 +198,12 @@ function collectEngineCases(
   maps: readonly EngineMaps[] | undefined,
   seed: number,
   superops?: readonly DynamicSuperopSpec[],
+  mba?: MbaOptions,
+  mergedHandlers?: boolean,
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
   const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
-  const bodies = buildOpcodeArmMap(features);
+  const bodies = buildOpcodeArmMap(features, mba);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([id, opcodes]) => {
@@ -201,13 +213,23 @@ function collectEngineCases(
       }
       const ordered = [...bodies.keys()].filter((opcode) => opcodes.has(opcode));
       if (map !== undefined) shuffle(ordered, deriveSubSeed(seed, `arm-order:${String(id)}`));
-      const arms = ordered.map((opcode) => {
-        const physical = map === undefined ? opcode : map.enc[opcode];
+      const physicalOf = (logical: number): number => {
+        if (map === undefined) return logical;
+        const physical = map.enc[logical];
         if (physical === undefined) {
-          throw new RangeError(`No physical opcode for logical ${String(opcode)}`);
+          throw new RangeError(`No physical opcode for logical ${String(logical)}`);
         }
-        return formatOpcodeArm(physical, bodies.get(opcode)!);
-      });
+        return physical;
+      };
+      const groups =
+        mergedHandlers === true && (id === 1 || id === 2)
+          ? selectMergeGroups(ordered, seed)
+          : [];
+      const merged = new Set(groups.flat());
+      const arms = ordered
+        .filter((opcode) => !merged.has(opcode))
+        .map((opcode) => formatOpcodeArm(physicalOf(opcode), bodies.get(opcode)!));
+      for (const group of groups) arms.push(formatMergedArm(group, physicalOf));
       arms.push(...buildSuperopArms(superops, opcodes));
       return { id, arms };
     });

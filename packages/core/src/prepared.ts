@@ -467,6 +467,8 @@ function emitRuntime(
     ...(maps === undefined ? {} : { maps }),
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     ...(sealed.superops === undefined ? {} : { superops: sealed.superops }),
+    ...(profile.handlerMba ? { handlerMba: true } : {}),
+    ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
     seed,
   });

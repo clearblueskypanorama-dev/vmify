@@ -108,8 +108,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
     dynamicSuperops: true,
-    handlerMba: false,
-    mergedHandlers: false,
+    handlerMba: true,
+    mergedHandlers: true,
   },
 };
 
@@ -124,12 +124,6 @@ const BOOLEAN_FIELDS = [
   'handlerMba',
   'mergedHandlers',
 ] as const;
-
-/** Knobs that exist in the profile contract but land in a later milestone. */
-const MILESTONE_FIELDS: readonly (readonly [keyof MeshProfile, string])[] = [
-  ['handlerMba', 'M3.3b'],
-  ['mergedHandlers', 'M3.3b'],
-];
 
 export function resolveMeshProfile(
   preset: ObfuscatePreset,
@@ -199,10 +193,10 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
     throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');
   }
-  for (const [field, milestone] of MILESTONE_FIELDS) {
-    if (profile[field] === true) {
-      throw new RangeError(`profile.${field}: true is not implemented until ${milestone}`);
-    }
+  if ((profile.handlerMba || profile.mergedHandlers) && preset !== 'hardened') {
+    throw new RangeError(
+      'profile.handlerMba/mergedHandlers: true requires preset "hardened"',
+    );
   }
 
   const chaos = profile.chaos;

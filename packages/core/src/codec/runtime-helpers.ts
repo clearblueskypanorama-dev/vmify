@@ -1,4 +1,5 @@
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
+import type { StringBlindingMode } from '../pack/blind.js';
 
 /**
  * Runtime prelude helpers (`V2-3b-1`).
@@ -727,4 +728,127 @@ export function buildClassHelpers(fresh: (hint?: string) => SymId): RuntimeHelpe
       ])),
     ],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shared micro helpers (`V2-7b`, handoff §5.4).
+//
+// These builders are the single source for the runtime loops that used to be
+// copied into `runtime/codegen/*`. A builder is either emitted once per bundle
+// (`_mx`) or expanded inline where the consumer owns the surrounding function.
+// The text is parameterised so a caller can keep its original layout and avoid
+// needless byte churn.
+// ---------------------------------------------------------------------------
+
+/** FNV-1a 32-bit offset basis and prime (`INV-C1`, node pool, per-call). */
+export const FNV_OFFSET_BASIS = 2166136261;
+export const FNV_PRIME = 16777619;
+
+/** One FNV-1a fold over a 32-bit word, as a JS expression. */
+export function fnv1aMixExpr(h: string, value: string): string {
+  return `Math.imul((${h} ^ (${value} >>> 0)) >>> 0, ${String(FNV_PRIME)}) >>> 0`;
+}
+
+/** `const _mx = (h, v) => ...`; the emitter declares it once per bundle. */
+export function emitFnv1aMixHelper(name = '_mx'): string[] {
+  return [`  const ${name} = (h, v) => ${fnv1aMixExpr('h', 'v')};`];
+}
+
+/** Base64 text to bytes, accumulating eight-bit groups from six-bit digits. */
+export function emitBase64DecodeLines(
+  indent: string,
+  source: string,
+  target: string,
+): string[] {
+  return [
+    `${indent}const ${target} = []; let v = 0, nb = 0;`,
+    `${indent}for (let i = 0; i < ${source}.length; i++) {`,
+    `${indent}  const c = ${source}.charCodeAt(i);`,
+    `${indent}  if (c === 61) break;`,
+    `${indent}  const d = c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 71 : c >= 48 && c <= 57 ? c + 4 : c === 43 ? 62 : 63;`,
+    `${indent}  v = ((v << 6) | d) & 0xffffff; nb += 6;`,
+    `${indent}  if (nb >= 8) { nb -= 8; ${target}.push((v >> nb) & 255); }`,
+    `${indent}}`,
+  ];
+}
+
+/** In-place xorshift32 byte mask; sealing and unsealing are the same XOR. */
+export function emitXorKeystreamLines(
+  indent: string,
+  target: string,
+  key: string,
+  fallback: string,
+): string[] {
+  return [
+    `${indent}let st = (${key} >>> 0) || ${fallback};`,
+    `${indent}for (let i = 0; i < ${target}.length; i++) {`,
+    `${indent}  st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0;`,
+    `${indent}  ${target}[i] ^= st & 255;`,
+    `${indent}}`,
+  ];
+}
+
+/** UTF-16 / WTF-8 byte decode as statements, without the final `return`. */
+export function emitStringDecodeToLines(
+  indent: string,
+  bytes: string,
+  mode: StringBlindingMode,
+  out = 'o',
+  counter = 'i',
+): string[] {
+  if (mode === 'utf16') {
+    return [
+      `${indent}let ${out} = "";`,
+      `${indent}for (let ${counter} = 0; ${counter} + 1 < ${bytes}.length; ${counter} += 2) ${out} += String.fromCharCode(${bytes}[${counter}] | (${bytes}[${counter} + 1] << 8));`,
+    ];
+  }
+  return [
+    `${indent}let ${out} = "", ${counter} = 0;`,
+    `${indent}while (${counter} < ${bytes}.length) {`,
+    `${indent}  const f = ${bytes}[${counter}++];`,
+    `${indent}  if (f < 128) ${out} += String.fromCharCode(f);`,
+    `${indent}  else if ((f & 224) === 192) ${out} += String.fromCharCode(((${bytes}[${counter}++] & 63) << 6) | (f & 31));`,
+    `${indent}  else ${out} += String.fromCharCode(((${bytes}[${counter}++] & 63) << 12) | ((${bytes}[${counter}++] & 63) << 6) | (f & 15));`,
+    `${indent}}`,
+  ];
+}
+
+/** Byte decode plus the `return` statement. */
+export function emitStringDecodeLines(
+  indent: string,
+  bytes: string,
+  mode: StringBlindingMode,
+  out = 'o',
+  counter = 'i',
+): string[] {
+  return [
+    ...emitStringDecodeToLines(indent, bytes, mode, out, counter),
+    `${indent}return ${out};`,
+  ];
+}
+
+/** FNV-1a fold over a function's chaos edge table (`integrity`, `nodePool`). */
+export function emitChaosEdgeFoldLines(
+  indent: string,
+  hVar: string,
+  tableExpr: string,
+  mix: string,
+): string[] {
+  return [
+    `${indent}const x = ${tableExpr};`,
+    `${indent}if (x !== void 0) {`,
+    `${indent}  ${hVar} = ${mix}(${hVar}, x.length);`,
+    `${indent}  for (let e = 0; e < x.length; e++) {`,
+    `${indent}    const ed = x[e];`,
+    `${indent}    ${hVar} = ${mix}(${hVar}, ed.length);`,
+    `${indent}    for (let j = 0; j < ed.length; j++) {`,
+    `${indent}      const hp = ed[j];`,
+    `${indent}      ${hVar} = ${mix}(${hVar}, hp[0]);`,
+    `${indent}      ${hVar} = ${mix}(${hVar}, hp[1]);`,
+    `${indent}      ${hVar} = ${mix}(${hVar}, hp[2].length);`,
+    `${indent}      for (let b = 0; b < hp[2].length; b++) ${hVar} = ${mix}(${hVar}, hp[2][b]);`,
+    `${indent}    }`,
+    `${indent}  }`,
+    `${indent}}`,
+  ];
 }

@@ -1,38 +1,24 @@
 import type { PerCallPolicy } from '../types.js';
+import {
+  emitStringDecodeLines,
+  emitXorKeystreamLines,
+} from '../../codec/runtime-helpers.js';
 
 /**
  * Emits the M4.4 per-call string decoder and epoch bookkeeping. The layout
  * mirrors `runtime/percall.ts`: masked byte records in `f.k`, a frame-local
  * LUT, and a ref-counted epoch that wipes every registered LUT at 0.
  */
-export function emitPerCallSupport(policy: PerCallPolicy): string[] {
-  const mode = policy.mode === 'utf16' ? 0 : 1;
-  const decode =
-    mode === 0
-      ? [
-          '    let o = "";',
-          '    for (let i = 0; i + 1 < b.length; i += 2) o += String.fromCharCode(b[i] | (b[i + 1] << 8));',
-          '    return o;',
-        ]
-      : [
-          '    let o = "", i = 0;',
-          '    while (i < b.length) {',
-          '      const f = b[i++];',
-          '      if (f < 128) o += String.fromCharCode(f);',
-          '      else if ((f & 224) === 192) o += String.fromCharCode(((f & 31) << 6) | (b[i++] & 63));',
-          '      else o += String.fromCharCode(((f & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63));',
-          '    }',
-          '    return o;',
-        ];
+export function emitPerCallSupport(policy: PerCallPolicy, fnv = '_mx'): string[] {
   return [
     `  const _EK = ${String(policy.epochKey >>> 0)};`,
     '  const _PS = { calls: 0, decodes: 0, bytes: 0, refCount: 0, activeLuts: 0, wipes: 0 };',
     '  const _EP = { i: 0, n: 0, q: 0, l: [] };',
-    '  const _km = (a, b, c, d) => { let h = Math.imul((a ^ b) >>> 0, 16777619) >>> 0; h = Math.imul((h ^ c) >>> 0, 16777619) >>> 0; h = Math.imul((h ^ d) >>> 0, 16777619) >>> 0; return h; };',
+    `  const _km = (a, b, c, d) => ${fnv}(${fnv}(${fnv}(a, b), c), d);`,
     '  const _rv = (v) => {',
-    '    const b = new Uint8Array(v.b.length); let st = (v.m >>> 0) || 0x6d2b79f5;',
-    '    for (let i = 0; i < v.b.length; i++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; b[i] = v.b[i] ^ (st & 255); }',
-    ...decode,
+    '    const b = Uint8Array.from(v.b);',
+    ...emitXorKeystreamLines('    ', 'b', 'v.m', '0x6d2b79f5'),
+    ...emitStringDecodeLines('    ', 'b', policy.mode, 'o', 'i'),
     '  };',
     '  const _ck = (f, i) => {',
     '    const v = f.k[i];',

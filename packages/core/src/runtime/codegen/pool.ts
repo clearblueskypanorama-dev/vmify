@@ -1,3 +1,5 @@
+import { emitChaosEdgeFoldLines } from '../../codec/runtime-helpers.js';
+
 /**
  * Emits the standalone `NodePool` (`M2.4`): lazy spawn, `code-only` unseal,
  * pin counts and `pins === 0` LRU wipe. Mirrors `runtime/pool.ts`.
@@ -5,27 +7,19 @@
  * `Map` methods are captured at IIFE init and invoked with `.call`, so patching
  * `Map.prototype` after load does not break pool bookkeeping.
  */
-export function emitNodePoolSupport(maxResidentNodes: number): string[] {
+export function emitNodePoolSupport(
+  maxResidentNodes: number,
+  fnv = '_mx',
+): string[] {
   return [
     '  const _PM = Map, _mg = Map.prototype.get, _ms = Map.prototype.set, _md = Map.prototype.delete, _mfe = Map.prototype.forEach;',
     `  const _NM = ${String(maxResidentNodes)};`,
-    '  const _mx = (h, v) => Math.imul((h ^ (v >>> 0)) >>> 0, 16777619) >>> 0;',
     '  const _nu = (id, k) => {',
     '    const ns = _P[id].n, nd = ns[k];',
     '    if (!nd.l) return nd.c.slice();',
     '    let pd = 2166136261;',
     '    if (k === 0) {',
-    '      const x = _P[id].x;',
-    '      if (x !== void 0) {',
-    '        pd = _mx(pd, x.length);',
-    '        for (let e = 0; e < x.length; e++) {',
-    '          const ed = x[e]; pd = _mx(pd, ed.length);',
-    '          for (let j = 0; j < ed.length; j++) {',
-    '            const hp = ed[j]; pd = _mx(pd, hp[0]); pd = _mx(pd, hp[1]); pd = _mx(pd, hp[2].length);',
-    '            for (let b = 0; b < hp[2].length; b++) pd = _mx(pd, hp[2][b]);',
-    '          }',
-    '        }',
-    '      }',
+    ...emitChaosEdgeFoldLines('      ', 'pd', '_P[id].x', fnv),
     '    } else pd = ns[k - 1].d;',
     '    let st = _mx(_mx(pd, id), k) || 1831565813;',
     '    const o = new Uint16Array(nd.c.length);',

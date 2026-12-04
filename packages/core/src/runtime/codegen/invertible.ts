@@ -1,4 +1,5 @@
 import type { ChaosEmitContext } from '../chaos/registry.js';
+import { fnv1aMixExpr } from '../../codec/runtime-helpers.js';
 import {
   asDagPlan,
   type BinaryAtom,
@@ -71,13 +72,13 @@ export function emitInvertibleDagArm(ctx: ChaosEmitContext): readonly string[] {
   lines.push(
     '      const m32 = (a ^ ((b << 13) | (b >>> 19))) >>> 0;',
     '      let h = 2166136261, pc = 10;',
-    '      h = Math.imul((h ^ a0) >>> 0, 16777619) >>> 0;',
-    '      h = Math.imul((h ^ b0) >>> 0, 16777619) >>> 0;',
+    `      h = ${fnv1aMixExpr('h', 'a0')};`,
+    `      h = ${fnv1aMixExpr('h', 'b0')};`,
     '      for (let t = 0; t < n && pc < pg.length; t++) {',
     '        const tag = pg[pc++]; let i = 0, j = 0;',
     '        if (tag < 4) i = pg[pc++] | 0;',
     '        if (tag === 2) j = pg[pc++] | 0;',
-    '        h = Math.imul((h ^ ((((tag << 24) | (i << 16) | (j << 8) | (t & 255)) >>> 0))) >>> 0, 16777619) >>> 0;',
+    `        h = ${fnv1aMixExpr('h', '((tag << 24) | (i << 16) | (j << 8) | (t & 255))')};`,
     '        if (tag === 0) { if (i + 1 < o.length) { const v = o[i]; o[i] = o[i + 1]; o[i + 1] = v; } }',
     '        else if (tag === 1) { if (i + 2 < o.length) { const v = o[i]; o[i] = o[i + 2]; o[i + 2] = v; } }',
     '        else if (tag === 2) { if (i < o.length && j < o.length) { const v = o[i]; o[i] = o[j]; o[j] = v; } }',

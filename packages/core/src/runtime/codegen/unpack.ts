@@ -20,6 +20,11 @@ import {
   WIRE_VERSION,
 } from '../../pack/wire.js';
 import type { StringBlindingMode } from '../../pack/blind.js';
+import {
+  emitBase64DecodeLines,
+  emitStringDecodeToLines,
+  emitXorKeystreamLines,
+} from '../../codec/runtime-helpers.js';
 
 /**
  * Emits the synchronous decoder for `PackedProgram`. The wire format mirrors
@@ -66,27 +71,12 @@ export function emitUnpackDecoder(
 
 /** Base64 text to bytes, accumulating eight-bit groups from six-bit digits. */
 function emitBase64Reader(): string[] {
-  return [
-    '    const b = []; let v = 0, nb = 0;',
-    '    for (let i = 0; i < s.length; i++) {',
-    '      const c = s.charCodeAt(i);',
-    '      if (c === 61) break;',
-    '      const d = c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 71 : c >= 48 && c <= 57 ? c + 4 : c === 43 ? 62 : 63;',
-    '      v = ((v << 6) | d) & 0xffffff; nb += 6;',
-    '      if (nb >= 8) { nb -= 8; b.push((v >> nb) & 255); }',
-    '    }',
-  ];
+  return emitBase64DecodeLines('    ', 's', 'b');
 }
 
 /** xorshift32 keystream; sealing and unsealing are the same XOR. */
 function emitKeystream(): string[] {
-  return [
-    '    let st = (key >>> 0) || 1831565813;',
-    '    for (let i = 0; i < b.length; i++) {',
-    '      st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0;',
-    '      b[i] ^= st & 255;',
-    '    }',
-  ];
+  return emitXorKeystreamLines('    ', 'b', 'key', '1831565813');
 }
 
 /** LZSS stage: one flag byte per eight tokens, 12-bit distance + 4-bit length. */
@@ -169,19 +159,12 @@ function emitConstantReader(stringBlinding?: StringBlindingMode, perCall = false
       );
       if (stringBlinding === 'utf16') {
         lines.push(
-          '          let s2 = "";',
-          '          for (let k = 0; k + 1 < bb.length; k += 2) s2 += String.fromCharCode(bb[k] | (bb[k + 1] << 8));',
+          ...emitStringDecodeToLines('          ', 'bb', 'utf16', 's2', 'k'),
           '          a.push(s2);',
         );
       } else {
         lines.push(
-          '          let s2 = "", bi = 0;',
-          '          while (bi < bb.length) {',
-          '            const f = bb[bi++];',
-          '            if (f < 128) s2 += String.fromCharCode(f);',
-          '            else if ((f & 224) === 192) s2 += String.fromCharCode(((f & 31) << 6) | (bb[bi++] & 63));',
-          '            else s2 += String.fromCharCode(((f & 15) << 12) | ((bb[bi++] & 63) << 6) | (bb[bi++] & 63));',
-          '          }',
+          ...emitStringDecodeToLines('          ', 'bb', 'wtf8', 's2', 'bi'),
           '          a.push(s2);',
         );
       }

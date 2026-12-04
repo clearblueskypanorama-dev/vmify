@@ -45,6 +45,7 @@ import {
   buildMeshHelpers,
   buildNumericHelpers,
   buildTdzHelper,
+  emitFnv1aMixHelper,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
 import {
@@ -498,6 +499,10 @@ export function emitRegisterRuntime(
       : blinded === undefined || blinded.table.size === 0
         ? []
         : namespaceRaw(emitStringBlindSupport(blinded.mode, perCall !== undefined));
+  // `V2-7b`: one FNV-1a mix helper per bundle when any accumulator is present.
+  const fnvNeeded =
+    features.hasNodePool || features.hasIntegrity || perCall !== undefined;
+  if (fnvNeeded) rawPrelude.unshift(...namespaceRaw(emitFnv1aMixHelper()));
   if (features.hasChaos) {
     rawPrelude.push(
       ...namespaceRaw(
@@ -512,7 +517,7 @@ export function emitRegisterRuntime(
     rawPrelude.push(...namespaceRaw(emitSynthesisSupport(synthesis)));
   }
   if (perCall !== undefined) {
-    rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall)));
+    rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall, '_mx')));
   }
   if (fiber !== undefined) {
     rawPrelude.push(...namespaceRaw(emitFiberSupport(fiber)));
@@ -524,13 +529,13 @@ export function emitRegisterRuntime(
   if (features.hasNodePool) {
     postPrelude.push(
       ...namespaceRaw(
-        emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),
+        emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES, '_mx'),
       ),
     );
   }
   if (features.hasIntegrity) {
     postPrelude.push(
-      ...namespaceRaw(emitIntegritySupport(features, options.tamper ?? 'passive')),
+      ...namespaceRaw(emitIntegritySupport(features, options.tamper ?? 'passive', '_mx')),
     );
   }
 

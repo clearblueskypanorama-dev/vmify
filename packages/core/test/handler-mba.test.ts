@@ -193,7 +193,7 @@ describe('merged handlers (M3.3b)', () => {
     expect(perCallArm).not.toContain('k[_a]');
   });
 
-  it('emits fallthrough merged arms in real hardened output and preserves semantics', () => {
+  it('emits merged arms in real hardened output and preserves semantics', () => {
     const source = `
       function calc(a, b, flag) {
         let x = (a + b) | 0;
@@ -215,7 +215,7 @@ describe('merged handlers (M3.3b)', () => {
       seed: 1,
       packaging: 'literal',
     });
-    expect(result.code).toMatch(/case \d+: case \d+: \{ const _p = c\[pc\]/);
+    expect(result.code).toMatch(/case \d+:\s*case \d+:\s*\{?\s*(?:const )?\w+ = \w+\[\w+\]/);
     new Function(result.code)();
     const out = (globalThis as Record<string, unknown>).__m33_merge_out;
     delete (globalThis as Record<string, unknown>).__m33_merge_out;

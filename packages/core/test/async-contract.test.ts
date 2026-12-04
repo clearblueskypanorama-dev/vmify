@@ -1,22 +1,25 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
+import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import {
   compileMeshModule,
   compileModule,
   type MeshCompileOptions,
 } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
+import type { ModuleIR } from '../src/ir/types.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
-import { runVm } from '../src/runtime/vm.js';
 import type { VmProgram } from '../src/runtime/types.js';
+import { runVm } from '../src/runtime/vm.js';
 
 /**
  * Phase 4 (`M4.1`) contract suite for `docs/RUNTIME_CONTRACT.md` §1.
  *
  * Every fixture runs four ways: native JS, single-node `runVm`, mesh `runVm`
- * and the emitted standalone runtime. The observable snapshot includes the
- * microtask order, so a runtime that yields a synchronous function or moves an
- * `await` boundary fails even when the final value matches.
+ * and the emitted standalone runtime. `V2-5d` adds the v2 mesh/emitted pair with
+ * async hops and fiber enabled, so the contract also covers the hardened path.
  */
 
 const MESH: MeshCompileOptions = {
@@ -27,6 +30,21 @@ const MESH: MeshCompileOptions = {
   integrity: true,
   seed: 1,
 };
+
+const V2_RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 3,
+  fuse: true,
+  dynamicSuperops: false,
+  slotPermutation: true,
+  engines: true,
+  chaos: false,
+};
+
+const V2_RUNTIME = {
+  asyncHops: { budget: 8, seed: 1 },
+  fiber: { budget: 64, ratio: 0.15, seed: 1 },
+} as const;
 
 type Runner = (sandbox: Record<string, unknown>) => unknown;
 type EmittedRunner = (
@@ -141,17 +159,36 @@ function emit(program: VmProgram): EmittedRunner {
   return factory();
 }
 
+function emitV2(program: VmProgram): EmittedRunner {
+  const code = emitRegisterRuntime(program, {
+    runtimeFnName: '__contract_v2',
+    seed: 1,
+    ...V2_RUNTIME,
+  });
+  const factory = new Function(`${code}\nreturn __contract_v2;`) as () => EmittedRunner;
+  return factory();
+}
+
 async function runCase(code: string): Promise<{
   native: Snapshot;
   vm: Snapshot;
   meshVm: Snapshot;
   emitted: Snapshot;
+  v2Vm: Snapshot;
+  v2Emitted: Snapshot;
   mesh: VmProgram;
 }> {
-  const module = lower(code);
+  const module: ModuleIR = lower(code);
   const single = compileModule(module);
   const mesh = compileMeshModule(module, MESH);
   const runner = emit(mesh);
+  const v2 = runRegisterPipeline(module, V2_RECIPE, {
+    seed: 1,
+    nodeCount: 3,
+    slotPermutation: true,
+    engines: true,
+  }).compilation.program;
+  const v2Runner = emitV2(v2);
   const native = await execute((sandbox) => {
     const run = new Function('__sandbox', `with (__sandbox) { ${code} }`);
     run(sandbox);
@@ -165,14 +202,26 @@ async function runCase(code: string): Promise<{
   const emitted = await execute((sandbox) => {
     runner(0, [], undefined, sandbox);
   });
-  return { native, vm, meshVm, emitted, mesh };
+  const v2Vm = await execute((sandbox) => {
+    runVm(v2, 0, [], {
+      globals: sandbox,
+      asyncHops: V2_RUNTIME.asyncHops,
+      fiber: V2_RUNTIME.fiber,
+    });
+  });
+  const v2Emitted = await execute((sandbox) => {
+    v2Runner(0, [], undefined, sandbox);
+  });
+  return { native, vm, meshVm, emitted, v2Vm, v2Emitted, mesh };
 }
 
 async function expectParity(fixture: Fixture): Promise<void> {
-  const { native, vm, meshVm, emitted } = await runCase(fixture.code);
+  const { native, vm, meshVm, emitted, v2Vm, v2Emitted } = await runCase(fixture.code);
   expect(vm, `${fixture.name}: runVm diverged from native`).toEqual(native);
   expect(meshVm, `${fixture.name}: mesh runVm diverged from native`).toEqual(native);
   expect(emitted, `${fixture.name}: standalone diverged from native`).toEqual(native);
+  expect(v2Vm, `${fixture.name}: v2 runVm diverged from native`).toEqual(native);
+  expect(v2Emitted, `${fixture.name}: v2 standalone diverged from native`).toEqual(native);
 }
 
 // --- INV-T1: synchronous functions never yield -----------------------------

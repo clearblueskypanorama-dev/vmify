@@ -998,6 +998,16 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **정리**: `runtime/codegen/integrity.ts`를 삭제했다.
 4. **검증**: `register-hardening`/`register-mesh`/`preset-mesh`/`pack`/`register-chaos` 72개 green.
 
+### 4.45 chaos support의 플러그인 소유 (`V2-7c-2b-6`)
+
+> **상태**: 구현 완료(2026-12-05). `_ch`와 엔진 arm은 `chaos-canopy` 플러그인이 소유한다.
+
+1. **`emitRawRuntimeSupport`**: 성능 최적화된 엔진 arm 본문은 JsAst로 재작성하지 않고 플러그인의 raw support로 방출한다. 이미터는 이를 `P` 이전에 namespacing해 붙인다.
+2. **플러그인**: `chaosCanopyPlugin.createRuntimeHooks`가 artifact의 chaos edge table에서 엔진 id를 모아 `emitChaosSupport`를 호출한다. `prepared`/`obfuscate` 경로는 `pipeline.hooks`로 이를 전달한다.
+3. **fallback**: direct `emitRegisterRuntime` 호출은 hook이 없으므로 `features.hasChaos`일 때 이미터가 같은 support를 직접 방출한다.
+4. **남은 예외**: 엔진 arm 본문은 hot-loop 최적화 코드라 raw로 유지한다. JsAst 재작성은 별도 엔진별 슬라이스다.
+5. **검증**: `register-chaos`/`register-hardening`/`register-entangle`/`preset-mesh`/`prepared`/`register-mesh` 71개 green, `bench:m4` ok.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

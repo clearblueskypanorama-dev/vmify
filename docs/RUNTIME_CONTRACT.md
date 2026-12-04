@@ -92,7 +92,7 @@ interface CallFrame {
 
 ### 2.3 동시 실행 안전 에폭 폐기 (Ref-Counted Ephemeral Wipe)
 
-> **상태**: `M4.4` 구현 대상. `M4.0` 시점에는 `NodePool` pin/wipe만 존재하며 epoch `refCount`/per-call LUT는 아직 배선되지 않았다.
+> **상태**: `M4.4` 구현 완료(2026-12-04). `NodePool` pin/wipe와 epoch `refCount`/per-call LUT가 함께 배선되어 있다.
 
 - `perCallDecode`/Lv.2 LUT를 제로화(Wipe)할 때, **동시에 실행 중이거나 `await`로 정지된 `CallFrame`이 해당 `epochId`를 참조 중일 수 있다.**
 - 따라서 에폭 캐시 엔트리는 **`refCount`**를 유지한다:
@@ -167,7 +167,7 @@ interface CallFrame {
 
 ### 3.1 옵션 계약
 
-- **미구현 옵션 및 교차 충돌은 즉시 실패한다**: `perCallDecode`·`runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `profile`이 단일 정본이며 최상위 옵션은 호환 별칭으로만 정규화한다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). `aggressiveTrap`과 `degradeOnTamper` 동시 `true` 또는 최상위 옵션과 `profile` 간 상반된 값(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`)은 즉시 오류로 거부한다(`D37`). `fiberInterleaving`은 `M4.3`에서 구현되어 `profile` 별칭으로 정규화된다.
+- **미구현 옵션 및 교차 충돌은 즉시 실패한다**: `runtimeSynthesis`·`allowPreludeHop`·`aggressiveTrap`·`degradeOnTamper`는 `ObfuscateOptions`에 선언되어 있지만 아직 배선되지 않았다. `profile`이 단일 정본이며 최상위 옵션은 호환 별칭으로만 정규화한다. `true`로 전달하면 `obfuscate()`가 `Error`를 던지고, `false`는 무해하게 통과한다(`assertSupportedOptions`). `aggressiveTrap`과 `degradeOnTamper` 동시 `true` 또는 최상위 옵션과 `profile` 간 상반된 값(예: `{ aggressiveTrap: true, profile: { tamperResponse: 'degrade' } }`, `{ fiberInterleaving: false, profile: { fiberInterleaving: true } }`)은 즉시 오류로 거부한다(`D37`). `fiberInterleaving`(`M4.3`)과 `perCallDecode`(`M4.4`)는 `profile` 별칭으로 정규화된다.
 - **Phase 4 프로필 (`M4.0`, [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md) `D32`~`D38`)**: `MeshProfile`은 `asyncMeshHopping`/`asyncHopBudget`(`M4.2`, `0..8`), `fiberInterleaving`/`fiberSliceBudget`/`decoyRatio`(`M4.3`), `perCallDecode`(`M4.4`), `runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`(`M4.5`)를 선언한다. `M4.3` 시점 기본값은 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`이며, 나머지는 `false`/`0`/`128`/`'passive'`다. 동작이 아직 없는 필드를 켜거나 비활성 상태에서 예산(`asyncHopBudget`/`fiberSliceBudget`/`decoyRatio`)을 오버라이드하면 `RangeError`로 거부한다. 유효 프로필은 `metadata.profile`에 그대로 기록되고 wire v5는 바뀌지 않는다.
 - **`preset` & `profile` (`M3.0` 구현)**: `fast`는 단일 통합 레지스터 엔진 + literal 출력, `balanced`/`hardened`는 아키타입 메쉬 + `π_k` + `INV-C1` + packed 출력을 사용한다(`M2.2`). `hardened`는 `preserveMetadata` 기본값이 `false`다. Phase 3(`M3.0`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md))부터는 `ObfuscateOptions.profile?: MeshProfileOverride` 중첩 선언형 오버라이드로 엔진 풀·패스 구성을 커스텀할 수 있으며 유효 프로필은 `metadata.profile`에 기록한다. `preset: 'fast'` + `profile` 조합과 `seal: true && integrity: false` 조합은 `RangeError`로 거부한다. `M3.1`부터 `balanced`/`hardened`는 `isaPermutation`·`keyBlinding`이 기본 `true`이고, `keyBlindingMode: 'utf16' | 'wtf8'`가 문자열 블라인딩 인코딩을 고른다.
 - **`seed`**: 정규화되어 `metadata.seed`에 기록되며, `deriveSubSeed(seed, passName)`으로 패스별(`pack`, `pi:`, `M2.3` `chaos:`) 독립 PRNG 스트림을 유도한다.
@@ -255,9 +255,10 @@ interface CallFrame {
    - `runVm`은 `VmRunOptions.asyncHops`, standalone은 `EmitRuntimeOptions.asyncHops`(`{ budget, seed }`)를 받고, 같은 정책에서 같은 hop 수·순서·체크섬을 내야 한다. hop은 `CallFrame.awaited`/`hops`/`visitedNodes` 런타임 상태만 사용하며 와이어 v5를 바꾸지 않는다(`M4.2` 구현 완료).
    - `runVm`과 standalone emitter는 같은 hop 수·순서·체크섬을 내야 한다.
 3. **`perCallDecode`와 epoch wipe (`M4.4`)**:
-   - `perCallDecode`는 opt-in 전용이다. `perCallDecode: false`(기본)는 기존 `M3.1` 언팩 시 1회 평문 디코드를 유지하고, `perCallDecode: true`일 때만 언팩 단계에서 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8`을 블라인딩 바이트 레코드로 보존한다.
-   - 호출 진입 시 `perCallKey = KDF(epochKey, fnId, callSeq)`를 계산해 `CallFrame`에 저장하고, 상수 접근 시 현재 `CallFrame` 로컬 LUT로 지연 디코드·캐시한다(공유 노드 캐시 미사용).
-   - `EpochState.refCount`는 프레임 진입·정상 반환·`throw`·`releaseExecution`·async settle에서 증감하고, `0`일 때만 LUT를 `fill(0)`한다. settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.
+   - `perCallDecode`는 opt-in 전용이며 `keyBlinding: true`를 요구한다. `perCallDecode: false`(기본)는 기존 `M3.1` 언팩 시 1회 평문 디코드를 유지하고, `perCallDecode: true`일 때만 packed `_u`/literal `_bs`가 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8`을 `{ masked bytes, maskSeed }` 레코드로 보존한다. wire v5는 바뀌지 않는다.
+   - 호출 진입 시 `perCallKey = KDF(epochKey, epochId, fnId, callSeq)`를 계산해 `CallFrame`에 저장하고, 상수 접근 시 현재 노드 길이의 `CallFrame` 로컬 LUT로 지연 디코드·캐시한다(공유 노드 캐시 미사용). `perCallKey`는 호출별 LUT 도메인을 분리하며, 노드 전이·프레임 종료 시 해당 LUT를 `fill(0)`한다.
+   - `EpochState.refCount`는 프레임 진입·정상 반환·`throw`·`releaseExecution`·async settle에서 증감하고, `0`일 때 등록된 LUT 전체를 `fill(0)`한다. 정지 프레임은 계수에 남고, settle되지 않는 Promise는 soft-cap으로 누수를 허용한다.
+   - `VmRunOptions.perCallStats`/standalone `perCallStats()`가 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 노출한다(`M4.4` 구현 완료).
    - `NodePool`의 pinned `node.code`는 epoch wipe 대상이 아니다.
 4. **Opt-in 하드닝 (`runtimeSynthesis`/`tamperResponse`/`allowPreludeHop`, `M4.5`)**:
    - `runtimeSynthesis: false`(기본) 경로에는 `eval`/`new Function`이 0건이어야 한다. Lv.2는 세션/에폭당 1회만 조립하고, 차단된 타깃 환경에서는 static 폴백으로 전환하며 **런타임 진단 상태**(`synthesisMode: 'fallback-static'`)에 기록한다.

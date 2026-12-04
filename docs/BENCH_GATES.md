@@ -244,8 +244,9 @@ IR Bytecode → Compact Varint 직렬화
    - 기능 OFF 경로는 G-3 기준선과 동일한 명령 수·크기여야 하며, ON 경로는 프리셋별 예산(`fast` literal golden 불변, `balanced ≤ 12 KB`, `hardened ≤ 20 KB`)을 넘지 않는다.
    - 벽시계는 `reports/m4-gates.json`(3프리셋 `ns/op`, fiber·hopping ON/OFF, 호출당 hop 수)으로만 판정하고 CI 하드 게이트에서는 제외한다(G-3 `A안`).
 3. **`perCallDecode` 비용 분해 (`M4.4`)**:
-   - `reports/m4-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 호출당 할당 바이트를 기록한다.
-   - `perCallDecode`는 opt-in 전용이며 `hardened` 기본 경로의 크기·속도에 영향을 주지 않아야 한다.
+   - `reports/m4-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 호출당 할당 바이트를 기록한다(M4.6).
+   - 계측은 `VmRunOptions.perCallStats`(standalone `perCallStats()`)의 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`로 수행한다. 실행 종료 후 `refCount === 0`·`activeLuts === 0`이어야 한다.
+   - `perCallDecode`는 opt-in 전용이며 `hardened` 기본 경로의 크기·속도에 영향을 주지 않아야 한다. 기본 OFF 방출은 `M3.1` 1회 디코드·바이트 불변이어야 한다.
 4. **Decoy 비율·도구 호환성 (`M4.3`/`M4.5`)**:
    - 호출당 실행 step 기준 `hardened ≤ 0.35`, opt-in `balanced ≤ 0.15`, `fast = 0`. Decoy는 business 슬롯을 읽지 않고 출력·부작용이 0건이어야 한다.
    - `M4.3` 계측은 `VmRunOptions.onFiberSlice`(슬라이스별 `business`/`maintenance`/`decoy` step)와 standalone fiber 통계 접근자로 수행한다. `hardened` fiber ON/OFF와 호출당 슬라이스 수·회계를 `reports/m4-gates.json`에 기록하고, 핫 루프 커널은 슬라이스 0건이어야 한다.

@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.3` 구현 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.4` 구현 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -43,15 +43,18 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 ### D34. `perCallDecode`는 Opt-in 전용 (`M4.4`)
 
-- **기본값**: `hardened`를 포함한 모든 프리셋에서 **OFF**. `RUNTIME_CONTRACT` §1.3의 "hardened가 활성화" 문구를 "명시 옵션에서만 활성화"로 수정한다. 이는 `SPEC` §4.2의 "Opt-in `perCallDecode`" 및 `ADR-0001`과 일치시킨다.
-- **데이터흐름 (`M3.1` 상수 블라인딩 연계)**: `perCallDecode: false`(기본) 경로는 `M3.1`과 동일하게 언팩/초기화 시점에 상수 문자열을 1회 평문 디코드한다(`0 ns/op` 무회귀). `perCallDecode: true`일 때만 언팩 단계에서 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8` 엔트리를 평문으로 즉시 풀지 않고 블라인딩 바이트 레코드로 보존한다.
-- **키와 프레임 로컬 LUT**: 호출 진입 시 `perCallKey = KDF(epochKey, fnId, callSeq)`를 1회 계산해 `CallFrame.perCallKey`에 저장하고, 상수 접근 시 블라인딩 바이트를 현재 `CallFrame` 로컬 LUT(현재 에폭 `EpochState.luts`에 등록)로 지연 디코드·캐시한다. 전역·노드 공유 캐시에 쓰지 않으므로 `NodePool` 퇴거·재스폰과 무관하다(`P2-2`).
-- **비용**: 호출당 키 계산 1회 + 접근된 블라인딩 상수 1회 디코드. `reports/m4-percall.json`에 baseline 대비 `ns/op`, 호출당 디코드 수, 할당 바이트를 기록한다.
+- **기본값**: `hardened`를 포함한 모든 프리셋에서 **OFF**. `hardened`나 `balanced`에서 명시 opt-in할 수 있고, `keyBlinding: true`를 요구한다(`fast`는 프로필 override 불가). `RUNTIME_CONTRACT` §1.3의 "hardened가 활성화" 문구를 "명시 옵션에서만 활성화"로 수정한다. 이는 `SPEC` §4.2의 "Opt-in `perCallDecode`" 및 `ADR-0001`과 일치시킨다.
+- **데이터흐름 (`M3.1` 상수 블라인딩 연계)**: `perCallDecode: false`(기본) 경로는 `M3.1`과 동일하게 언팩/초기화 시점에 상수 문자열을 1회 평문 디코드한다(`0 ns/op` 무회귀). `perCallDecode: true`일 때만 packed `_u`와 literal `_bs`가 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8` 엔트리를 평문으로 풀지 않고 `{ masked bytes, maskSeed }` 레코드로 보존한다. wire v5는 바뀌지 않는다.
+- **키와 프레임 로컬 LUT**: 호출 진입 시 `perCallKey = KDF(epochKey, epochId, fnId, callSeq)`를 1회 계산해 `CallFrame.perCallKey`에 저장하고, 상수 접근 시 블라인딩 바이트를 현재 노드 길이의 `CallFrame` 로컬 LUT(현재 에폭 `EpochState.luts`에 등록)로 지연 디코드·캐시한다. 전역·노드 공유 캐시에 쓰지 않으므로 `NodePool` 퇴거·재스폰과 무관하다(`P2-2`).
+  - `perCallKey`는 **LUT 도메인 분리** 키다. wire 바이트는 컴파일 시 고정되므로 호출마다 다시 암호화할 수 없고, 키의 역할은 호출별 새 LUT·캐시 재사용 금지다(`ADR-0001`의 "LUT/디코드 어드레싱"과 일치).
+  - 노드 전이 시 이전 노드 LUT를 `fill(0)`하고 버린다. 같은 호출에서 같은 상수를 반복 접근하면 1회만 디코드한다.
+- **비용·계측**: 호출당 키 계산 1회 + 프레임/노드당 접근 상수 1회 디코드. `VmRunOptions.perCallStats`(standalone은 `perCallStats()`)로 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 노출하고, `reports/m4-percall.json`에 baseline 대비 `ns/op`·호출당 디코드 수·할당 바이트를 기록한다(M4.6).
 
 ### D35. Epoch Ref-Counted Wipe (`M4.4`)
 
-- `perCallDecode`/Lv.2 LUT는 `EpochState { refCount, luts }`에 묶는다. **프레임 진입 시 `refCount++`**, 정상 반환·`throw`·`releaseExecution`·async settle 시 `refCount--`하며, `0`이면 LUT를 `fill(0)`으로 소거한다.
-- `await`로 정지한 프레임도 `refCount`에 포함한다. settle되지 않은 Promise는 **soft-cap**으로 누수를 허용하고, 새 epoch가 이전 epoch LUT를 재사용하지 않는다.
+- `perCallDecode`/Lv.2 LUT는 `EpochState { id, refCount, seq, luts }`에 묶는다. **프레임 진입 시 `refCount++`**, 정상 반환·`throw`·`releaseExecution`·async settle 시 `refCount--`하며, `0`이면 등록된 LUT 전체를 `fill(0)`으로 소거한다.
+- 노드 전이와 프레임 종료에서도 해당 LUT를 즉시 `fill(0)`한다. 따라서 `refCount === 0` wipe는 잔여 LUT에 대한 안전망이다.
+- `await`로 정지한 프레임은 pop되지 않으므로 자연스럽게 `refCount`에 포함된다. settle되지 않은 Promise는 **soft-cap**으로 누수를 허용하고, 새 epoch가 이전 epoch LUT를 재사용하지 않는다.
 - `NodePool`의 pinned `node.code`는 epoch와 무관하므로 이 wipe가 건드리지 않는다. 두 수명 모델을 혼합하지 않는다.
 
 ### D36. Lv.2 런타임 합성 (`runtimeSynthesis`, `M4.5`)
@@ -113,7 +116,7 @@ export interface MeshProfile {
 | **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 (`M4.1` 구현 완료) |
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
 | **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 구현 완료) |
-| **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |
+| **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 (`M4.4` 구현 완료) |
 | **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |
 | **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |
 

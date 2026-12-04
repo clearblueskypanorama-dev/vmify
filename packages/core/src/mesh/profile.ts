@@ -191,7 +191,6 @@ type BooleanProfileField = (typeof BOOLEAN_FIELDS)[number];
 
 /** Phase 4 fields that stay rejected until their milestone supplies behavior. */
 const PHASE4_UNIMPLEMENTED: readonly (readonly [BooleanProfileField, string])[] = [
-  ['perCallDecode', 'M4.4'],
   ['runtimeSynthesis', 'M4.5'],
   ['allowPreludeHop', 'M4.5'],
 ];
@@ -283,6 +282,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   }
   if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
     throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');
+  }
+  if (profile.perCallDecode && !profile.keyBlinding) {
+    throw new RangeError('profile.perCallDecode: true requires profile.keyBlinding: true');
   }
   if ((profile.handlerMba || profile.mergedHandlers) && preset !== 'hardened') {
     throw new RangeError(

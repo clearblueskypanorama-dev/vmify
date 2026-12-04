@@ -50,7 +50,7 @@ export interface ObfuscateOptions {
   fiberInterleaving?: boolean;
   /**
    * Per-call key/LUT decode (`M4.4`, `D34`, opt-in only).
-   * Not wired yet; passing `true` throws.
+   * Compatibility alias for `profile.perCallDecode`; conflicts are rejected.
    */
   perCallDecode?: boolean;
   /** Lv.2 `new Function` handler synthesis (`M4.5`, `D36`, opt-in). Not wired yet. */
@@ -65,7 +65,6 @@ export interface ObfuscateOptions {
 
 /** Options that are declared but not wired. Enabling one must not be silent. */
 const UNIMPLEMENTED_OPTIONS = [
-  'perCallDecode',
   'runtimeSynthesis',
   'allowPreludeHop',
   'aggressiveTrap',
@@ -77,9 +76,8 @@ const UNIMPLEMENTED_OPTIONS = [
  * ignoring one would let a caller believe protection is active.
  *
  * Phase 4 (`ADR-0008`, `M4.0`) keeps these rejected until their milestone
- * wires behavior: `perCallDecode` `M4.4`, and
- * `runtimeSynthesis`/`allowPreludeHop`/`aggressiveTrap`/`degradeOnTamper`
- * `M4.5`.
+ * wires behavior: `runtimeSynthesis`/`allowPreludeHop`/`aggressiveTrap`/
+ * `degradeOnTamper` `M4.5`.
  */
 const PROFILE_BOOLEAN_ALIASES = [
   'fiberInterleaving',
@@ -146,10 +144,15 @@ export function profileOverrideOf(
   preset: ObfuscatePreset,
 ): MeshProfileOverride | undefined {
   const fiber = options.fiberInterleaving;
-  if (fiber === undefined || (preset === 'fast' && fiber === false)) {
-    return options.profile;
-  }
-  return { ...(options.profile ?? {}), fiberInterleaving: fiber };
+  const perCall = options.perCallDecode;
+  const fiberActive = fiber !== undefined && !(preset === 'fast' && fiber === false);
+  const perCallActive = perCall !== undefined && !(preset === 'fast' && perCall === false);
+  if (!fiberActive && !perCallActive) return options.profile;
+  return {
+    ...(options.profile ?? {}),
+    ...(fiberActive ? { fiberInterleaving: fiber! } : {}),
+    ...(perCallActive ? { perCallDecode: perCall! } : {}),
+  };
 }
 
 export interface ObfuscateResult {

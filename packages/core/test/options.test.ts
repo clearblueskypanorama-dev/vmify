@@ -4,7 +4,6 @@ import { assertSupportedOptions, type ObfuscateOptions } from '../src/options.js
 
 /** Options that are declared but not wired; enabling one must fail loudly. */
 const UNIMPLEMENTED = [
-  'perCallDecode',
   'runtimeSynthesis',
   'allowPreludeHop',
   'aggressiveTrap',
@@ -25,8 +24,21 @@ describe('unsupported obfuscate options', () => {
 
   it('names every requested option in one error', () => {
     expect(() =>
-      assertSupportedOptions({ perCallDecode: true, aggressiveTrap: true }),
-    ).toThrow(/"perCallDecode", "aggressiveTrap" are not implemented yet/);
+      assertSupportedOptions({ runtimeSynthesis: true, aggressiveTrap: true }),
+    ).toThrow(/"runtimeSynthesis", "aggressiveTrap" are not implemented yet/);
+  });
+
+  it('normalizes the implemented per-call alias into the profile', () => {
+    const balanced = obfuscate('out = 1;', {
+      preset: 'balanced',
+      perCallDecode: true,
+    });
+    expect(balanced.metadata.profile.perCallDecode).toBe(true);
+    const hardened = obfuscate('out = 1;', {
+      preset: 'hardened',
+      perCallDecode: false,
+    });
+    expect(hardened.metadata.profile.perCallDecode).toBe(false);
   });
 
   it('normalizes the implemented fiber alias into the profile', () => {
@@ -72,6 +84,12 @@ describe('unsupported obfuscate options', () => {
         profile: { fiberInterleaving: true },
       }),
     ).toThrow(/conflicts with profile\.fiberInterleaving/);
+    expect(() =>
+      assertSupportedOptions({
+        perCallDecode: false,
+        profile: { perCallDecode: true },
+      }),
+    ).toThrow(/conflicts with profile\.perCallDecode/);
   });
 
   it('is a no-op for implemented options', () => {

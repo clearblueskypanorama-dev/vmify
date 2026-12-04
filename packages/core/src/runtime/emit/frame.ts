@@ -1,5 +1,5 @@
 import type { RuntimeFeatures } from '../features.js';
-import type { AsyncHopPolicy, FiberPolicy } from '../types.js';
+import type { AsyncHopPolicy, FiberPolicy, PerCallPolicy } from '../types.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {
@@ -16,6 +16,8 @@ export interface FrameEmitOptions {
   readonly hops?: AsyncHopPolicy;
   /** Sync fiber policy (`M4.3`); absent keeps the trampoline synchronous. */
   readonly fiber?: FiberPolicy;
+  /** Per-call string decode policy (`M4.4`); absent decodes at load time. */
+  readonly perCall?: PerCallPolicy;
 }
 
 /** Frame construction plus the threaded dispatch loop. */
@@ -24,6 +26,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
     features;
   const hops = options.hops;
   const fiber = options.fiber;
+  const perCall = options.perCall;
   const hasNodePool = features.hasNodePool;
   const lines: string[] = [];
 
@@ -51,9 +54,16 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
       '    if (cells && fn.u) for (let i = 0; i < Math.min(cells.length, fn.u.length); i++) sl[fn.u[i]] = cells[i];',
     );
   }
-  lines.push(
-    `    return { fn, sl, pc: 0, c: ${hasNodePool ? '_gc' : 'g.c'}, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''}${hasNodePool ? ', fid: id' : ''}${hops === undefined ? '' : ', aw: 0, hc: 0, vn: 1'} };`,
-  );
+  const frameFields = `fn, sl, pc: 0, c: ${hasNodePool ? '_gc' : 'g.c'}, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''}${hasNodePool ? ', fid: id' : ''}${hops === undefined ? '' : ', aw: 0, hc: 0, vn: 1'}${perCall === undefined ? '' : ', pk: 0, pl: void 0, pn: -1, ep: void 0'}`;
+  if (perCall === undefined) {
+    lines.push(`    return { ${frameFields} };`);
+  } else {
+    lines.push(`    const f = { ${frameFields} };`);
+    lines.push('    if (_EP.n === 0) { _EP.i++; _EP.q = 0; _EP.l.length = 0; }');
+    lines.push('    _EP.n++; _PS.calls++; _PS.refCount = _EP.n;');
+    lines.push('    f.pk = _km(_EK, _EP.i, id, _EP.q++); f.ep = _EP;');
+    lines.push('    return f;');
+  }
   lines.push('  };');
 
   lines.push('  const _dr = (ctx, ex, pt) => {');
@@ -125,6 +135,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
       }
     }
     lines.push('          fs.pop();');
+    if (perCall !== undefined) lines.push('          _xl(f);');
     if (hasNodePool) lines.push('          _nr(f.fid, f.nd);');
     lines.push('          const ca = fs[fs.length - 1];');
     lines.push('          if (ca === void 0) {');
@@ -147,9 +158,19 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
 }
 
 /** Resume plumbing for async calls: settle, store the result, re-enter. */
-export function emitAsyncSupport(features: RuntimeFeatures, hops?: AsyncHopPolicy): string[] {
+export function emitAsyncSupport(
+  features: RuntimeFeatures,
+  hops?: AsyncHopPolicy,
+  perCall?: PerCallPolicy,
+): string[] {
   if (!features.hasAsync) return [];
   const pool = features.hasNodePool;
+  const release = (expr: string): string => {
+    const parts: string[] = [];
+    if (pool) parts.push(`_re(${expr});`);
+    if (perCall !== undefined) parts.push(`_xr(${expr});`);
+    return parts.length === 0 ? '' : `${parts.join(' ')} `;
+  };
   const hopBranch =
     hops === undefined
       ? ''
@@ -160,21 +181,29 @@ export function emitAsyncSupport(features: RuntimeFeatures, hops?: AsyncHopPolic
       '  const _ra = (ctx, r, ok, v) => {',
       '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
       '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
-      '    catch (e) { r.cap.rj(e); }',
+      `    catch (e) { ${release('r.fs')}r.cap.rj(e); }`,
       '  };',
       ...(hops === undefined
         ? []
         : [
             '  const _hr = (ctx, r) => {',
             '    try { const o = _dr(ctx, { fs: r.fs, cap: r.cap }); if (o.k === 2) _sr(ctx, o.r); }',
-            '    catch (e) { r.cap.rj(e); }',
+            `    catch (e) { ${release('r.fs')}r.cap.rj(e); }`,
             '  };',
           ]),
       '  const _sa = (ctx, id, a, cells, tv, hm) => {',
       '    let rs, rj; const p = new Promise((a1, a2) => { rs = a1; rj = a2; });',
       '    const cap = { p, rs, rj };',
-      '    try { const o = _dr(ctx, { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap }); if (o.k === 2) _sr(ctx, o.r); }',
-      '    catch (e) { rj(e); }',
+      ...(perCall === undefined
+        ? [
+            '    try { const o = _dr(ctx, { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap }); if (o.k === 2) _sr(ctx, o.r); }',
+            '    catch (e) { rj(e); }',
+          ]
+        : [
+            '    const ex = { fs: [_mf(id, a, -1, tv, cells, void 0, hm)], cap };',
+            '    try { const o = _dr(ctx, ex); if (o.k === 2) _sr(ctx, o.r); }',
+            `    catch (e) { ${release('ex.fs')}rj(e); }`,
+          ]),
       '    return p;',
       '  };',
     ];
@@ -212,27 +241,38 @@ export function emitEntryPoint(
   features: RuntimeFeatures,
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
+  perCall?: PerCallPolicy,
 ): string[] {
   const lines: string[] = [];
-  lines.push(fiber === undefined ? '  return (id, a, tv, env) => {' : '  const _R = (id, a, tv, env) => {');
+  const wrapped = fiber !== undefined || perCall !== undefined;
+  lines.push(wrapped ? '  const _R = (id, a, tv, env) => {' : '  return (id, a, tv, env) => {');
   lines.push(`    const ctx = { env${hops === undefined ? '' : ', hop: _HOP'} };`);
   lines.push('    const args = a ? Array.from(a) : [];');
   if (features.hasAsync) {
     lines.push('    if (_P[id].a) return _sa(ctx, id, args, [], tv, void 0);');
   }
+  const release = (expr: string): string => {
+    const parts: string[] = [];
+    if (features.hasNodePool) parts.push(`_re(${expr});`);
+    if (perCall !== undefined) parts.push(`_xr(${expr});`);
+    return parts.length === 0 ? '' : `${parts.join(' ')} `;
+  };
   if (features.hasNodePool) {
     lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
-    if (fiber === undefined) {
+    if (!wrapped) {
       lines.push('    try { return _dr(ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
     } else {
-      lines.push('    try { const o = _dr(ctx, ex); _R.f = ex.f; return o.v; } catch (e) { _re(ex.fs); throw e; }');
+      const stats = fiber === undefined ? '' : ' _R.f = ex.f;';
+      lines.push(
+        `    try { const o = _dr(ctx, ex);${stats} return o.v; } catch (e) { ${release('ex.fs')}throw e; }`,
+      );
     }
-  } else if (fiber === undefined) {
+  } else if (!wrapped) {
     lines.push('    return _dr(ctx, { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null }).v;');
   } else {
     lines.push('    const ex = { fs: [_mf(id, args, -1, tv, [], void 0, void 0)], cap: null };');
     lines.push('    const o = _dr(ctx, ex);');
-    lines.push('    _R.f = ex.f;');
+    if (fiber !== undefined) lines.push('    _R.f = ex.f;');
     lines.push('    return o.v;');
   }
   lines.push('  };');
@@ -240,7 +280,12 @@ export function emitEntryPoint(
     lines.push(
       '  _R.fiberStats = () => { const st = _R.f; return st ? { business: st.a, maintenance: st.m, decoy: st.d } : { business: 0, maintenance: 0, decoy: 0 }; };',
     );
-    lines.push('  return _R;');
   }
+  if (perCall !== undefined) {
+    lines.push(
+      '  _R.perCallStats = () => ({ calls: _PS.calls, decodes: _PS.decodes, bytes: _PS.bytes, refCount: _EP.n, activeLuts: _EP.l.length, wipes: _PS.wipes });',
+    );
+  }
+  if (wrapped) lines.push('  return _R;');
   return lines;
 }

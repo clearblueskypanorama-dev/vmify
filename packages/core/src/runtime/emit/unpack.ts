@@ -36,6 +36,7 @@ export function emitUnpackDecoder(
   chaos = false,
   nodePool = false,
   stringBlinding?: StringBlindingMode,
+  perCall = false,
 ): string[] {
   const lines = ['  const _u = (s, key) => {', ...emitBase64Reader(), ...emitKeystream()];
   lines.push('    let src = Uint8Array.from(b);');
@@ -43,7 +44,7 @@ export function emitUnpackDecoder(
   lines.push(
     ...emitVarintReader(),
     ...emitStringReader(),
-    ...emitConstantReader(stringBlinding),
+    ...emitConstantReader(stringBlinding, perCall),
     ...emitCodeReader(),
     ...emitBlockReader(),
     ...emitHandlerReader(),
@@ -132,7 +133,7 @@ function emitStringReader(): string[] {
   ];
 }
 
-function emitConstantReader(stringBlinding?: StringBlindingMode): string[] {
+function emitConstantReader(stringBlinding?: StringBlindingMode, perCall = false): string[] {
   const lines = [
     '    const rc = () => {',
     '      const n = rv(), a = [];',
@@ -153,26 +154,37 @@ function emitConstantReader(stringBlinding?: StringBlindingMode): string[] {
     lines.push(
       `        else if (t === ${tag}) {`,
       '          const ms = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; p += 4;',
-      '          const bl = rv(), bb = []; let st = ms || 0x6d2b79f5;',
-      '          for (let k = 0; k < bl; k++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; bb.push(src[p++] ^ (st & 255)); }',
     );
-    if (stringBlinding === 'utf16') {
+    if (perCall) {
       lines.push(
-        '          let s2 = "";',
-        '          for (let k = 0; k + 1 < bb.length; k += 2) s2 += String.fromCharCode(bb[k] | (bb[k + 1] << 8));',
-        '          a.push(s2);',
+        '          const bl = rv();',
+        '          const mb = new Uint8Array(bl);',
+        '          for (let k = 0; k < bl; k++) mb[k] = src[p++];',
+        '          a.push({ z: 1, m: ms, b: mb });',
       );
     } else {
       lines.push(
-        '          let s2 = "", bi = 0;',
-        '          while (bi < bb.length) {',
-        '            const f = bb[bi++];',
-        '            if (f < 128) s2 += String.fromCharCode(f);',
-        '            else if ((f & 224) === 192) s2 += String.fromCharCode(((f & 31) << 6) | (bb[bi++] & 63));',
-        '            else s2 += String.fromCharCode(((f & 15) << 12) | ((bb[bi++] & 63) << 6) | (bb[bi++] & 63));',
-        '          }',
-        '          a.push(s2);',
+        '          const bl = rv(), bb = []; let st = ms || 0x6d2b79f5;',
+        '          for (let k = 0; k < bl; k++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; bb.push(src[p++] ^ (st & 255)); }',
       );
+      if (stringBlinding === 'utf16') {
+        lines.push(
+          '          let s2 = "";',
+          '          for (let k = 0; k + 1 < bb.length; k += 2) s2 += String.fromCharCode(bb[k] | (bb[k + 1] << 8));',
+          '          a.push(s2);',
+        );
+      } else {
+        lines.push(
+          '          let s2 = "", bi = 0;',
+          '          while (bi < bb.length) {',
+          '            const f = bb[bi++];',
+          '            if (f < 128) s2 += String.fromCharCode(f);',
+          '            else if ((f & 224) === 192) s2 += String.fromCharCode(((f & 31) << 6) | (bb[bi++] & 63));',
+          '            else s2 += String.fromCharCode(((f & 15) << 12) | ((bb[bi++] & 63) << 6) | (bb[bi++] & 63));',
+          '          }',
+          '          a.push(s2);',
+        );
+      }
     }
     lines.push('        }');
   }

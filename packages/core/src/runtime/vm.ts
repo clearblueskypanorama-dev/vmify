@@ -21,6 +21,13 @@ import { createFiberState, isFiberSafePoint, runFiberSlice } from './fiber.js';
 import { runChaosHop } from './chaos/index.js';
 import { verifyProgramIntegrity } from './integrity.js';
 import { NodePool, programHasSealedNodes, releaseExecution } from './pool.js';
+import {
+  beginPerCallFrame,
+  createEpochState,
+  dropPerCallLut,
+  readPerCallConstant,
+  releaseFramePerCall,
+} from './percall.js';
 import { Op, type Opcode } from './isa.js';
 import { remapSlots } from './slots.js';
 import {
@@ -33,6 +40,8 @@ import {
   type FiberPolicy,
   type FiberSliceInfo,
   type Frame,
+  type PerCallPolicy,
+  type PerCallStats,
   type GlobalCell,
   type RuntimeContext,
   type SlotFile,
@@ -69,6 +78,8 @@ export {
   type FiberPolicy,
   type FiberSliceInfo,
   type GlobalCell,
+  type PerCallPolicy,
+  type PerCallStats,
   type SlotFile,
   type SlotKind,
   type VmBlockStart,
@@ -197,6 +208,15 @@ export function runVm(
     ...(options.onAsyncHop === undefined ? {} : { onAsyncHop: options.onAsyncHop }),
     ...(options.fiber === undefined ? {} : { fiber: options.fiber }),
     ...(options.onFiberSlice === undefined ? {} : { onFiberSlice: options.onFiberSlice }),
+    ...(options.perCall === undefined
+      ? {}
+      : {
+          perCall: options.perCall,
+          epoch: createEpochState(options.perCallStats),
+          ...(options.perCallStats === undefined
+            ? {}
+            : { perCallStats: options.perCallStats }),
+        }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -299,7 +319,7 @@ function makeFrame(
     const logical = fn.capturedSlots[i]!;
     slots[permutation === undefined ? logical : permutation[logical]!] = cells[i];
   }
-  return {
+  const frame: Frame = {
     fn,
     fnId,
     nodeIndex: 0,
@@ -318,6 +338,10 @@ function makeFrame(
     hops: 0,
     visitedNodes: 1,
   };
+  if (context.epoch !== undefined && context.perCall !== undefined) {
+    beginPerCallFrame(context.epoch, context.perCall, frame, fnId);
+  }
+  return frame;
 }
 
 /**
@@ -407,6 +431,11 @@ function drive(
   let currentEngine = engineOf(frame);
   const fiberPolicy = context.fiber;
   let fiberLeft = fiberPolicy === undefined ? Number.POSITIVE_INFINITY : fiberPolicy.budget;
+  const perCall = context.perCall;
+  const readConst =
+    perCall === undefined
+      ? undefined
+      : (index: number): unknown => readPerCallConstant(frame, index);
   /** Runs a maintenance/decoy slice when the safe-point predates the budget. */
   const sliceFiber = (): void => {
     if (fiberPolicy === undefined || fiberLeft > 0) return;
@@ -431,6 +460,7 @@ function drive(
     if (node === undefined) {
       throw new RangeError(`Unknown mesh node ${String(index)}`);
     }
+    if (context.perCall !== undefined) dropPerCallLut(target);
     const previousIndex = target.nodeIndex;
     const previous = target.fn.nodes?.[previousIndex];
     const remapped = remapSlots(target.slots, previous?.permutation, node.permutation);
@@ -482,7 +512,9 @@ function drive(
 
         switch (op) {
           case Op.CONST: {
-            slots[code[pc + 1]!] = consts[code[pc + 2]!] as number;
+            slots[code[pc + 1]!] = (readConst === undefined
+              ? consts[code[pc + 2]!]
+              : readConst(code[pc + 2]!)) as number;
             pc += 3;
             break;
           }
@@ -756,7 +788,9 @@ function drive(
           case Op.MAKE_CLASS: {
             const ctor = slots[code[pc + 2]!];
             const parent = slots[code[pc + 3]!];
-            const name = consts[code[pc + 4]!] as string;
+            const name = (readConst === undefined
+              ? consts[code[pc + 4]!]
+              : readConst(code[pc + 4]!)) as string;
             if (parent !== null && !isVmClass(parent)) {
               throw new TypeError(`Class extends value ${String(parent)} is not a constructor or null`);
             }
@@ -936,8 +970,12 @@ function drive(
           }
           case Op.NEW_REGEXP: {
             slots[code[pc + 1]!] = new RegExp(
-              consts[code[pc + 2]!] as string,
-              consts[code[pc + 3]!] as string,
+              (readConst === undefined
+                ? consts[code[pc + 2]!]
+                : readConst(code[pc + 2]!)) as string,
+              (readConst === undefined
+                ? consts[code[pc + 3]!]
+                : readConst(code[pc + 3]!)) as string,
             );
             pc += 4;
             break;
@@ -1071,6 +1109,7 @@ function drive(
             const previousIndex = frame.nodeIndex;
             const hop = canHop(context, execution, frame, targetIndex);
             const pool = context.pool;
+            if (context.perCall !== undefined) dropPerCallLut(frame);
             const crossNode = targetIndex !== previousIndex;
             const nextCode = !crossNode
               ? frame.code
@@ -1155,6 +1194,7 @@ function drive(
               if (!objectLike) value = frame.constructTarget;
             }
             frames.pop();
+            releaseFramePerCall(frame);
             context.pool?.release(frame.fnId, frame.nodeIndex);
             const caller = frames[frames.length - 1];
             if (caller === undefined) {
@@ -1274,7 +1314,13 @@ function drive(
             break;
           }
           case Op.LOAD_GLOBAL: {
-            slots[code[pc + 1]!] = loadGlobalValue(globals, globalLexical, consts[code[pc + 2]!] as string);
+            slots[code[pc + 1]!] = loadGlobalValue(
+              globals,
+              globalLexical,
+              (readConst === undefined
+                ? consts[code[pc + 2]!]
+                : readConst(code[pc + 2]!)) as string,
+            );
             pc += 3;
             break;
           }
@@ -1282,7 +1328,9 @@ function drive(
             storeGlobalValue(
               globals,
               globalLexical,
-              consts[code[pc + 1]!] as string,
+              (readConst === undefined
+                ? consts[code[pc + 1]!]
+                : readConst(code[pc + 1]!)) as string,
               slots[code[pc + 2]!],
               code[pc + 3]! !== 0,
             );
@@ -1290,7 +1338,13 @@ function drive(
             break;
           }
           case Op.TYPEOF_GLOBAL: {
-            slots[code[pc + 1]!] = typeofGlobalValue(globals, globalLexical, consts[code[pc + 2]!] as string);
+            slots[code[pc + 1]!] = typeofGlobalValue(
+              globals,
+              globalLexical,
+              (readConst === undefined
+                ? consts[code[pc + 2]!]
+                : readConst(code[pc + 2]!)) as string,
+            );
             pc += 3;
             break;
           }
@@ -1430,6 +1484,7 @@ function drive(
           break;
         }
         frames.pop();
+        releaseFramePerCall(frame);
         context.pool?.release(frame.fnId, frame.nodeIndex);
         const caller = frames[frames.length - 1];
         if (caller === undefined) {

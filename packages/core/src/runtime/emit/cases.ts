@@ -14,11 +14,14 @@ type Add = (opcode: number, body: string) => void;
  */
 const RELOAD = 'c = f.c; k = f.k;';
 
-function emitArithmetic(add: Add, mba?: MbaOptions): void {
+const constAt = (perCall: boolean | undefined, index: string): string =>
+  perCall === true ? `_ck(f, ${index})` : `k[${index}]`;
+
+function emitArithmetic(add: Add, mba?: MbaOptions, perCall?: boolean): void {
   const left = 's[c[pc+2]]';
   const right = 's[c[pc+3]]';
   const mbaOn = mba?.enabled === true;
-  add(Op.CONST, 's[c[pc+1]] = k[c[pc+2]]; pc += 3;');
+  add(Op.CONST, `s[c[pc+1]] = ${constAt(perCall, 'c[pc+2]')}; pc += 3;`);
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
   add(
     Op.ADD_I32,
@@ -234,13 +237,13 @@ function emitCells(add: Add): void {
   add(Op.CELL_SET, 's[c[pc+1]].value = s[c[pc+2]]; pc += 3;');
 }
 
-function emitClasses(add: Add, features: RuntimeFeatures): void {
+function emitClasses(add: Add, features: RuntimeFeatures, perCall?: boolean): void {
   const { hasAsync } = features;
   if (!features.needsClass) return;
 
   add(
     Op.MAKE_CLASS,
-    'const ct = s[c[pc+2]], pr = s[c[pc+3]], nm = k[c[pc+4]]; if (pr !== null && !_ic(pr)) throw new TypeError("Class extends value is not a constructor"); s[c[pc+1]] = new _Cls(ct, nm, pr); pc += 5;',
+    `const ct = s[c[pc+2]], pr = s[c[pc+3]], nm = ${constAt(perCall, 'c[pc+4]')}; if (pr !== null && !_ic(pr)) throw new TypeError("Class extends value is not a constructor"); s[c[pc+1]] = new _Cls(ct, nm, pr); pc += 5;`,
   );
   add(Op.GET_SUPER, 's[c[pc+1]] = Reflect.get(_sb(f.hm), s[c[pc+2]], tv); pc += 3;');
   add(
@@ -284,6 +287,7 @@ function emitFrames(
   add: Add,
   features: RuntimeFeatures,
   hops?: AsyncHopPolicy,
+  perCall?: boolean,
 ): void {
   const { hasAsync, hasNodePool } = features;
 
@@ -299,12 +303,15 @@ function emitFrames(
   add(Op.REST_ARGS, 's[c[pc+1]] = f.a.slice(c[pc+2]); pc += 3;');
   add(Op.ARRAY_REST, 's[c[pc+1]] = _ar(s[c[pc+2]], c[pc+3]); pc += 4;');
   add(Op.OBJECT_REST, 's[c[pc+1]] = _or(s[c[pc+2]], s[c[pc+3]]); pc += 4;');
-  add(Op.NEW_REGEXP, 's[c[pc+1]] = new RegExp(k[c[pc+2]], k[c[pc+3]]); pc += 4;');
+  add(
+    Op.NEW_REGEXP,
+    `s[c[pc+1]] = new RegExp(${constAt(perCall, 'c[pc+2]')}, ${constAt(perCall, 'c[pc+3]')}); pc += 4;`,
+  );
   add(
     Op.RET,
     `let v = s[c[pc+1]];
      if (f.ct !== void 0 && (v === null || (typeof v !== "object" && typeof v !== "function"))) v = f.ct;
-     fs.pop();${hasNodePool ? ' _nr(f.fid, f.nd);' : ''}
+     fs.pop();${perCall === true ? ' _xl(f);' : ''}${hasNodePool ? ' _nr(f.fid, f.nd);' : ''}
      const ca = fs[fs.length - 1];
      if (ca === void 0) { ${hasAsync ? 'if (ex.cap !== null) { ex.cap.rs(v); return { k: 1 }; }' : ''} return { k: 0, v }; }
      ca.sl[f.rd] = v;${hasNodePool ? ' if (ca.fn.n !== void 0) ca.c = _ne(ca.fid, ca.nd);' : ''} f = ca; c = ca.c; k = ca.k; s = ca.sl; tv = ca.tv; pc = ca.pc;`,
@@ -317,7 +324,7 @@ function emitFrames(
   }
 }
 
-function emitAnyValues(add: Add, features: RuntimeFeatures): void {
+function emitAnyValues(add: Add, features: RuntimeFeatures, perCall?: boolean): void {
   add(Op.ADD_ANY, 's[c[pc+1]] = s[c[pc+2]] + s[c[pc+3]]; pc += 4;');
   add(Op.SUB_ANY, 's[c[pc+1]] = s[c[pc+2]] - s[c[pc+3]]; pc += 4;');
   add(Op.MUL_ANY, 's[c[pc+1]] = s[c[pc+2]] * s[c[pc+3]]; pc += 4;');
@@ -335,9 +342,15 @@ function emitAnyValues(add: Add, features: RuntimeFeatures): void {
     Op.TYPEOF,
     `const v = s[c[pc+2]]; if (v === _T) throw new ReferenceError("TDZ"); s[c[pc+1]] = ${features.needsClass ? '_ic(v) ? "function" : ' : ''}typeof v; pc += 3;`,
   );
-  add(Op.LOAD_GLOBAL, 's[c[pc+1]] = _lg(ctx, k[c[pc+2]]); pc += 3;');
-  add(Op.STORE_GLOBAL, '_sg(ctx, k[c[pc+1]], s[c[pc+2]], c[pc+3] !== 0); pc += 4;');
-  add(Op.TYPEOF_GLOBAL, 's[c[pc+1]] = _tg(ctx, k[c[pc+2]]); pc += 3;');
+  add(Op.LOAD_GLOBAL, `s[c[pc+1]] = _lg(ctx, ${constAt(perCall, 'c[pc+2]')}); pc += 3;`);
+  add(
+    Op.STORE_GLOBAL,
+    `_sg(ctx, ${constAt(perCall, 'c[pc+1]')}, s[c[pc+2]], c[pc+3] !== 0); pc += 4;`,
+  );
+  add(
+    Op.TYPEOF_GLOBAL,
+    `s[c[pc+1]] = _tg(ctx, ${constAt(perCall, 'c[pc+2]')}); pc += 3;`,
+  );
   add(Op.LOAD_UNINIT, 's[c[pc+1]] = _T; pc += 2;');
   add(Op.CHECK_TDZ, 'if (s[c[pc+1]] === _T) throw new ReferenceError("TDZ"); pc += 2;');
   add(Op.INC, 'const t = c[pc+1]; s[t] = _sn(s[t], 1); pc += 2;');
@@ -379,18 +392,19 @@ export function buildOpcodeArmMap(
   mba?: MbaOptions,
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
+  perCall?: boolean,
 ): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
     if (!arms.has(opcode)) arms.set(opcode, body);
   };
-  emitArithmetic(add, mba);
+  emitArithmetic(add, mba, perCall);
   emitControlFlow(add, features, hops, fiber);
   emitCalls(add, features);
   emitCells(add);
-  emitClasses(add, features);
-  emitFrames(add, features, hops);
-  emitAnyValues(add, features);
+  emitClasses(add, features, perCall);
+  emitFrames(add, features, hops, perCall);
+  emitAnyValues(add, features, perCall);
   return arms;
 }
 
@@ -406,9 +420,10 @@ export function buildOpcodeCases(
   mba?: MbaOptions,
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
+  perCall?: boolean,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops, fiber)) {
+  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops, fiber, perCall)) {
     if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;

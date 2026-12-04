@@ -4,7 +4,11 @@ import type { RuntimeFeatures } from '../features.js';
  * Runtime helpers the dispatcher calls. Each group is emitted only when the
  * program can reach it, in a fixed order so generated output stays stable.
  */
-export function emitPrelude(features: RuntimeFeatures, envBridge = false): string[] {
+export function emitPrelude(
+  features: RuntimeFeatures,
+  envBridge = false,
+  perCall = false,
+): string[] {
   const lines: string[] = [];
   const {
     hasAsync,
@@ -37,7 +41,9 @@ export function emitPrelude(features: RuntimeFeatures, envBridge = false): strin
     }
     if (features.hasNodePool) {
       lines.push('      const ex = { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null };');
-      lines.push('      try { return _dr(m.ctx, ex).v; } catch (e) { _re(ex.fs); throw e; }');
+      lines.push(
+        `      try { return _dr(m.ctx, ex).v; } catch (e) { _re(ex.fs);${perCall ? ' _xr(ex.fs);' : ''} throw e; }`,
+      );
     } else {
       lines.push('      const o = _dr(m.ctx, { fs: [_mf(m.id, a, -1, ct, m.cells, void 0, m.hm)], cap: null });');
       lines.push('      return o.v;');

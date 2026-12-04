@@ -16,6 +16,7 @@ import {
   type EngineCases,
 } from './emit/frame.js';
 import { emitFiberSupport } from './emit/fiber.js';
+import { emitPerCallSupport } from './emit/percall.js';
 import { emitIntegritySupport } from './emit/integrity.js';
 import { emitPrelude } from './emit/prelude.js';
 import { emitNodePoolSupport } from './emit/pool.js';
@@ -26,7 +27,7 @@ import type { MbaOptions } from './emit/mba.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
-import type { ChaosEngineId, AsyncHopPolicy, FiberPolicy, VmProgram } from './types.js';
+import type { ChaosEngineId, AsyncHopPolicy, FiberPolicy, PerCallPolicy, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
@@ -66,6 +67,8 @@ export interface EmitRuntimeOptions {
   asyncHops?: AsyncHopPolicy;
   /** Sync fiber interleaving (`M4.3`). Omit to keep the trampoline synchronous. */
   fiber?: FiberPolicy;
+  /** Per-call string decode (`M4.4`). Requires string blinding. */
+  perCall?: PerCallPolicy;
 }
 
 /**
@@ -109,6 +112,10 @@ export function emitStandaloneRuntime(
       : undefined;
   const fiber =
     options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
+  const perCall =
+    options.perCall !== undefined && options.stringBlinding !== undefined
+      ? options.perCall
+      : undefined;
   const mba: MbaOptions | undefined =
     options.handlerMba === true ? { enabled: true, seed: options.seed ?? 0 } : undefined;
   const engines = collectEngineCases(
@@ -122,6 +129,7 @@ export function emitStandaloneRuntime(
     options.mergedHandlers === true,
     hops,
     fiber,
+    perCall,
   );
 
   const lines: string[] = [];
@@ -137,7 +145,7 @@ export function emitStandaloneRuntime(
           mode: options.stringBlinding!,
         }
       : undefined;
-  if (blinded !== undefined) lines.push(...emitStringBlindSupport(blinded.mode));
+  if (blinded !== undefined) lines.push(...emitStringBlindSupport(blinded.mode, perCall !== undefined));
   if (options.packed !== undefined) {
     lines.push(
       ...emitUnpackDecoder(
@@ -145,6 +153,7 @@ export function emitStandaloneRuntime(
         features.hasChaos,
         features.hasNodePool,
         options.stringBlinding,
+        perCall !== undefined,
       ),
     );
     lines.push(
@@ -162,6 +171,9 @@ export function emitStandaloneRuntime(
   }
   if (fiber !== undefined) {
     lines.push(...emitFiberSupport(fiber));
+  }
+  if (perCall !== undefined) {
+    lines.push(...emitPerCallSupport(perCall));
   }
   const chaosEngines = collectChaosEngines(program);
   if (chaosEngines.includes(4) && options.chaosPlans?.get(4) === undefined) {
@@ -181,28 +193,30 @@ export function emitStandaloneRuntime(
     );
   }
   lines.push(...emitIntegritySupport(features));
-  lines.push(...emitPrelude(features, options.envBridge === true));
+  lines.push(...emitPrelude(features, options.envBridge === true, perCall !== undefined));
   lines.push(
     ...emitFrame(
       features,
       engines === undefined
         ? {
             cases: [
-              ...buildOpcodeCases(used, features, mba, hops, fiber),
+              ...buildOpcodeCases(used, features, mba, hops, fiber, perCall !== undefined),
               ...buildSuperopArms(superops, used),
             ],
             ...(hops === undefined ? {} : { hops }),
             ...(fiber === undefined ? {} : { fiber }),
+            ...(perCall === undefined ? {} : { perCall }),
           }
         : {
             engines,
             ...(hops === undefined ? {} : { hops }),
             ...(fiber === undefined ? {} : { fiber }),
+            ...(perCall === undefined ? {} : { perCall }),
           },
     ),
   );
-  lines.push(...emitAsyncSupport(features, hops));
-  lines.push(...emitEntryPoint(features, hops, fiber));
+  lines.push(...emitAsyncSupport(features, hops, perCall));
+  lines.push(...emitEntryPoint(features, hops, fiber, perCall));
   lines.push('})();');
 
   return lines.join('\n');
@@ -227,10 +241,11 @@ function collectEngineCases(
   mergedHandlers?: boolean,
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
+  perCall?: PerCallPolicy,
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
   const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
-  const bodies = buildOpcodeArmMap(features, mba, hops, fiber);
+  const bodies = buildOpcodeArmMap(features, mba, hops, fiber, perCall !== undefined);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([id, opcodes]) => {

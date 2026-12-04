@@ -1,5 +1,6 @@
 import { DIGEST_SEED, digestChaos, digestMix, digestNode } from './integrity.js';
-import type { VmFunction, VmNodeCode, VmProgram } from './types.js';
+import { releaseFramePerCall } from './percall.js';
+import type { Frame, VmFunction, VmNodeCode, VmProgram } from './types.js';
 
 /**
  * Lazy node pool and `code-only` node sealing (`M2.4`, `docs/IR.md` §4.13).
@@ -20,11 +21,6 @@ export interface NodePoolStats {
   softCapOverflows: number;
   activeNodes: number;
   totalPins: number;
-}
-
-export interface PoolFrameRef {
-  readonly fnId: number;
-  readonly nodeIndex: number;
 }
 
 function createStats(): NodePoolStats {
@@ -252,14 +248,15 @@ export class NodePool {
 /** Releases and drains every pin still held by abandoned frames (idempotent). */
 export function releaseExecution(
   pool: NodePool | undefined,
-  frames: PoolFrameRef[],
+  frames: Frame[],
 ): void {
   if (pool === undefined) {
-    frames.length = 0;
+    while (frames.length > 0) releaseFramePerCall(frames.pop()!);
     return;
   }
   while (frames.length > 0) {
     const frame = frames.pop()!;
+    releaseFramePerCall(frame);
     pool.release(frame.fnId, frame.nodeIndex);
   }
 }

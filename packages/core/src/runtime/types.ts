@@ -177,6 +177,10 @@ export interface VmRunOptions {
   fiber?: FiberPolicy;
   /** Test hook invoked once per executed fiber slice (`M4.3`). */
   onFiberSlice?: (slice: FiberSliceInfo) => void;
+  /** Per-call string decode (`M4.4`). Omit to decode at load time. */
+  perCall?: PerCallPolicy;
+  /** Live per-call diagnostics (`M4.4`). */
+  perCallStats?: PerCallStats;
 }
 
 /** Deterministic async mesh handoff policy (`M4.2`, `ADR-0008` `D33`). */
@@ -192,6 +196,32 @@ export interface FiberPolicy {
   /** Cumulative decoy step share cap, `0..0.35`. */
   readonly ratio: number;
   readonly seed: number;
+}
+
+/** Per-call string decode policy (`M4.4`, `ADR-0008` `D34`). */
+export interface PerCallPolicy {
+  /** `deriveSubSeed(seed, 'percall')`; scopes frame LUTs, not the wire. */
+  readonly epochKey: number;
+  readonly mode: 'utf16' | 'wtf8';
+}
+
+/** Live diagnostics for `perCallDecode`; mutated in place. */
+export interface PerCallStats {
+  calls: number;
+  decodes: number;
+  bytes: number;
+  refCount: number;
+  activeLuts: number;
+  wipes: number;
+}
+
+/** Epoch lifetime for per-call LUTs (`M4.4`, `ADR-0008` `D35`). */
+export interface EpochState {
+  id: number;
+  refCount: number;
+  seq: number;
+  readonly luts: Set<unknown[]>;
+  readonly stats?: PerCallStats;
 }
 
 /** Accounting for one executed fiber slice (`M4.3`). */
@@ -272,6 +302,14 @@ export interface Frame {
   hops?: number;
   /** Bitmask of visited mesh nodes, used to skip loop back-edges (`M4.2`). */
   visitedNodes?: number;
+  /** Per-call cache domain key (`M4.4`). */
+  perCallKey?: number;
+  /** Plaintext cache for the active node's blinded constants (`M4.4`). */
+  perCallLut?: unknown[] | undefined;
+  /** Node the current `perCallLut` was sized for (`M4.4`). */
+  perCallLutNode?: number | undefined;
+  /** Epoch this frame holds a reference on (`M4.4`). */
+  epoch?: EpochState | undefined;
 }
 
 export interface AsyncCapability {
@@ -343,6 +381,12 @@ export interface RuntimeContext {
   fiber?: FiberPolicy;
   /** Test hook invoked once per fiber slice (`M4.3`). */
   onFiberSlice?: (slice: FiberSliceInfo) => void;
+  /** Per-call string decode (`M4.4`). Omit to decode at load time. */
+  perCall?: PerCallPolicy;
+  /** Live per-call diagnostics (`M4.4`). */
+  perCallStats?: PerCallStats;
+  /** Epoch lifetime shared by frames of this runtime (`M4.4`). */
+  epoch?: EpochState;
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

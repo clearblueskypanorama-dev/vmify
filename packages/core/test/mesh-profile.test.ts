@@ -227,8 +227,23 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(output.metadata.profile).toEqual(resolveMeshProfile('hardened'));
   });
 
+  it('allows per-call decoding as an opt-in that needs key blinding', () => {
+    for (const preset of ['fast', 'balanced', 'hardened'] as const) {
+      expect(MESH_PROFILES[preset].perCallDecode).toBe(false);
+    }
+    expect(
+      resolveMeshProfile('balanced', { perCallDecode: true }).perCallDecode,
+    ).toBe(true);
+    expect(
+      resolveMeshProfile('hardened', { perCallDecode: true }).perCallDecode,
+    ).toBe(true);
+    expect(() =>
+      resolveMeshProfile('balanced', { perCallDecode: true, keyBlinding: false }),
+    ).toThrow(/keyBlinding/);
+    expect(() => resolveMeshProfile('fast', { perCallDecode: true })).toThrow(/fast/);
+  });
+
   it('rejects Phase 4 features until their milestone lands', () => {
-    expect(() => resolveMeshProfile('hardened', { perCallDecode: true })).toThrow(/M4\.4/);
     expect(() => resolveMeshProfile('hardened', { runtimeSynthesis: true })).toThrow(/M4\.5/);
     expect(() => resolveMeshProfile('hardened', { tamperResponse: 'trap' })).toThrow(/M4\.5/);
     expect(() => resolveMeshProfile('hardened', { tamperResponse: 'degrade' })).toThrow(/M4\.5/);

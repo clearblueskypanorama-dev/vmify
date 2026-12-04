@@ -15,7 +15,7 @@ import { Op, instructionSize } from './isa/spec.js';
 import { buildEngineMaps, type EngineMaps } from './isa/maps.js';
 import { remapProgramOpcodes } from './isa/remap.js';
 import { validateProgram } from './isa/validate.js';
-import { normalizeSeed } from './mutation/seed.js';
+import { deriveSubSeed, normalizeSeed } from './mutation/seed.js';
 import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
 import {
   assertSupportedOptions,
@@ -480,6 +480,14 @@ function emitRuntime(
             budget: profile.fiberSliceBudget,
             ratio: profile.decoyRatio,
             seed,
+          },
+        }
+      : {}),
+    ...(profile.perCallDecode
+      ? {
+          perCall: {
+            epochKey: deriveSubSeed(seed, 'percall'),
+            mode: profile.keyBlindingMode,
           },
         }
       : {}),

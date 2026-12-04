@@ -6,7 +6,10 @@ import type { StringBlindingMode } from '../../pack/blind.js';
  * The mask is the shared xorshift32 stream; decoding happens once at startup,
  * before `_P` is built.
  */
-export function emitStringBlindSupport(mode: StringBlindingMode): string[] {
+export function emitStringBlindSupport(
+  mode: StringBlindingMode,
+  perCall = false,
+): string[] {
   const lines = [
     '  const _bs = (s, ms) => {',
     '    const b = []; let v = 0, nb = 0;',
@@ -17,12 +20,19 @@ export function emitStringBlindSupport(mode: StringBlindingMode): string[] {
     '      v = ((v << 6) | d) & 0xffffff; nb += 6;',
     '      if (nb >= 8) { nb -= 8; b.push((v >> nb) & 255); }',
     '    }',
+  ];
+  if (perCall) {
+    lines.push('    return { z: 1, m: ms >>> 0, b: Uint8Array.from(b) };');
+    lines.push('  };');
+    return lines;
+  }
+  lines.push(
     '    let st = (ms >>> 0) || 0x6d2b79f5;',
     '    for (let i = 0; i < b.length; i++) {',
     '      st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0;',
     '      b[i] ^= st & 255;',
     '    }',
-  ];
+  );
   if (mode === 'utf16') {
     lines.push(
       '    let o = "";',

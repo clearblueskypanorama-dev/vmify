@@ -1,5 +1,4 @@
 import { parseSync } from 'oxc-parser';
-import { compileRegisterModule } from './arch/register/compiler.js';
 import { emitRegisterRuntime } from './arch/register/emitter.js';
 import { compileMeshModule, compileModule } from './backends/register.js';
 import {
@@ -8,7 +7,6 @@ import {
   STUB_LOCAL_RESERVED,
   TOP_LEVEL_RUNTIME_BINDINGS,
 } from './frontend/selector.js';
-import { partitionModule } from './graph/partition.js';
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
@@ -19,6 +17,8 @@ import { validateProgram } from './isa/validate.js';
 import { deriveSubSeed, normalizeSeed } from './mutation/seed.js';
 import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
 import { v2PipelineRecipe, type PipelineVersion } from './pipeline/presets.js';
+import { runRegisterPipeline } from './pipeline/register.js';
+import type { RuntimeHooks } from './pipeline/types.js';
 import {
   assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
@@ -389,12 +389,14 @@ function emitRuntime(
   analysis?: ProgramAnalysis,
   maps?: readonly EngineMaps[],
   chaosPlans?: ReadonlyMap<number, unknown>,
+  hooks?: readonly RuntimeHooks[],
 ): string {
   if (pipelineVersion === 'v2') {
     return emitRegisterRuntime(program, {
       runtimeFnName,
       maxCallDepth,
       ...(envBridge ? { envBridge: true } : {}),
+      ...(hooks === undefined || hooks.length === 0 ? {} : { hooks }),
     });
   }
   const sealed = profile.seal ? sealProgramNodes(program) : program;
@@ -472,6 +474,7 @@ function remapForEmission(program: VmProgram, seed: number, profile: MeshProfile
 interface PresetCompilation {
   readonly program: VmProgram;
   readonly pipelineVersion: PipelineVersion;
+  readonly hooks?: readonly RuntimeHooks[];
 }
 
 /**
@@ -491,13 +494,12 @@ function compileForPreset(
   const recipe = v2PipelineRecipe(preset, packaging);
   if (recipe !== undefined) {
     assertNodeCount(preset, nodeCount);
-    const graph = partitionModule(module, { seed, nodeCount: recipe.nodeCount });
-    const compiled = compileRegisterModule(graph, {
-      seed,
-      fuse: recipe.fuse,
-      dynamicSuperops: recipe.dynamicSuperops,
-    });
-    return { program: compiled.program, pipelineVersion: recipe.version };
+    const pipeline = runRegisterPipeline(module, recipe, { seed });
+    return {
+      program: pipeline.compilation.program,
+      pipelineVersion: recipe.version,
+      hooks: pipeline.hooks,
+    };
   }
   if (preset === 'fast') {
     assertNodeCount(preset, nodeCount);
@@ -607,6 +609,7 @@ export function synthesizeFromIR(
       emission.analysis,
       emission.maps,
       chaosPlans,
+      compilation.hooks,
     );
     return {
       code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -670,6 +673,7 @@ export function synthesizeFromIR(
     emission.analysis,
     emission.maps,
     chaosPlans,
+    compilation.hooks,
   );
 
   const edits = prepared.targets

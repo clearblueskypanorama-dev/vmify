@@ -1,4 +1,3 @@
-import { buildOpcodeArmMap } from '../../runtime/emit/cases.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
 import type { VmFunction, VmProgram } from '../../runtime/types.js';
 import { collectUsedOpcodes } from '../../runtime/used.js';
@@ -12,19 +11,32 @@ import {
   buildTdzHelper,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
-import { createSymbolArena } from '../../js-ast/hygiene.js';
+import {
+  createRuntimeBuildSession,
+  type FrameSymbols,
+  type RuntimeBuildContext,
+} from '../../js-ast/context.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
 import { printStatements } from '../../js-ast/printer.js';
-import { parseArmBody } from './legacy-arms.js';
+import {
+  buildReleaseFunction,
+  buildFrameEnter,
+} from '../../pipeline/lifecycle.js';
+import {
+  composeInt32Binary,
+  composeReadConst,
+} from '../../pipeline/runner.js';
+import type { RuntimeHooks } from '../../pipeline/types.js';
+import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
 
 /**
- * Register runtime emitter (`V2-3b-1`).
+ * Register runtime emitter (`V2-4a`).
  *
- * Emits a standalone, single-node register runtime through the hygienic JsAst.
- * The scalar handler bodies are still sourced from the legacy arm table through
- * `legacy-arms.ts`; `V2-3b-2`/`V2-6` replace that table with native JsAst arms.
- * Mesh, chaos, node pools, per-call LUTs, integrity seals, handler MBA, merged
- * handlers and dynamic superops are intentionally rejected here.
+ * Emits a standalone, single-node register runtime entirely through the
+ * hygienic JsAst. Handler bodies are native (`arms.ts`), so every constant read
+ * and Int32 binary goes through the shared `readConst`/`emitInt32Binary`
+ * interceptors. Mesh, chaos, node pools, per-call LUTs and integrity seals stay
+ * rejected until their milestone; dynamic superops are emitted here.
  */
 
 export interface RegisterEmitOptions {
@@ -32,6 +44,8 @@ export interface RegisterEmitOptions {
   readonly maxCallDepth?: number;
   /** Selective `env` bridge; strict writes throw `Assignment to constant variable.` */
   readonly envBridge?: boolean;
+  /** Runtime hooks contributed by enabled `FeaturePlugin`s, in pipeline order. */
+  readonly hooks?: readonly RuntimeHooks[];
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -136,6 +150,18 @@ function constExpr(value: unknown): JsExpr {
   throw new TypeError(`register emitter: unsupported constant ${typeof value}`);
 }
 
+function buildRelease(
+  hooks: readonly RuntimeHooks[],
+  ctx: RuntimeBuildContext,
+): { readonly sym: SymId; readonly stmt: JsStmt } | undefined {
+  if (hooks.length === 0) return undefined;
+  const built = buildReleaseFunction(hooks, ctx);
+  if (built.stmt.kind !== 'decl') return undefined;
+  const init = built.stmt.bindings[0]?.init;
+  if (init === undefined || init.kind !== 'fn' || init.body.length === 0) return undefined;
+  return built;
+}
+
 function functionExpr(entry: VmFunction): JsExpr {
   const props: { key: string; value: JsExpr }[] = [
     {
@@ -187,11 +213,8 @@ function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void 
     features.hasEngines
   ) {
     throw new RangeError(
-      'the register runtime emits single-node logical programs only; mesh/chaos/pool/integrity/engines arrive with V2-4',
+      'the register runtime emits single-node logical programs only; mesh/chaos/pool/integrity/engines arrive with V2-4b..V2-4d',
     );
-  }
-  if (program.superops !== undefined && program.superops.length > 0) {
-    throw new RangeError('the register runtime does not emit dynamic superop handlers yet');
   }
   for (const entry of program.functions) {
     if (entry.physical === true) {
@@ -215,8 +238,11 @@ export function emitRegisterRuntime(
   const features = detectRuntimeFeatures(program, used);
   rejectUnsupported(program, features);
 
-  const arena = createSymbolArena(0);
-  const fresh = (): SymId => arena.fresh();
+  const hooks = options.hooks ?? [];
+  const session = createRuntimeBuildSession({ seed: 0 });
+  const arena = session.arena;
+  const buildContext = session.context;
+  const fresh = (): SymId => buildContext.freshSym();
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxDepth = options.maxCallDepth ?? 12000;
 
@@ -251,6 +277,7 @@ export function emitRegisterRuntime(
       helperMap.set(name, sym);
     }
   }
+  const release = buildRelease(hooks, buildContext);
 
   // `_mf` builds a frame from a function table entry.
   const mfId = fresh();
@@ -265,6 +292,10 @@ export function emitRegisterRuntime(
   const mfSl = fresh();
   const mfCp = fresh();
   const mfI = fresh();
+  const mfFrame = fresh();
+  const extraFrameProps = hooks.flatMap(
+    (hook) => hook.extraFrameProperties?.(mfFn, mfId, buildContext) ?? [],
+  );
   const mfBody: JsStmt[] = [
     decl(mfFn, index(id(P), id(mfId))),
     decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
@@ -292,7 +323,7 @@ export function emitRegisterRuntime(
         ],
       ),
     ]),
-    ret(object([
+    decl(mfFrame, object([
       { key: 'fn', value: id(mfFn) },
       { key: 'sl', value: id(mfSl) },
       { key: 'pc', value: lit(0) },
@@ -306,7 +337,10 @@ export function emitRegisterRuntime(
       { key: 'hm', value: id(mfHm) },
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
+      ...extraFrameProps,
     ])),
+    ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
+    ret(id(mfFrame)),
   ];
 
   // `_dr` is the threaded dispatcher.
@@ -336,34 +370,57 @@ export function emitRegisterRuntime(
   const enterCc = fresh();
   const enterFrame = fresh();
 
-  const bridge = new Map<string, SymId>([
-    ...helperMap,
-    ['f', drFrame],
-    ['c', drCode],
-    ['k', drConsts],
-    ['s', drSlots],
-    ['tv', drThis],
-    ['pc', drPc],
-    ['fs', drFs],
-    ['ctx', drCtx],
-    ['ex', drEx],
-    ['enter', drEnter],
-  ]);
   // Tree-shaking: only the helper groups an emitted arm (or the dispatcher's
-  // catch path) actually names are printed. Every name still resolves through
-  // `bridge`, so an arm can reference any helper without shifting symbols.
+  // catch path) actually names are printed. Names resolve through `helperMap`
+  // so an arm can reference any helper without shifting symbols.
   const neededHelpers = new Set<string>(['_bi', '_ha']);
-  const arms = buildOpcodeArmMap(features);
-  const cases = [...arms.entries()]
+  const helper = (name: string): JsExpr => {
+    const sym = helperMap.get(name);
+    if (sym === undefined) {
+      throw new RangeError(`register emitter: unknown runtime helper ${name}`);
+    }
+    neededHelpers.add(name);
+    return id(sym);
+  };
+  const frameSymbols: FrameSymbols = {
+    ctx: drCtx,
+    exec: drEx,
+    frames: drFs,
+    frame: drFrame,
+    slots: drSlots,
+    code: drCode,
+    consts: drConsts,
+    pc: drPc,
+    thisVal: drThis,
+  };
+  const readConstHook = composeReadConst(hooks, buildContext.readConst);
+  const armEnv: NativeArmEnvironment = {
+    f: drFrame,
+    c: drCode,
+    k: drConsts,
+    s: drSlots,
+    tv: drThis,
+    pc: drPc,
+    fs: drFs,
+    ctx: drCtx,
+    ex: drEx,
+    enter: drEnter,
+    features,
+    fresh,
+    helper,
+    readConst: (indexExpr) => readConstHook(frameSymbols, indexExpr),
+    int32: composeInt32Binary(hooks, buildContext.emitInt32Binary, buildContext),
+    ...(release === undefined ? {} : { release: release.sym }),
+  };
+  const armBodies = new Map<number, readonly JsStmt[]>([
+    ...buildNativeArmMap(armEnv),
+    ...buildNativeSuperopArms(program.superops, used, armEnv),
+  ]);
+  const cases = [...armBodies.entries()]
     .filter(([opcode]) => used.has(opcode))
     .map(([opcode, body]) => ({
       tests: [lit(opcode)],
-      body: [
-        ...parseArmBody(body, bridge, fresh, (name) => {
-          neededHelpers.add(name);
-        }),
-        breakStmt,
-      ],
+      body: [...body, breakStmt],
     }));
   const includedHelpers = helperGroups.filter((build) =>
     Object.keys(build.symbols).some((name) => neededHelpers.has(name)),
@@ -421,6 +478,9 @@ export function emitRegisterRuntime(
       expr(assign(id(drPc), index(id(drHandler), lit(2)))),
       breakStmt,
     ]),
+    ...(release === undefined
+      ? []
+      : [expr(call(id(release.sym), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
     decl(drCaller, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1)))),
     ifStmt(bin('===', id(drCaller), un('void', lit(0))), [throwStmt(id(drError))]),
@@ -610,10 +670,14 @@ export function emitRegisterRuntime(
     ),
   ];
 
-  const outer: JsStmt[] = [
+  const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
+  let outer: readonly JsStmt[] = [
     decl(P, array(program.functions.map(functionExpr))),
     decl(D, lit(maxDepth)),
     ...prelude,
+    ...session.topStatements(),
+    ...(release === undefined ? [] : [release.stmt]),
+    ...topLevelInit,
     decl(mf, fn([mfId, mfA, mfRd, mfTv, mfCells, mfCt, mfHm, mfCc], mfBody)),
     decl(dr, fn([drCtx, drEx, drPt], drBody)),
     decl(sr, fn([srCtx, srR], srBody)),
@@ -621,6 +685,11 @@ export function emitRegisterRuntime(
     decl(sa, fn([saCtx, saId, saA, saCells, saTv, saHm], saBody)),
     ret(fn([enId, enA, enTv, enEnv], entryBody, true)),
   ];
+  for (const hook of hooks) {
+    if (hook.transformProgramAst !== undefined) {
+      outer = hook.transformProgramAst(outer, buildContext);
+    }
+  }
 
   const body = printStatements(outer, arena, 1);
   return `const ${fnName} = (() => {\n${body}\n})();`;

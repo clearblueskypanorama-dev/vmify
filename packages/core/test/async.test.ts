@@ -1,8 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
-import { runtime } from '../src/index.js';
+import { runOracle } from '../src/ir/oracle.js';
 
 /**
  * Async differential harness: the snippet assigns `__done` to the promise that
@@ -53,7 +52,7 @@ async function vmOutcome(code: string): Promise<Outcome> {
     const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
     if (parsed.errors.length > 0) throw new Error('fixture does not parse');
     const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-    runtime.runVm(compileModule(module), 0, [], { globals: sandbox });
+    await runOracle(module, 0, [], { globals: sandbox });
     const done = sandbox.__done === undefined ? undefined : await sandbox.__done;
     return snapshot(sandbox, null, done);
   } catch (error) {

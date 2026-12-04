@@ -11,7 +11,6 @@ import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/regi
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import type { FeaturePlugin, RuntimeHooks } from '../src/pipeline/types.js';
 import type { VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 11;
 const RECIPE: PipelineRecipe = {
@@ -129,7 +128,7 @@ function nodeSwitchPlugin(): FeaturePlugin<void> {
 
 describe('register mesh emitter (V2-4b)', () => {
   for (const fixture of CORPUS) {
-    it(`matches the VM and oracle for ${fixture.name}`, async () => {
+    it(`matches the oracle for ${fixture.name}`, async () => {
       const module = lower(fixture.code);
       const pipeline = compile(fixture.code);
       expect(pipeline.compilation.functions[0]?.nodes.length ?? 0).toBeGreaterThan(1);
@@ -143,19 +142,13 @@ describe('register mesh emitter (V2-4b)', () => {
       const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
       await flush();
 
-      const vmBox = sandbox();
-      const vmValue = await runVm(pipeline.compilation.program, 0, [], { globals: vmBox });
-      await flush();
-
       const emitBox = sandbox();
       const run = runtimeOf(source);
       const emitted = await run(0, [], undefined, emitBox);
       await flush();
 
-      expect(oracleBox.out).toBe(vmBox.out);
-      expect(emitted).toBe(vmValue);
-      expect(emitBox.out).toBe(vmBox.out);
-      expect(oracleValue).toBe(vmValue);
+      expect(emitted).toBe(oracleValue);
+      expect(emitBox.out).toBe(oracleBox.out);
     });
   }
 
@@ -207,11 +200,9 @@ describe('register mesh emitter (V2-4b)', () => {
       ],
     };
     expect(validateRegisterProgram(program)).toEqual([]);
-    const vmValue = await runVm(program, 0, []);
     const source = emitRegisterRuntime(program, { runtimeFnName: '__run' });
     const run = runtimeOf(source);
-    expect(await run(0, [])).toBe(vmValue);
-    expect(vmValue).toBe(42);
+    expect(await run(0, [])).toBe(42);
   });
 
   it('invokes node switch hooks around each mesh jump', async () => {

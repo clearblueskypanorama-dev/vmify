@@ -1,8 +1,8 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
-import { runtime } from '../src/index.js';
+import { runOracle } from '../src/ir/oracle.js';
+import type { ModuleIR } from '../src/ir/types.js';
 
 /**
  * Native callback differential harness: VM functions are real JS functions, so
@@ -29,11 +29,11 @@ function makeSandbox(): Record<string, unknown> {
   return sandbox;
 }
 
-function parseAndCompile(code: string): runtime.VmProgram {
+function parseAndLower(code: string): ModuleIR {
   const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) throw new Error('fixture does not parse');
   const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-  return compileModule(module);
+  return module;
 }
 
 function syncNative(code: string): Outcome {
@@ -49,7 +49,7 @@ function syncNative(code: string): Outcome {
 function syncVm(code: string): Outcome {
   const sandbox = makeSandbox();
   try {
-    runtime.runVm(parseAndCompile(code), 0, [], { globals: sandbox });
+    runOracle(parseAndLower(code), 0, [], { globals: sandbox });
     return { out: sandbox.out, out2: sandbox.out2, done: undefined, threw: null };
   } catch (error) {
     return { out: sandbox.out, out2: sandbox.out2, done: undefined, threw: errorName(error) };
@@ -70,7 +70,7 @@ async function asyncNative(code: string): Promise<Outcome> {
 async function asyncVm(code: string): Promise<Outcome> {
   const sandbox = makeSandbox();
   try {
-    const result = runtime.runVm(parseAndCompile(code), 0, [], { globals: sandbox });
+    const result = runOracle(parseAndLower(code), 0, [], { globals: sandbox });
     if (result instanceof Promise) await result;
     const done = sandbox.__done === undefined ? undefined : await sandbox.__done;
     return { out: sandbox.out, out2: sandbox.out2, done, threw: null };

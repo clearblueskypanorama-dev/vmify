@@ -1,6 +1,5 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { countSlotReads } from '../src/backends/superops.js';
 import {
   IR_OPS,
   IR_OP_META_NAMES,
@@ -71,24 +70,6 @@ describe('ir/spec (V2-1)', () => {
     for (const name of IR_OP_META_NAMES) {
       const spec = IR_OPS[name];
       expect(spec.archetype).toBe(opArchetype(name));
-    }
-  });
-
-  it('matches legacy read-slot accounting on a real module', () => {
-    const module = lowerFixture();
-    for (const fn of module.functions) {
-      const expected = countSlotReads(fn);
-      const actual = new Map<number, number>();
-      const add = (slot: number): void => {
-        actual.set(slot, (actual.get(slot) ?? 0) + 1);
-      };
-      for (const block of fn.blocks) {
-        for (const op of block.ops) {
-          for (const slot of readSlotsOf(op)) add(slot);
-        }
-        for (const slot of readTerminatorSlots(block.terminator)) add(slot);
-      }
-      expect(actual).toEqual(expected);
     }
   });
 

@@ -1,13 +1,5 @@
-import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import {
-  RegisterBackend,
-  compileModule,
-  lowerProgram,
-  mutation,
-  obfuscate,
-  runtime,
-} from '../src/index.js';
+import { obfuscate } from '../src/index.js';
 
 async function importEsm(code: string): Promise<Record<string, unknown>> {
   const url = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`;
@@ -183,7 +175,7 @@ describe('Phase 1 end-to-end: obfuscate() selective & full modes', () => {
   });
 });
 
-describe('Phase 1 RegisterBackend (VmBackend contract) & superoperator fusion on official kernels', () => {
+describe('official kernel checksums', () => {
   const KERNELS_SRC = `
     export function kernelIntHash(iterations = 100000, seed = 0x811c9dc5) {
       "use vmify";
@@ -239,53 +231,6 @@ describe('Phase 1 RegisterBackend (VmBackend contract) & superoperator fusion on
       return (acc ^ state) >>> 0;
     }
   `;
-
-  it('mines and fuses superoperators via VmBackend and shrinks bytecode/instructions', () => {
-    const plainSrc = KERNELS_SRC.replace(/\bexport\s+/g, '').replace(/"use vmify";/g, '');
-    const parsed = parseSync('kernels.mjs', plainSrc, { sourceType: 'module', preserveParens: false });
-    const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-
-    const backend = new RegisterBackend();
-    const assignment = {
-      nodeId: 0,
-      paradigm: 'register' as const,
-      variantSeed: 1,
-      functions: module.functions,
-      assignedBlocks: new Map(),
-      slotPermutation: [],
-      superopsEnabled: true,
-      mbaEnabled: false,
-      decoyHandlerRatio: 0,
-    };
-    const plan = backend.mineSuperoperators(assignment);
-    const patternNames = plan.patterns.map((p) => p.name);
-    expect(patternNames).toContain('JLT');
-    expect(patternNames).toContain('JGT');
-    expect(patternNames).toContain('JSEQ');
-    expect(patternNames).toContain('JBITNZ');
-    expect(patternNames).toContain('ADD_JMP');
-
-    const artifact = backend.compileNode(module, assignment, plan, mutation.createSeededPrng(1));
-    expect(artifact.paradigm).toBe('register');
-    expect(artifact.rawBytecode.byteLength).toBeGreaterThan(0);
-    expect(artifact.usedOpcodes.size).toBeGreaterThan(0);
-    expect(artifact.blockOffsets.size).toBeGreaterThan(0);
-
-    // Compare fused vs unfused compiled programs on instruction count.
-    const unfused = compileModule(module, { fuse: false });
-    const fused = compileModule(module, { fuse: true });
-    const unfusedWords = unfused.functions.reduce((sum, f) => sum + f.code.length, 0);
-    const fusedWords = fused.functions.reduce((sum, f) => sum + f.code.length, 0);
-    expect(fusedWords).toBeLessThan(unfusedWords);
-
-    // Verify in-process VM produces exact native checksum for k-int-hash (fn 1).
-    const cUnfused = new Uint32Array(96);
-    const cFused = new Uint32Array(96);
-    expect(runtime.runVm(unfused, 1, [1000], { counters: cUnfused })).toBe(
-      runtime.runVm(fused, 1, [1000], { counters: cFused }),
-    );
-    expect(runtime.totalInstructions(cFused)).toBeLessThan(runtime.totalInstructions(cUnfused));
-  });
 
   it('produces exact native G-1 checksums from emitted standalone obfuscate() bundle', async () => {
     const res = obfuscate(KERNELS_SRC, { preset: 'fast', seed: 1 });

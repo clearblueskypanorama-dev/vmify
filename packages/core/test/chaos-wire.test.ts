@@ -1,11 +1,13 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileMeshModule, compileModule } from '../src/backends/register.js';
+import type { ModuleIR } from '../src/ir/types.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
 import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { sealProgramNodes } from '../src/runtime/pool.js';
-import type { VmProgram } from '../src/runtime/types.js';
+import type { ChaosEngineId, VmProgram } from '../src/runtime/types.js';
 
 const SOURCE = `
   const row = { x: 3 };
@@ -14,29 +16,43 @@ const SOURCE = `
   out = s;
 `;
 
-function moduleOf(code: string) {
+function moduleOf(code: string): ModuleIR {
   const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) throw new Error('fixture does not parse');
   return lowerProgram(parsed.program, { sourceType: 'module' }).module;
 }
 
-function chaosProgram(): VmProgram {
-  return compileMeshModule(moduleOf(SOURCE), {
-    fuse: true,
-    archetypes: true,
-    nodeCount: 3,
-    engines: true,
-    pi: true,
-    integrity: true,
-    chaos: true,
-    chaosMaxHops: 1,
+const RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 1,
+  fuse: true,
+  dynamicSuperops: false,
+};
+
+function programOf(
+  nodeCount = 1,
+  engines: readonly ChaosEngineId[] = [0, 1, 3, 4],
+): VmProgram {
+  return runRegisterPipeline(moduleOf(SOURCE), { ...RECIPE, nodeCount }, {
     seed: 1,
-  });
+    nodeCount,
+    chaos: {
+      seed: 1,
+      maxHops: 1,
+      engines,
+      budgetBytes: 4096,
+      plans: buildChaosPlans(1, engines),
+    },
+  }).compilation.program;
+}
+
+function chaosProgram(engines: readonly ChaosEngineId[] = [0, 1, 3]): VmProgram {
+  return programOf(3, engines);
 }
 
 describe('packed wire v5', () => {
   it('always writes version 5', () => {
-    const program = compileModule(moduleOf(SOURCE), { fuse: true });
+    const program = programOf(1);
     const bytes = serializeProgram(program);
     expect(bytes[0]).toBe(5);
     expect(deserializeProgram(bytes)).toEqual(program);
@@ -52,18 +68,7 @@ describe('packed wire v5', () => {
   });
 
   it('round-trips combinator-spine hops at v5', () => {
-    const program = compileMeshModule(moduleOf(SOURCE), {
-      fuse: true,
-      archetypes: true,
-      nodeCount: 3,
-      engines: true,
-      pi: true,
-      integrity: true,
-      chaos: true,
-      chaosMaxHops: 1,
-      chaosPlan: [3],
-      seed: 1,
-    });
+    const program = chaosProgram([3]);
     expect(
       program.functions.some((fn) =>
         (fn.chaos ?? []).some((edge) => edge.hops.some((hop) => hop.engine === 3)),
@@ -74,19 +79,7 @@ describe('packed wire v5', () => {
   });
 
   it('round-trips invertible-dag hops at v5 without serializing plans', () => {
-    const program = compileMeshModule(moduleOf(SOURCE), {
-      fuse: true,
-      archetypes: true,
-      nodeCount: 3,
-      engines: true,
-      pi: true,
-      integrity: true,
-      chaos: true,
-      chaosMaxHops: 1,
-      chaosPlan: [4],
-      chaosPlans: buildChaosPlans(1),
-      seed: 1,
-    });
+    const program = chaosProgram([4]);
     expect(
       program.functions.some((fn) =>
         (fn.chaos ?? []).some((edge) => edge.hops.some((hop) => hop.engine === 4)),

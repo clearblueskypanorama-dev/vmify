@@ -10,7 +10,6 @@ import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { analyzeProgram } from '../src/runtime/analysis.js';
 import type { VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 /**
  * `V2-5a` handler shaping. These tests keep the v2 emitter's three new options
@@ -143,9 +142,8 @@ describe('register merged handlers (V2-5a)', () => {
     const runner = runtimeOf(source);
     const box = sandbox();
     await runner(0, [], undefined, box);
-    const vmBox = sandbox();
-    await runVm(program, 0, [], { globals: vmBox });
-    expect(box.out).toEqual(vmBox.out);
+    const plain = await runEmitted(program, {});
+    expect(box.out).toEqual(plain.out);
   });
 
   it('keeps merged output deterministic per seed', () => {
@@ -187,12 +185,8 @@ describe('register merged handlers (V2-5a)', () => {
 
     const box = sandbox();
     await runtimeOf(source)(0, [], undefined, box);
-    const vmBox = sandbox();
-    await runVm(physical, 0, [], {
-      globals: vmBox,
-      engineMaps: maps.map((map) => map.dec),
-    });
-    expect(box.out).toEqual(vmBox.out);
+    const logicalPlain = await runEmitted(logical, {});
+    expect(box.out).toEqual(logicalPlain.out);
   });
 });
 

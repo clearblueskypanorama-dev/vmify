@@ -8,7 +8,6 @@ import { obfuscate } from '../src/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 5;
 
@@ -178,19 +177,13 @@ describe('register JsAst emitter (V2-3b-1)', () => {
       await flushMicrotasks();
       const oracleOut = oracleBox.out;
 
-      const vmBox = makeSandbox();
-      const vmValue = await runVm(compile(module).program, 0, [], { globals: vmBox });
-      await flushMicrotasks();
-      const vmOut = vmBox.out;
-
       const emitBox = makeSandbox();
       await run(0, [], undefined, emitBox);
       await flushMicrotasks();
       const emittedOut = emitBox.out;
 
-      expect(oracleValue).toBe(vmValue);
+      expect(oracleValue).toBeUndefined();
       expect(emittedOut).toBe(oracleOut);
-      expect(emittedOut).toBe(vmOut);
     });
   }
 

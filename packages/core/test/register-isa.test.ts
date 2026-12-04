@@ -11,7 +11,6 @@ import type { ModuleIR } from '../src/ir/types.js';
 import { packProgram } from '../src/pack/index.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 13;
 const RECIPE: PipelineRecipe = {
@@ -56,7 +55,8 @@ function lower(code: string): ModuleIR {
 }
 
 function compile(code: string, nodeCount = 3) {
-  const pipeline = runRegisterPipeline(lower(code), RECIPE, {
+  const module = lower(code);
+  const pipeline = runRegisterPipeline(module, RECIPE, {
     seed: SEED,
     nodeCount,
     slotPermutation: true,
@@ -68,7 +68,7 @@ function compile(code: string, nodeCount = 3) {
   const analysis = analyzeProgram(logical);
   const maps = buildEngineMaps(SEED);
   const physical = remapProgramOpcodes(logical, maps);
-  return { logical, physical, analysis, maps };
+  return { module, logical, physical, analysis, maps };
 }
 
 function sandbox(): Record<string, unknown> {
@@ -99,8 +99,8 @@ function runtimeOf(source: string): (
 
 describe('register ISA permutation and packed codec (V2-4c)', () => {
   for (const fixture of CORPUS) {
-    it(`matches the logical VM for ${fixture.name}`, async () => {
-      const { logical, physical, analysis, maps } = compile(fixture.code);
+    it(`matches the IR oracle for ${fixture.name}`, async () => {
+      const { module, physical, analysis, maps } = compile(fixture.code);
       expect(physical.functions.every((fn) => fn.physical === true)).toBe(true);
       const engineIds = new Set(
         physical.functions.flatMap((fn) =>
@@ -109,15 +109,8 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
       );
       expect(engineIds.size).toBeGreaterThan(1);
 
-      const vmBox = sandbox();
-      const vmValue = await runVm(logical, 0, [], { globals: vmBox });
-      await flush();
-
-      const physicalBox = sandbox();
-      const physicalValue = await runVm(physical, 0, [], {
-        globals: physicalBox,
-        engineMaps: maps.map((map) => map.dec),
-      });
+      const oracleBox = sandbox();
+      const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
       await flush();
 
       const source = emitRegisterRuntime(physical, {
@@ -132,10 +125,8 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
       const emitted = await runtimeOf(source)(0, [], undefined, emitBox);
       await flush();
 
-      expect(physicalBox.out).toBe(vmBox.out);
-      expect(physicalValue).toBe(vmValue);
-      expect(emitted).toBe(vmValue);
-      expect(emitBox.out).toBe(vmBox.out);
+      expect(emitted).toBe(oracleValue);
+      expect(emitBox.out).toBe(oracleBox.out);
     });
   }
 
@@ -151,10 +142,10 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
   });
 
   it('runs a single-node engine program', async () => {
-    const { logical, physical, analysis, maps } = compile(CORPUS[0]!.code, 1);
+    const { module, physical, analysis, maps } = compile(CORPUS[0]!.code, 1);
     expect(physical.functions[0]?.nodes?.length).toBe(1);
-    const vmBox = sandbox();
-    const vmValue = await runVm(logical, 0, [], { globals: vmBox });
+    const oracleBox = sandbox();
+    const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
     await flush();
     const source = emitRegisterRuntime(physical, {
       runtimeFnName: '__run',
@@ -163,12 +154,12 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
       seed: SEED,
     });
     const emitBox = sandbox();
-    expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(vmValue);
-    expect(emitBox.out).toBe(vmBox.out);
+    expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(oracleValue);
+    expect(emitBox.out).toBe(oracleBox.out);
   });
 
   it('decodes literal key-blinded strings without exposing plaintext', async () => {
-    const { logical, physical, analysis, maps } = compile(CORPUS[2]!.code);
+    const { module, physical, analysis, maps } = compile(CORPUS[2]!.code);
     const source = emitRegisterRuntime(physical, {
       runtimeFnName: '__run',
       analysis,
@@ -178,17 +169,17 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
     });
     expect(source).not.toContain('vmify-secret-');
 
-    const vmBox = sandbox();
-    const vmValue = await runVm(logical, 0, [], { globals: vmBox });
+    const oracleBox = sandbox();
+    const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
     await flush();
     const emitBox = sandbox();
-    expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(vmValue);
-    expect(emitBox.out).toBe(vmBox.out);
+    expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(oracleValue);
+    expect(emitBox.out).toBe(oracleBox.out);
   });
 
   for (const fixture of CORPUS) {
     it(`runs a packed physical program through the v2 decoder for ${fixture.name}`, async () => {
-      const { logical, physical, analysis, maps } = compile(fixture.code);
+      const { module, physical, analysis, maps } = compile(fixture.code);
       const packed = packProgram(physical, { seed: SEED, stringBlinding: 'wtf8' });
       const source = emitRegisterRuntime(physical, {
         runtimeFnName: '__run',
@@ -202,12 +193,12 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
         expect(source).not.toContain('vmify-secret-');
       }
 
-      const vmBox = sandbox();
-      const vmValue = await runVm(logical, 0, [], { globals: vmBox });
+      const oracleBox = sandbox();
+      const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
       await flush();
       const emitBox = sandbox();
-      expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(vmValue);
-      expect(emitBox.out).toBe(vmBox.out);
+      expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(oracleValue);
+      expect(emitBox.out).toBe(oracleBox.out);
     });
   }
 

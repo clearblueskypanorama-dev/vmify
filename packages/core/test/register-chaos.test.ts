@@ -12,7 +12,6 @@ import { chaosCanopyPlugin } from '../src/pipeline/plugins/chaos.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import type { ChaosEngineId } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 17;
 const ENGINES: readonly ChaosEngineId[] = [0, 1, 3];
@@ -57,7 +56,8 @@ function lower(code: string): ModuleIR {
 }
 
 function compile(code: string, forcedEngines?: readonly ChaosEngineId[]) {
-  const pipeline = runRegisterPipeline(lower(code), RECIPE, {
+  const module = lower(code);
+  const pipeline = runRegisterPipeline(module, RECIPE, {
     seed: SEED,
     nodeCount: 3,
     slotPermutation: true,
@@ -78,7 +78,7 @@ function compile(code: string, forcedEngines?: readonly ChaosEngineId[]) {
   const analysis = analyzeProgram(logical);
   const maps = buildEngineMaps(SEED);
   const physical = remapProgramOpcodes(logical, maps);
-  return { logical, physical, analysis, maps };
+  return { module, logical, physical, analysis, maps };
 }
 
 function sandbox(): Record<string, unknown> {
@@ -119,22 +119,12 @@ describe('register chaos canopy (V2-4d-1)', () => {
   });
 
   for (const fixture of CORPUS) {
-    it(`matches the VM and oracle with chaos for ${fixture.name}`, async () => {
-      const module = lower(fixture.code);
-      const { logical, physical, analysis, maps } = compile(fixture.code);
+    it(`matches the oracle with chaos for ${fixture.name}`, async () => {
+      const { module, logical, physical, analysis, maps } = compile(fixture.code);
       if ((logical.functions[0]?.chaos?.length ?? 0) === 0) return;
 
       const oracleBox = sandbox();
       const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
-      await flush();
-      const vmBox = sandbox();
-      const vmValue = await runVm(logical, 0, [], { globals: vmBox });
-      await flush();
-      const physicalBox = sandbox();
-      const physicalValue = await runVm(physical, 0, [], {
-        globals: physicalBox,
-        engineMaps: maps.map((map) => map.dec),
-      });
       await flush();
 
       const source = emitRegisterRuntime(physical, {
@@ -149,26 +139,22 @@ describe('register chaos canopy (V2-4d-1)', () => {
       const emitted = await runtimeOf(source)(0, [], undefined, emitBox);
       await flush();
 
-      expect(oracleBox.out).toBe(vmBox.out);
-      expect(oracleValue).toBe(vmValue);
-      expect(physicalBox.out).toBe(vmBox.out);
-      expect(physicalValue).toBe(vmValue);
-      expect(emitted).toBe(vmValue);
-      expect(emitBox.out).toBe(vmBox.out);
+      expect(emitted).toBe(oracleValue);
+      expect(emitBox.out).toBe(oracleBox.out);
     });
   }
 
   for (const engine of ENGINES) {
-    it(`matches the VM with forced chaos engine ${String(engine)}`, async () => {
-      const { logical, physical, analysis, maps } = compile(LOOP, [engine]);
+    it(`matches the oracle with forced chaos engine ${String(engine)}`, async () => {
+      const { module, logical, physical, analysis, maps } = compile(LOOP, [engine]);
       const fn = logical.functions[0]!;
       expect(fn.chaos?.length ?? 0).toBeGreaterThan(0);
       expect(
         fn.chaos!.flatMap((edge) => edge.hops).every((hop) => hop.engine === engine),
       ).toBe(true);
 
-      const vmBox = sandbox();
-      const vmValue = await runVm(logical, 0, [], { globals: vmBox });
+      const oracleBox = sandbox();
+      const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
       await flush();
       const source = emitRegisterRuntime(physical, {
         runtimeFnName: '__run',
@@ -177,8 +163,8 @@ describe('register chaos canopy (V2-4d-1)', () => {
         seed: SEED,
       });
       const emitBox = sandbox();
-      expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(vmValue);
-      expect(emitBox.out).toBe(vmBox.out);
+      expect(await runtimeOf(source)(0, [], undefined, emitBox)).toBe(oracleValue);
+      expect(emitBox.out).toBe(oracleBox.out);
     });
   }
 });

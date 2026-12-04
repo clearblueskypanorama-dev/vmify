@@ -9,7 +9,6 @@ import type { JsExpr, JsStmt } from '../src/js-ast/nodes.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import type { FeaturePlugin, RuntimeHooks } from '../src/pipeline/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 7;
 const RECIPE: PipelineRecipe = {
@@ -99,7 +98,7 @@ function reset(keys: readonly string[]): void {
 }
 
 describe('native register arms (V2-4a)', () => {
-  it('emits mined dynamic superops and matches the VM', async () => {
+  it('emits mined dynamic superops and matches the oracle', async () => {
     const module = lower(LOOP);
     const pipeline = runRegisterPipeline(module, RECIPE, {
       seed: SEED,
@@ -123,14 +122,14 @@ describe('native register arms (V2-4a)', () => {
     const nativeOut = (globalThis as Record<string, unknown>).out;
     delete (globalThis as Record<string, unknown>).out;
 
-    const vmBox = sandbox();
-    const vmValue = await runVm(pipeline.compilation.program, 0, [], { globals: vmBox });
-    expect(vmBox.out).toBe(nativeOut);
+    const oracleBox = sandbox();
+    const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
+    expect(oracleBox.out).toBe(nativeOut);
 
     const emitBox = sandbox();
     const emitted = await run(0, [], undefined, emitBox);
     await flush();
-    expect(emitted).toBe(vmValue);
+    expect(emitted).toBe(oracleValue);
     expect(emitBox.out).toBe(nativeOut);
   });
 

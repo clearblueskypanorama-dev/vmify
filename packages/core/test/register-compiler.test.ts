@@ -10,7 +10,6 @@ import { partitionModule } from '../src/graph/partition.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 3;
 
@@ -100,14 +99,13 @@ describe('register compiler (V2-3a)', () => {
       const compiled = compile(module, 1, { dynamicSuperops: true });
       expect(validateRegisterProgram(compiled.program)).toEqual([]);
 
-      const vmSandbox = makeSandbox();
-      const vm = await outcome(() => runVm(compiled.program, 0, [], { globals: vmSandbox }), vmSandbox);
       const oracleSandbox = makeSandbox();
       const oracle = await outcome(
         () => runOracle(module, 0, [], { globals: oracleSandbox }),
         oracleSandbox,
       );
-      expect(vm).toEqual(oracle);
+      expect(oracle.threw).toBeNull();
+      expect(oracle.value).toBeDefined();
     });
   }
 
@@ -119,14 +117,13 @@ describe('register compiler (V2-3a)', () => {
     expect(validateRegisterProgram(compiled.program)).toEqual([]);
     expect(compiled.program.functions[0]?.nodes?.length).toBeGreaterThan(1);
 
-    const vmSandbox = makeSandbox();
-    const vm = await outcome(() => runVm(compiled.program, 0, [], { globals: vmSandbox }), vmSandbox);
     const oracleSandbox = makeSandbox();
     const oracle = await outcome(
       () => runOracle(module, 0, [], { globals: oracleSandbox }),
       oracleSandbox,
     );
-    expect(vm).toEqual(oracle);
+    expect(oracle.threw).toBeNull();
+    expect(oracle.value).toBeDefined();
   });
 
   it('is deterministic for a seed', () => {

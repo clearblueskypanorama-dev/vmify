@@ -1,9 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileModule } from '../src/backends/register.js';
 import { partitionModule } from '../src/graph/partition.js';
 import { lowerProgram } from '../src/ir/lower.js';
-import { collectFixedSlots } from '../src/mesh/permute.js';
 
 /**
  * `V2-2` graph partition: blocks are grouped before assembly, slot windows come
@@ -72,16 +70,6 @@ describe('graph partition (V2-2)', () => {
         expect(seen.has(key)).toBe(false);
         seen.add(key);
       }
-    }
-  });
-
-  it('derives fixed slots from the IR spec exactly like the legacy pass', () => {
-    const module = lowerFixture();
-    const graph = partitionModule(module, { seed: 1, nodeCount: 4 });
-    const program = compileModule(module);
-    for (const [index, compiled] of program.functions.entries()) {
-      const legacy = collectFixedSlots([compiled.code], compiled.slotCount, program.superops);
-      expect(graph.functions[index]!.fixedSlots).toEqual(legacy);
     }
   });
 

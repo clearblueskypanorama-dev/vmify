@@ -1,35 +1,19 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
-import {
-  compileMeshModule,
-  compileModule,
-  type MeshCompileOptions,
-} from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
+import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
 import { runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
-import { emitStandaloneRuntime } from '../src/runtime/emit.js';
 import type { VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 /**
  * Phase 4 (`M4.1`) contract suite for `docs/RUNTIME_CONTRACT.md` §1.
  *
- * Every fixture runs four ways: native JS, single-node `runVm`, mesh `runVm`
- * and the emitted standalone runtime. `V2-5d` adds the v2 mesh/emitted pair with
- * async hops and fiber enabled, so the contract also covers the hardened path.
+ * Every fixture runs natively, through the IR oracle and through the emitted v2
+ * mesh runtime with async hops and fiber enabled.
  */
-
-const MESH: MeshCompileOptions = {
-  nodeCount: 4,
-  archetypes: true,
-  engines: true,
-  pi: true,
-  integrity: true,
-  seed: 1,
-};
 
 const V2_RECIPE: PipelineRecipe = {
   version: 'v2',
@@ -153,12 +137,6 @@ async function execute(run: Runner): Promise<Snapshot> {
   };
 }
 
-function emit(program: VmProgram): EmittedRunner {
-  const code = emitStandaloneRuntime(program, { runtimeFnName: '__contract_run' });
-  const factory = new Function(`${code}\nreturn __contract_run;`) as () => EmittedRunner;
-  return factory();
-}
-
 function emitV2(program: VmProgram): EmittedRunner {
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__contract_v2',
@@ -171,56 +149,34 @@ function emitV2(program: VmProgram): EmittedRunner {
 
 async function runCase(code: string): Promise<{
   native: Snapshot;
-  vm: Snapshot;
-  meshVm: Snapshot;
-  emitted: Snapshot;
-  v2Vm: Snapshot;
+  oracle: Snapshot;
   v2Emitted: Snapshot;
-  mesh: VmProgram;
+  program: VmProgram;
 }> {
   const module: ModuleIR = lower(code);
-  const single = compileModule(module);
-  const mesh = compileMeshModule(module, MESH);
-  const runner = emit(mesh);
-  const v2 = runRegisterPipeline(module, V2_RECIPE, {
+  const program = runRegisterPipeline(module, V2_RECIPE, {
     seed: 1,
     nodeCount: 3,
     slotPermutation: true,
     engines: true,
   }).compilation.program;
-  const v2Runner = emitV2(v2);
+  const v2Runner = emitV2(program);
   const native = await execute((sandbox) => {
     const run = new Function('__sandbox', `with (__sandbox) { ${code} }`);
     run(sandbox);
   });
-  const vm = await execute((sandbox) => {
-    runVm(single, 0, [], { globals: sandbox });
-  });
-  const meshVm = await execute((sandbox) => {
-    runVm(mesh, 0, [], { globals: sandbox });
-  });
-  const emitted = await execute((sandbox) => {
-    runner(0, [], undefined, sandbox);
-  });
-  const v2Vm = await execute((sandbox) => {
-    runVm(v2, 0, [], {
-      globals: sandbox,
-      asyncHops: V2_RUNTIME.asyncHops,
-      fiber: V2_RUNTIME.fiber,
-    });
+  const oracle = await execute((sandbox) => {
+    runOracle(module, 0, [], { globals: sandbox });
   });
   const v2Emitted = await execute((sandbox) => {
     v2Runner(0, [], undefined, sandbox);
   });
-  return { native, vm, meshVm, emitted, v2Vm, v2Emitted, mesh };
+  return { native, oracle, v2Emitted, program };
 }
 
 async function expectParity(fixture: Fixture): Promise<void> {
-  const { native, vm, meshVm, emitted, v2Vm, v2Emitted } = await runCase(fixture.code);
-  expect(vm, `${fixture.name}: runVm diverged from native`).toEqual(native);
-  expect(meshVm, `${fixture.name}: mesh runVm diverged from native`).toEqual(native);
-  expect(emitted, `${fixture.name}: standalone diverged from native`).toEqual(native);
-  expect(v2Vm, `${fixture.name}: v2 runVm diverged from native`).toEqual(native);
+  const { native, oracle, v2Emitted } = await runCase(fixture.code);
+  expect(oracle, `${fixture.name}: oracle diverged from native`).toEqual(native);
   expect(v2Emitted, `${fixture.name}: v2 standalone diverged from native`).toEqual(native);
 }
 
@@ -285,9 +241,9 @@ describe('INV-T1: synchronous functions never yield', () => {
   }
 
   it('keeps a sync entry synchronous instead of returning a promise', () => {
-    const program = compileModule(lower('function f() { return 1; } out = f();'));
+    const module = lower('function f() { return 1; } out = f();');
     const sandbox = makeSandbox();
-    const result = runVm(program, 0, [], { globals: sandbox });
+    const result = runOracle(module, 0, [], { globals: sandbox });
     expect(isPromise(result)).toBe(false);
     expect(sandbox.out).toBe(1);
   });
@@ -382,7 +338,12 @@ describe('INV-T2: try/catch/finally across mesh boundaries', () => {
   }
 
   it('actually crosses more than one mesh node in the boundary fixtures', () => {
-    const program = compileMeshModule(lower(T2_CASES[0]!.code), MESH);
+    const program = runRegisterPipeline(lower(T2_CASES[0]!.code), V2_RECIPE, {
+      seed: 1,
+      nodeCount: 3,
+      slotPermutation: true,
+      engines: true,
+    }).compilation.program;
     expect(program.functions.some((fn) => (fn.nodes?.length ?? 1) > 1)).toBe(true);
   });
 });

@@ -1,7 +1,9 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileMeshModule, compileModule } from '../src/backends/register.js';
+import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { lowerProgram } from '../src/ir/lower.js';
+import { runOracle } from '../src/ir/oracle.js';
+import type { ModuleIR } from '../src/ir/types.js';
 import { Op } from '../src/isa/spec.js';
 import { createSeededPrng } from '../src/mutation/prng.js';
 import { deriveSubSeed, normalizeSeed } from '../src/mutation/seed.js';
@@ -14,18 +16,25 @@ import {
   unpackProgram,
   xorStream,
 } from '../src/pack/index.js';
-import { emitStandaloneRuntime } from '../src/runtime/emit.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
 import type { VmFunction, VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
-function moduleOf(code: string) {
+function moduleOf(code: string): ModuleIR {
   const parsed = parseSync('pack.mjs', code, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) throw new Error('pack fixture does not parse');
   return lowerProgram(parsed.program, { sourceType: 'module' }).module;
 }
 
-function programOf(code: string): VmProgram {
-  return compileModule(moduleOf(code));
+const RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 1,
+  fuse: true,
+  dynamicSuperops: false,
+};
+
+function programOf(code: string, nodeCount = 1): VmProgram {
+  return runRegisterPipeline(moduleOf(code), RECIPE, { seed: 0, nodeCount }).compilation.program;
 }
 
 function isPromise(value: unknown): value is Promise<unknown> {
@@ -87,8 +96,7 @@ describe('packer primitives', () => {
 describe('program serialization', () => {
   it('round-trips single-node and mesh programs', () => {
     for (const source of SOURCES) {
-      const module = moduleOf(source);
-      for (const program of [compileModule(module), compileMeshModule(module)]) {
+      for (const program of [programOf(source, 1), programOf(source, 2)]) {
         const packed = packProgram(program, { seed: 7 });
         expect(unpackProgram(packed)).toEqual(program);
       }
@@ -157,12 +165,14 @@ describe('program serialization', () => {
 
 describe('packed standalone runtime', () => {
   for (const source of SOURCES) {
-    it(`matches runVm: ${source.slice(0, 32)}`, async () => {
+    it(`matches the IR oracle: ${source.slice(0, 32)}`, async () => {
+      const module = moduleOf(source);
       const program = programOf(source);
       const packed = packProgram(program, { seed: 0x5eed });
-      const code = emitStandaloneRuntime(program, {
+      const code = emitRegisterRuntime(program, {
         runtimeFnName: '__pack_run',
         packed,
+        seed: 0,
       });
       const factory = new Function(`${code}\nreturn __pack_run;`) as () => (
         id: number,
@@ -172,18 +182,18 @@ describe('packed standalone runtime', () => {
       ) => unknown;
       const run = factory();
 
-      const vmSandbox = Object.create(globalThis) as Record<string, unknown>;
-      vmSandbox.out = undefined;
-      let vm = runVm(program, 0, [], { globals: vmSandbox });
-      if (isPromise(vm)) vm = await vm;
+      const oracleSandbox = Object.create(globalThis) as Record<string, unknown>;
+      oracleSandbox.out = undefined;
+      let oracle = runOracle(module, 0, [], { globals: oracleSandbox });
+      if (isPromise(oracle)) oracle = await oracle;
 
       const packedSandbox = Object.create(globalThis) as Record<string, unknown>;
       packedSandbox.out = undefined;
       let emitted = run(0, [], undefined, packedSandbox);
       if (isPromise(emitted)) emitted = await emitted;
 
-      expect(emitted).toEqual(vm);
-      expect(packedSandbox.out).toEqual(vmSandbox.out);
+      expect(emitted).toEqual(oracle);
+      expect(packedSandbox.out).toEqual(oracleSandbox.out);
     });
   }
 
@@ -193,10 +203,15 @@ describe('packed standalone runtime', () => {
       (_, index) =>
         `function f${String(index)}(x) { let s = x; for (let j = 0; j < 4; j++) s = (s * 3 + j) | 0; return s; }`,
     ).join('\n');
+    const module = moduleOf(`${many}\nout = f0(1) + f119(2);`);
     const program = programOf(`${many}\nout = f0(1) + f119(2);`);
     const packed = packProgram(program, { seed: 3 });
     expect(packed.compressed).toBe(true);
-    const code = emitStandaloneRuntime(program, { runtimeFnName: '__pack_lzss', packed });
+    const code = emitRegisterRuntime(program, {
+      runtimeFnName: '__pack_lzss',
+      packed,
+      seed: 0,
+    });
     expect(code).toContain('o[o.length - off]');
 
     const factory = new Function(`${code}\nreturn __pack_lzss;`) as () => (
@@ -205,21 +220,22 @@ describe('packed standalone runtime', () => {
       thisValue: unknown,
       env?: unknown,
     ) => unknown;
-    const vmSandbox = Object.create(globalThis) as Record<string, unknown>;
-    vmSandbox.out = undefined;
-    runVm(program, 0, [], { globals: vmSandbox });
+    const oracleSandbox = Object.create(globalThis) as Record<string, unknown>;
+    oracleSandbox.out = undefined;
+    runOracle(module, 0, [], { globals: oracleSandbox });
 
     const packedSandbox = Object.create(globalThis) as Record<string, unknown>;
     packedSandbox.out = undefined;
     factory()(0, [], undefined, packedSandbox);
-    expect(packedSandbox.out).toBe(vmSandbox.out);
+    expect(packedSandbox.out).toBe(oracleSandbox.out);
 
     const tinyProgram = programOf('out = 1 + 2;');
     const tinyPacked = packProgram(tinyProgram, { seed: 3 });
     expect(tinyPacked.compressed).toBe(false);
-    const tinyCode = emitStandaloneRuntime(tinyProgram, {
+    const tinyCode = emitRegisterRuntime(tinyProgram, {
       runtimeFnName: '__pack_plain',
       packed: tinyPacked,
+      seed: 0,
     });
     expect(tinyCode).not.toContain('o[o.length - off]');
   });
@@ -231,10 +247,15 @@ describe('packed standalone runtime', () => {
       `let s = 0; for (let i = 0; i < 4; i++) s += await Promise.resolve(i + 1); out = s;`,
     ];
     for (const source of meshSources) {
-      const program = compileMeshModule(moduleOf(source));
+      const module = moduleOf(source);
+      const program = programOf(source, 2);
       expect(program.functions.some((fn) => fn.nodes !== undefined)).toBe(true);
       const packed = packProgram(program, { seed: 9 });
-      const code = emitStandaloneRuntime(program, { runtimeFnName: '__pack_mesh', packed });
+      const code = emitRegisterRuntime(program, {
+        runtimeFnName: '__pack_mesh',
+        packed,
+        seed: 0,
+      });
       const factory = new Function(`${code}\nreturn __pack_mesh;`) as () => (
         id: number,
         args: unknown[],
@@ -242,18 +263,18 @@ describe('packed standalone runtime', () => {
         env?: unknown,
       ) => unknown;
 
-      const vmSandbox = Object.create(globalThis) as Record<string, unknown>;
-      vmSandbox.out = undefined;
-      let vm = runVm(program, 0, [], { globals: vmSandbox });
-      if (isPromise(vm)) vm = await vm;
+      const oracleSandbox = Object.create(globalThis) as Record<string, unknown>;
+      oracleSandbox.out = undefined;
+      let oracle = runOracle(module, 0, [], { globals: oracleSandbox });
+      if (isPromise(oracle)) oracle = await oracle;
 
       const packedSandbox = Object.create(globalThis) as Record<string, unknown>;
       packedSandbox.out = undefined;
       let emitted = factory()(0, [], undefined, packedSandbox);
       if (isPromise(emitted)) emitted = await emitted;
 
-      expect(emitted).toEqual(vm);
-      expect(packedSandbox.out).toEqual(vmSandbox.out);
+      expect(emitted).toEqual(oracle);
+      expect(packedSandbox.out).toEqual(oracleSandbox.out);
     }
   });
 });

@@ -1,9 +1,17 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileModule } from '../src/backends/register.js';
 import { obfuscate } from '../src/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
+
+const RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 1,
+  fuse: true,
+  dynamicSuperops: false,
+};
 
 const FULL_SOURCE = `
   const table = { "__vmify_hidden_key": "__vmify_hidden_value" };
@@ -106,7 +114,11 @@ describe('string and key blinding (M3.1b)', () => {
         preserveParens: false,
       });
       if (parsed.errors.length > 0) throw new Error('fixture does not parse');
-      const program = compileModule(lowerProgram(parsed.program, { sourceType: 'module' }).module);
+      const module = lowerProgram(parsed.program, { sourceType: 'module' }).module;
+      const program = runRegisterPipeline(module, RECIPE, {
+        seed: 7,
+        nodeCount: 1,
+      }).compilation.program;
       const blinded = serializeProgram(program, { seed: 7, stringBlinding: mode });
       expect(Buffer.from(blinded).includes(Buffer.from('__vmify_hidden_key'))).toBe(false);
       const restored = deserializeProgram(blinded);

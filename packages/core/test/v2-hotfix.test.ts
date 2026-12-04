@@ -1,9 +1,10 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileMeshModule, type MeshCompileOptions } from '../src/backends/register.js';
+import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deriveSubSeed } from '../src/mutation/seed.js';
-import { emitStandaloneRuntime } from '../src/runtime/emit.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
 import { sealProgramNodes } from '../src/runtime/pool.js';
 import type { PerCallPolicy, PerCallStats, VmProgram } from '../src/runtime/types.js';
 
@@ -14,17 +15,14 @@ import type { PerCallPolicy, PerCallStats, VmProgram } from '../src/runtime/type
  * 2. `_re`/`_xr` both popped the frame stack, so epoch cleanup never ran twice.
  */
 
-const MESH: MeshCompileOptions = {
+const RECIPE: PipelineRecipe = {
+  version: 'v2',
   nodeCount: 1,
-  archetypes: false,
+  fuse: true,
+  dynamicSuperops: false,
+  slotPermutation: true,
   engines: true,
-  pi: true,
-  integrity: true,
-  seed: 1,
 };
-
-/** A loop plus trailing code gives the partitioner two regions to seal. */
-const SEALED_MESH: MeshCompileOptions = { ...MESH, nodeCount: 4 };
 
 const POLICY: PerCallPolicy = {
   epochKey: deriveSubSeed(1, 'percall'),
@@ -55,9 +53,19 @@ interface EmittedRunner {
   perCallStats: () => PerCallStats;
 }
 
+function compile(code: string, nodeCount = 1): VmProgram {
+  return runRegisterPipeline(lower(code), { ...RECIPE, nodeCount }, {
+    seed: 1,
+    nodeCount,
+    slotPermutation: true,
+    engines: true,
+  }).compilation.program;
+}
+
 function emit(program: VmProgram, mergedHandlers: boolean): EmittedRunner {
-  const code = emitStandaloneRuntime(program, {
+  const code = emitRegisterRuntime(program, {
     runtimeFnName: '__v2_hotfix_run',
+    seed: 1,
     stringBlinding: POLICY.mode,
     perCall: POLICY,
     mergedHandlers,
@@ -75,7 +83,7 @@ describe('v2 hotfix safety net (V2-0)', () => {
       }
       out = f();
     `;
-    const runner = emit(compileMeshModule(lower(code), MESH), true);
+    const runner = emit(compile(code), true);
     const globals = makeSandbox();
     globals.shared = '-omega';
     globals.other = 1;
@@ -97,7 +105,7 @@ describe('v2 hotfix safety net (V2-0)', () => {
       }
       boom(3);
     `;
-    const program = sealProgramNodes(compileMeshModule(lower(code), SEALED_MESH));
+    const program = sealProgramNodes(compile(code, 4));
     expect(hasSealedNode(program)).toBe(true);
     const runner = emit(program, false);
 
@@ -114,7 +122,7 @@ describe('v2 hotfix safety net (V2-0)', () => {
       }
       boom();
     `;
-    const runner = emit(compileMeshModule(lower(code), MESH), false);
+    const runner = emit(compile(code), false);
 
     expect(() => runner(0, [], undefined, makeSandbox())).toThrow('plain-boom');
     expect(runner.perCallStats().refCount).toBe(0);
@@ -131,7 +139,7 @@ describe('v2 hotfix safety net (V2-0)', () => {
       }
       __done = boom(4);
     `;
-    const program = sealProgramNodes(compileMeshModule(lower(code), SEALED_MESH));
+    const program = sealProgramNodes(compile(code, 4));
     expect(hasSealedNode(program)).toBe(true);
     const runner = emit(program, false);
     const globals = makeSandbox();

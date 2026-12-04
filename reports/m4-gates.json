@@ -8,16 +8,16 @@
         {
           "preset": "fast",
           "kernel": "k-int-hash",
-          "medianMs": 98.50799999999981,
-          "nsPerOp": 20.522427316403213,
+          "medianMs": 31.217599999999948,
+          "nsPerOp": 6.503643632928789,
           "instructions": 4800017,
           "checksum": 1147287307
         },
         {
           "preset": "fast",
           "kernel": "k-array-scan",
-          "medianMs": 63.05499999999938,
-          "nsPerOp": 19.108096887490685,
+          "medianMs": 27.22510000000011,
+          "nsPerOp": 8.250255309993337,
           "instructions": 3299910,
           "checksum": 785788092
         }
@@ -90,24 +90,24 @@
         {
           "preset": "balanced",
           "kernel": "k-int-hash",
-          "medianMs": 125.8648000000012,
-          "nsPerOp": 31.466058402737485,
+          "medianMs": 56.503000000000156,
+          "nsPerOp": 14.125686434411085,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "balanced",
           "kernel": "k-array-scan",
-          "medianMs": 70.99729999999909,
-          "nsPerOp": 23.666468771906597,
+          "medianMs": 40.05510000000049,
+          "nsPerOp": 13.352096112184826,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 34553,
-        "minifiedBytes": 18564,
-        "minGzipBytes": 8596,
+        "rawBytes": 34558,
+        "minifiedBytes": 18568,
+        "minGzipBytes": 8597,
         "ciCapBytes": 10240,
         "docCapBytes": 12288,
         "ok": true
@@ -181,23 +181,23 @@
         {
           "preset": "hardened",
           "kernel": "k-int-hash",
-          "medianMs": 150.15439999999944,
-          "nsPerOp": 37.53843107706001,
+          "medianMs": 59.07300000000032,
+          "nsPerOp": 14.768183543174136,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "hardened",
           "kernel": "k-array-scan",
-          "medianMs": 124.73380000000179,
-          "nsPerOp": 41.579166848617106,
+          "medianMs": 33.453300000001036,
+          "nsPerOp": 11.15143082578151,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 42573,
-        "minifiedBytes": 24136,
+        "rawBytes": 42578,
+        "minifiedBytes": 24134,
         "minGzipBytes": 11868,
         "ciCapBytes": 20480,
         "docCapBytes": 20480,

@@ -1,8 +1,9 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
-import { compileModule } from '../src/backends/register.js';
 import { lowerProgram } from '../src/ir/lower.js';
-import { runtime } from '../src/index.js';
+import { runOracle } from '../src/ir/oracle.js';
+import type { PipelineRecipe } from '../src/pipeline/presets.js';
+import { runRegisterPipeline } from '../src/pipeline/register.js';
 
 /**
  * Differential harness: the same snippet runs natively and through the VM, and
@@ -41,7 +42,7 @@ function vmOutcome(code: string): Outcome {
     const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
     if (parsed.errors.length > 0) throw new Error('fixture does not parse');
     const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-    runtime.runVm(compileModule(module), 0, [], { globals: sandbox });
+    runOracle(module, 0, [], { globals: sandbox });
     return { value: sandbox.out, threw: null };
   } catch (error) {
     return { value: undefined, threw: errorName(error) };
@@ -1296,10 +1297,17 @@ describe('differential: native vs lowered VM', () => {
   }
 });
 
-function compileOf(code: string): runtime.VmProgram {
+const RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 1,
+  fuse: true,
+  dynamicSuperops: false,
+};
+
+function compileOf(code: string) {
   const parsed = parseSync('case.mjs', code, { sourceType: 'module', preserveParens: false });
   const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-  return compileModule(module);
+  return runRegisterPipeline(module, RECIPE, { seed: 0, nodeCount: 1 }).compilation.program;
 }
 
 describe('differential: compilation determinism', () => {

@@ -6,8 +6,8 @@ import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { analyzeProgram } from '../src/runtime/analysis.js';
 import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
+import { runOracle } from '../src/ir/oracle.js';
 import type { VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 import { runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 
@@ -127,19 +127,14 @@ describe('register boundary entanglement (V2-5b)', () => {
     expect(countOp(entangled.compilation.program, Op.ADD_I32)).toBe(0);
   });
 
-  it('keeps logical, physical and emitted execution equal', async () => {
+  it('keeps logical and emitted execution equal', async () => {
     const { compilation, plans } = compile(true);
     const program = compilation.program;
-    const expected = runVm(program, 0, [], { chaosPlans: plans });
+    const expected = runOracle(MODULE, 0, []);
     expect(expected).toBe(12);
 
     const maps = buildEngineMaps(SEED);
     const physical = remapProgramOpcodes(program, maps);
-    const physicalValue = runVm(physical, 0, [], {
-      chaosPlans: plans,
-      engineMaps: maps.map((map) => map.dec),
-    });
-    expect(physicalValue).toBe(expected);
 
     const source = emitRegisterRuntime(physical, {
       runtimeFnName: '__run',

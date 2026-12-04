@@ -1,8 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { UnsupportedSyntaxError, lowerProgram } from '../src/ir/lower.js';
-import { compileModule } from '../src/backends/register.js';
-import { runtime } from '../src/index.js';
+import { runOracle } from '../src/ir/oracle.js';
 
 /**
  * The entry function returns `undefined`, so lowered code reports results by
@@ -17,8 +16,7 @@ function evaluate(code: string): { globals: Record<string, unknown>; error: unkn
   }
   try {
     const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-    const program = compileModule(module);
-    runtime.runVm(program, 0, [], { globals });
+    runOracle(module, 0, [], { globals });
     return { globals, error: undefined };
   } catch (error) {
     return { globals, error };

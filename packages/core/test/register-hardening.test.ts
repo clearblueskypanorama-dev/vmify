@@ -13,8 +13,8 @@ import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/regi
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import { computeDigestChain } from '../src/runtime/integrity.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from '../src/runtime/pool.js';
+import { runOracle } from '../src/ir/oracle.js';
 import type { ChaosEngineId, VmProgram } from '../src/runtime/types.js';
-import { runVm } from '../src/runtime/vm.js';
 
 const SEED = 19;
 const ENGINES: readonly ChaosEngineId[] = [0, 1, 3];
@@ -47,7 +47,8 @@ function lower(code: string): ModuleIR {
 }
 
 function compile(code: string) {
-  const pipeline = runRegisterPipeline(lower(code), RECIPE, {
+  const module = lower(code);
+  const pipeline = runRegisterPipeline(module, RECIPE, {
     seed: SEED,
     nodeCount: 3,
     slotPermutation: true,
@@ -67,7 +68,7 @@ function compile(code: string) {
   const maps = buildEngineMaps(SEED);
   const physical = remapProgramOpcodes(logical, maps);
   const sealed = sealProgramNodes(physical);
-  return { physical, sealed, analysis, maps };
+  return { module, physical, sealed, analysis, maps };
 }
 
 function withIntegrity(program: VmProgram): VmProgram {
@@ -129,27 +130,24 @@ describe('register integrity, seal and node pool (V2-4d-2)', () => {
     ['sync loop', SYNC_SOURCE],
     ['exception unwind', THROW_SOURCE],
   ] as const) {
-    it(`matches the VM for sealed literal and packed ${name}`, async () => {
-      const { sealed, analysis, maps } = compile(source);
-      const vmBox = sandbox();
-      const vmValue = await runVm(sealed, 0, [], {
-        globals: vmBox,
-        engineMaps: maps.map((map) => map.dec),
-      });
+    it(`matches the oracle for sealed literal and packed ${name}`, async () => {
+      const { module, sealed, analysis, maps } = compile(source);
+      const oracleBox = sandbox();
+      const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
       await flush();
 
       const literalSocket = sandbox();
       const literal = runtimeOf(emit(sealed, analysis, maps));
-      expect(await literal(0, [], undefined, literalSocket)).toBe(vmValue);
-      expect(literalSocket.out).toBe(vmBox.out);
+      expect(await literal(0, [], undefined, literalSocket)).toBe(oracleValue);
+      expect(literalSocket.out).toBe(oracleBox.out);
 
       const packedProgram = packProgram(sealed, { seed: SEED, stringBlinding: 'wtf8' });
       const packedSocket = sandbox();
       const packed = runtimeOf(
         emit(sealed, analysis, maps, { packed: packedProgram, stringBlinding: 'wtf8' }),
       );
-      expect(await packed(0, [], undefined, packedSocket)).toBe(vmValue);
-      expect(packedSocket.out).toBe(vmBox.out);
+      expect(await packed(0, [], undefined, packedSocket)).toBe(oracleValue);
+      expect(packedSocket.out).toBe(oracleBox.out);
     });
   }
 

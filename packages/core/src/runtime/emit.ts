@@ -18,6 +18,11 @@ import {
 import { emitFiberSupport } from './emit/fiber.js';
 import { emitPerCallSupport } from './emit/percall.js';
 import { emitIntegritySupport } from './emit/integrity.js';
+import {
+  emitSynthesisSupport,
+  hasSynthesisTarget,
+  type SynthesisOptions,
+} from './emit/synthesis.js';
 import { emitPrelude } from './emit/prelude.js';
 import { emitNodePoolSupport } from './emit/pool.js';
 import { serializeFunction } from './emit/serialize.js';
@@ -27,7 +32,14 @@ import type { MbaOptions } from './emit/mba.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
-import type { ChaosEngineId, AsyncHopPolicy, FiberPolicy, PerCallPolicy, VmProgram } from './types.js';
+import type {
+  ChaosEngineId,
+  AsyncHopPolicy,
+  FiberPolicy,
+  PerCallPolicy,
+  TamperPolicy,
+  VmProgram,
+} from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
@@ -69,6 +81,10 @@ export interface EmitRuntimeOptions {
   fiber?: FiberPolicy;
   /** Per-call string decode (`M4.4`). Requires string blinding. */
   perCall?: PerCallPolicy;
+  /** Lv.2 handler synthesis (`M4.5`); off keeps the output CSP-safe. */
+  runtimeSynthesis?: boolean;
+  /** `INV-C1` mismatch response (`M4.5`). Default: `passive`. */
+  tamper?: TamperPolicy;
 }
 
 /**
@@ -118,6 +134,10 @@ export function emitStandaloneRuntime(
       : undefined;
   const mba: MbaOptions | undefined =
     options.handlerMba === true ? { enabled: true, seed: options.seed ?? 0 } : undefined;
+  const synthesis: SynthesisOptions | undefined =
+    options.runtimeSynthesis === true && hasSynthesisTarget(used)
+      ? { seed: options.seed ?? 0, ...(mba === undefined ? {} : { mba }) }
+      : undefined;
   const engines = collectEngineCases(
     program,
     features,
@@ -130,6 +150,7 @@ export function emitStandaloneRuntime(
     hops,
     fiber,
     perCall,
+    synthesis,
   );
 
   const lines: string[] = [];
@@ -192,7 +213,8 @@ export function emitStandaloneRuntime(
       ...emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),
     );
   }
-  lines.push(...emitIntegritySupport(features));
+  lines.push(...emitIntegritySupport(features, options.tamper));
+  if (synthesis !== undefined) lines.push(...emitSynthesisSupport(synthesis));
   lines.push(...emitPrelude(features, options.envBridge === true, perCall !== undefined));
   lines.push(
     ...emitFrame(
@@ -200,7 +222,15 @@ export function emitStandaloneRuntime(
       engines === undefined
         ? {
             cases: [
-              ...buildOpcodeCases(used, features, mba, hops, fiber, perCall !== undefined),
+              ...buildOpcodeCases(
+                used,
+                features,
+                mba,
+                hops,
+                fiber,
+                perCall !== undefined,
+                synthesis,
+              ),
               ...buildSuperopArms(superops, used),
             ],
             ...(hops === undefined ? {} : { hops }),
@@ -216,7 +246,7 @@ export function emitStandaloneRuntime(
     ),
   );
   lines.push(...emitAsyncSupport(features, hops, perCall));
-  lines.push(...emitEntryPoint(features, hops, fiber, perCall));
+  lines.push(...emitEntryPoint(features, hops, fiber, perCall, synthesis));
   lines.push('})();');
 
   return lines.join('\n');
@@ -242,10 +272,11 @@ function collectEngineCases(
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
   perCall?: PerCallPolicy,
+  synthesis?: SynthesisOptions,
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
   const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
-  const bodies = buildOpcodeArmMap(features, mba, hops, fiber, perCall !== undefined);
+  const bodies = buildOpcodeArmMap(features, mba, hops, fiber, perCall !== undefined, synthesis);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([id, opcodes]) => {

@@ -53,32 +53,17 @@ export interface ObfuscateOptions {
    * Compatibility alias for `profile.perCallDecode`; conflicts are rejected.
    */
   perCallDecode?: boolean;
-  /** Lv.2 `new Function` handler synthesis (`M4.5`, `D36`, opt-in). Not wired yet. */
+  /** Lv.2 `new Function` handler synthesis (`M4.5`, `D36`, opt-in). */
   runtimeSynthesis?: boolean;
-  /** Allow an async hop before the first `await` (`M4.5`, `D37`, opt-in). Not wired yet. */
+  /** Allow an async hop before the first `await` (`M4.5`, `D37`, opt-in). */
   allowPreludeHop?: boolean;
-  /** Trap response on tamper (`M4.5`, `D37`, opt-in). Not wired yet. */
+  /** Trap response on tamper (`M4.5`, `D37`, opt-in). Alias for `profile.tamperResponse: 'trap'`. */
   aggressiveTrap?: boolean;
-  /** Silent result degradation on tamper (`M4.5`, `D37`, opt-in). Not wired yet. */
+  /** Silent result degradation on tamper (`M4.5`, `D37`, opt-in). Alias for `profile.tamperResponse: 'degrade'`. */
   degradeOnTamper?: boolean;
 }
 
-/** Options that are declared but not wired. Enabling one must not be silent. */
-const UNIMPLEMENTED_OPTIONS = [
-  'runtimeSynthesis',
-  'allowPreludeHop',
-  'aggressiveTrap',
-  'degradeOnTamper',
-] as const satisfies readonly (keyof ObfuscateOptions)[];
-
-/**
- * Rejects hardening knobs the compiler does not implement yet. Silently
- * ignoring one would let a caller believe protection is active.
- *
- * Phase 4 (`ADR-0008`, `M4.0`) keeps these rejected until their milestone
- * wires behavior: `runtimeSynthesis`/`allowPreludeHop`/`aggressiveTrap`/
- * `degradeOnTamper` `M4.5`.
- */
+/** Top-level booleans that mirror the same-named `profile` field (`D37`). */
 const PROFILE_BOOLEAN_ALIASES = [
   'fiberInterleaving',
   'perCallDecode',
@@ -125,12 +110,6 @@ export function assertSupportedOptions(options: ObfuscateOptions): void {
       }
     }
   }
-  const requested = UNIMPLEMENTED_OPTIONS.filter((name) => options[name] === true);
-  if (requested.length === 0) return;
-  const list = requested.map((name) => `"${name}"`).join(', ');
-  throw new Error(
-    `vmify: ${list} ${requested.length === 1 ? 'is' : 'are'} not implemented yet; remove the option until its milestone lands`,
-  );
 }
 
 /**
@@ -143,15 +122,29 @@ export function profileOverrideOf(
   options: ObfuscateOptions,
   preset: ObfuscatePreset,
 ): MeshProfileOverride | undefined {
-  const fiber = options.fiberInterleaving;
-  const perCall = options.perCallDecode;
-  const fiberActive = fiber !== undefined && !(preset === 'fast' && fiber === false);
-  const perCallActive = perCall !== undefined && !(preset === 'fast' && perCall === false);
-  if (!fiberActive && !perCallActive) return options.profile;
+  const aliases: Partial<
+    Record<'fiberInterleaving' | 'perCallDecode' | 'runtimeSynthesis' | 'allowPreludeHop', boolean>
+  > = {};
+  let active = false;
+  for (const name of PROFILE_BOOLEAN_ALIASES) {
+    const value = options[name];
+    if (value === undefined) continue;
+    if (preset === 'fast' && value === false) continue;
+    aliases[name] = value;
+    active = true;
+  }
+  const tamper =
+    options.aggressiveTrap === true
+      ? 'trap'
+      : options.degradeOnTamper === true
+        ? 'degrade'
+        : undefined;
+  if (tamper !== undefined) active = true;
+  if (!active) return options.profile;
   return {
     ...(options.profile ?? {}),
-    ...(fiberActive ? { fiberInterleaving: fiber! } : {}),
-    ...(perCallActive ? { perCallDecode: perCall! } : {}),
+    ...aliases,
+    ...(tamper === undefined ? {} : { tamperResponse: tamper }),
   };
 }
 

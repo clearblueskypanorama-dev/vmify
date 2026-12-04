@@ -51,6 +51,13 @@ export interface SynthesizeOptions {
   nodeCount?: number;
   /** Declarative synthesis override; rejected for `preset: 'fast'`. */
   profile?: MeshProfileOverride;
+  /** Compatibility aliases normalized into `profile` (`D37`). */
+  fiberInterleaving?: boolean;
+  perCallDecode?: boolean;
+  runtimeSynthesis?: boolean;
+  allowPreludeHop?: boolean;
+  aggressiveTrap?: boolean;
+  degradeOnTamper?: boolean;
 }
 
 /** JSON-safe constant; numbers are strings so NaN/Infinity/-0 survive. */
@@ -472,7 +479,13 @@ function emitRuntime(
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
     ...(profile.asyncMeshHopping
-      ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+      ? {
+          asyncHops: {
+            budget: profile.asyncHopBudget,
+            seed,
+            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+          },
+        }
       : {}),
     ...(profile.fiberInterleaving
       ? {
@@ -491,6 +504,8 @@ function emitRuntime(
           },
         }
       : {}),
+    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
+    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     seed,
   });
 }

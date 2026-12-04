@@ -338,11 +338,19 @@ export function measurePresetVm(
   );
   const program = compilePresetProgram(HOT_SOURCE, preset, seed, { profile, chaosPlans });
   const hopOptions = profile.asyncMeshHopping
-    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    ? {
+        asyncHops: {
+          budget: profile.asyncHopBudget,
+          seed,
+          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+        },
+      }
     : {};
   const fiberOptions = profile.fiberInterleaving
     ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
     : {};
+  const tamperOptions =
+    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
   const computeId = 1;
   const scanId = 2;
   const data = createArrayScanInput(iterations);
@@ -365,6 +373,7 @@ export function measurePresetVm(
         chaosPlans,
         ...hopOptions,
         ...fiberOptions,
+        ...tamperOptions,
         ...(withCounters ? { counters } : {}),
       });
     const timingRun = run(false);

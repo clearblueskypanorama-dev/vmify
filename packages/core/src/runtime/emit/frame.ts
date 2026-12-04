@@ -1,5 +1,6 @@
 import type { RuntimeFeatures } from '../features.js';
 import type { AsyncHopPolicy, FiberPolicy, PerCallPolicy } from '../types.js';
+import type { SynthesisOptions } from './synthesis.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {
@@ -242,9 +243,10 @@ export function emitEntryPoint(
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
   perCall?: PerCallPolicy,
+  synthesis?: SynthesisOptions,
 ): string[] {
   const lines: string[] = [];
-  const wrapped = fiber !== undefined || perCall !== undefined;
+  const wrapped = fiber !== undefined || perCall !== undefined || synthesis !== undefined;
   lines.push(wrapped ? '  const _R = (id, a, tv, env) => {' : '  return (id, a, tv, env) => {');
   lines.push(`    const ctx = { env${hops === undefined ? '' : ', hop: _HOP'} };`);
   lines.push('    const args = a ? Array.from(a) : [];');
@@ -285,6 +287,9 @@ export function emitEntryPoint(
     lines.push(
       '  _R.perCallStats = () => ({ calls: _PS.calls, decodes: _PS.decodes, bytes: _PS.bytes, refCount: _EP.n, activeLuts: _EP.l.length, wipes: _PS.wipes });',
     );
+  }
+  if (synthesis !== undefined) {
+    lines.push('  _R.synthesisMode = () => _sy.m;');
   }
   if (wrapped) lines.push('  return _R;');
   return lines;

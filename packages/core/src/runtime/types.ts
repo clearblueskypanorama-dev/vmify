@@ -181,13 +181,23 @@ export interface VmRunOptions {
   perCall?: PerCallPolicy;
   /** Live per-call diagnostics (`M4.4`). */
   perCallStats?: PerCallStats;
+  /** `INV-C1` response tier (`M4.5`). Default: `passive`. */
+  tamper?: TamperPolicy;
 }
 
 /** Deterministic async mesh handoff policy (`M4.2`, `ADR-0008` `D33`). */
 export interface AsyncHopPolicy {
   readonly budget: number;
   readonly seed: number;
+  /** Permit a hop before the first `AWAIT` (`M4.5`, opt-in). */
+  readonly allowPrelude?: boolean;
 }
+
+/** `INV-C1` mismatch response (`M4.5`, `ADR-0008` `D37`). */
+export type TamperPolicy = 'passive' | 'degrade' | 'trap';
+
+/** Runtime diagnostic for Lv.2 handler synthesis (`M4.5`). */
+export type SynthesisMode = 'synthesized' | 'fallback-static';
 
 /** Sync cooperative fiber policy (`M4.3`, `ADR-0008` `D32`). */
 export interface FiberPolicy {
@@ -385,6 +395,8 @@ export interface RuntimeContext {
   perCall?: PerCallPolicy;
   /** Live per-call diagnostics (`M4.4`). */
   perCallStats?: PerCallStats;
+  /** `INV-C1` response tier (`M4.5`); absent means `passive`. */
+  tamper?: TamperPolicy;
   /** Epoch lifetime shared by frames of this runtime (`M4.4`). */
   epoch?: EpochState;
 }

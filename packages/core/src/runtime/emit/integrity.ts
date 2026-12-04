@@ -1,13 +1,18 @@
 import type { RuntimeFeatures } from '../features.js';
+import type { TamperPolicy } from '../types.js';
 
 /**
  * Emits the `INV-C1` verifier (`_vf`) for mesh programs. The digest formula
  * mirrors `runtime/integrity.ts`; keep both in step when the chain changes.
  *
  * `hasChaos` gates the edge-table fold so a program without chaos ships the
- * smaller node-only verifier.
+ * smaller node-only verifier. `tamper` selects the mismatch branch: `passive`
+ * throws, `degrade` ignores the mismatch, and `trap` runs `debugger` first.
  */
-export function emitIntegritySupport(features: RuntimeFeatures): string[] {
+export function emitIntegritySupport(
+  features: RuntimeFeatures,
+  tamper: TamperPolicy = 'passive',
+): string[] {
   if (!features.hasIntegrity) return [];
 
   const lines: string[] = [
@@ -48,9 +53,19 @@ export function emitIntegritySupport(features: RuntimeFeatures): string[] {
   lines.push(
     '      if (y !== void 0) for (let i = 0; i < y.length; i++) h = Math.imul((h ^ y[i]) >>> 0, 16777619) >>> 0;',
   );
-  lines.push(
-    '      if (nd.d !== void 0 && nd.d !== h) throw new RangeError("vmify: mesh node integrity check failed");',
-  );
+  if (tamper === 'degrade') {
+    // Mismatch is ignored by policy; keep computing so the runtime shape stays
+    // identical to the other tiers.
+    lines.push('      if (nd.d !== void 0 && nd.d !== h) { /* degrade: continue */ }');
+  } else if (tamper === 'trap') {
+    lines.push(
+      '      if (nd.d !== void 0 && nd.d !== h) { debugger; throw new RangeError("vmify: mesh node integrity check failed"); }',
+    );
+  } else {
+    lines.push(
+      '      if (nd.d !== void 0 && nd.d !== h) throw new RangeError("vmify: mesh node integrity check failed");',
+    );
+  }
   lines.push('    }');
   lines.push('    _V[id] = 1;');
   lines.push('  };');

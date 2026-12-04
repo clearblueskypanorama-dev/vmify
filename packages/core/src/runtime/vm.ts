@@ -47,6 +47,7 @@ import {
   type SlotFile,
   type SlotKind,
   type SuspendRecord,
+  type TamperPolicy,
   type VmBlockStart,
   type VmClassInstance,
   type VmClosure,
@@ -82,6 +83,7 @@ export {
   type PerCallStats,
   type SlotFile,
   type SlotKind,
+  type TamperPolicy,
   type VmBlockStart,
   type VmClosure,
   type VmClosureMeta,
@@ -135,7 +137,7 @@ function invokeClosure(
   thisArg: unknown,
 ): unknown {
   const context = meta.context;
-  verifyProgramIntegrity(context.program);
+  verifyProgramIntegrity(context.program, context.tamper);
   const fn = context.program.functions[meta.fnId];
   if (fn === undefined) {
     throw new RangeError(`Unknown function id ${String(meta.fnId)}`);
@@ -188,7 +190,7 @@ export function runVm(
   ) {
     throw new RangeError('runVm requires chaosPlans for chaos engine 4');
   }
-  verifyProgramIntegrity(program);
+  verifyProgramIntegrity(program, options.tamper);
   const pool =
     options.pool ??
     (programHasSealedNodes(program) ? new NodePool(program) : undefined);
@@ -217,6 +219,7 @@ export function runVm(
             ? {}
             : { perCallStats: options.perCallStats }),
         }),
+    ...(options.tamper === undefined ? {} : { tamper: options.tamper }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -357,7 +360,8 @@ function canHop(
 ): boolean {
   const policy = context.asyncHops;
   if (policy === undefined || execution.capability === null) return false;
-  if (frame.fn.isAsync !== true || frame.awaited !== true) return false;
+  if (frame.fn.isAsync !== true) return false;
+  if (frame.awaited !== true && policy.allowPrelude !== true) return false;
   if ((frame.hops ?? 0) >= policy.budget) return false;
   if (targetNode === frame.nodeIndex || targetNode < 0 || targetNode >= 32) return false;
   return (((frame.visitedNodes ?? 1) >>> targetNode) & 1) === 0;

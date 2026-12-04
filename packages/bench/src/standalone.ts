@@ -70,7 +70,13 @@ export function standaloneBundle(
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(profile.keyBlinding ? { stringBlinding: profile.keyBlindingMode } : {}),
     ...(profile.asyncMeshHopping
-      ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+      ? {
+          asyncHops: {
+            budget: profile.asyncHopBudget,
+            seed,
+            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+          },
+        }
       : {}),
     ...(profile.fiberInterleaving
       ? {
@@ -81,6 +87,8 @@ export function standaloneBundle(
           },
         }
       : {}),
+    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
+    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
   });
   return `${code}\nexport { __vmify_run };`;
 }
@@ -105,17 +113,26 @@ export function measureStandalonePreset(
   });
   const data = createArrayScanInput(iterations);
   const hopOptions = profile.asyncMeshHopping
-    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    ? {
+        asyncHops: {
+          budget: profile.asyncHopBudget,
+          seed,
+          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+        },
+      }
     : {};
   const fiberOptions = profile.fiberInterleaving
     ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
     : {};
+  const tamperOptions =
+    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
   const hashCounters = new Uint32Array(256);
   const hashExpected = runtime.runVm(program, 1, [iterations, 0x811c9dc5], {
     counters: hashCounters,
     chaosPlans,
     ...hopOptions,
     ...fiberOptions,
+    ...tamperOptions,
   });
   const scanCounters = new Uint32Array(256);
   const scanExpected = runtime.runVm(program, 2, [data], {
@@ -123,6 +140,7 @@ export function measureStandalonePreset(
     chaosPlans,
     ...hopOptions,
     ...fiberOptions,
+    ...tamperOptions,
   });
   const expected = new Map<string, { checksum: unknown; instructions: number }>([
     [
@@ -209,11 +227,19 @@ export function measureStandalonePair(
     dynamicSuperops: profile.dynamicSuperops,
   });
   const hopOptions = profile.asyncMeshHopping
-    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    ? {
+        asyncHops: {
+          budget: profile.asyncHopBudget,
+          seed,
+          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+        },
+      }
     : {};
   const fiberOptions = profile.fiberInterleaving
     ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
     : {};
+  const tamperOptions =
+    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
   const expected = new Map<string, unknown>([
     [
       'k-int-hash',
@@ -221,6 +247,7 @@ export function measureStandalonePair(
         chaosPlans,
         ...hopOptions,
         ...fiberOptions,
+        ...tamperOptions,
       }),
     ],
     [
@@ -229,6 +256,7 @@ export function measureStandalonePair(
         chaosPlans,
         ...hopOptions,
         ...fiberOptions,
+        ...tamperOptions,
       }),
     ],
   ]);

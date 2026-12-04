@@ -1,7 +1,7 @@
 import type { ObfuscatePreset } from '../options.js';
 import type { StringBlindingMode } from '../pack/blind.js';
 import { chaosEngineByName } from '../runtime/chaos/registry.js';
-import type { ChaosEngineName } from '../runtime/types.js';
+import type { ChaosEngineName, TamperPolicy } from '../runtime/types.js';
 import { DEFAULT_CHAOS_BUDGET_BYTES } from './chaos.js';
 
 /**
@@ -22,7 +22,7 @@ export interface MeshChaosProfile {
 }
 
 /** Tamper response tier (`docs/adr/0008-phase4-async-fiber-and-opt-in-hardening.md`, `D37`); `passive` is the default. */
-export type TamperResponse = 'passive' | 'degrade' | 'trap';
+export type TamperResponse = TamperPolicy;
 
 export interface MeshProfile {
   readonly engines: boolean;
@@ -187,14 +187,6 @@ const BOOLEAN_FIELDS = [
   'allowPreludeHop',
 ] as const;
 
-type BooleanProfileField = (typeof BOOLEAN_FIELDS)[number];
-
-/** Phase 4 fields that stay rejected until their milestone supplies behavior. */
-const PHASE4_UNIMPLEMENTED: readonly (readonly [BooleanProfileField, string])[] = [
-  ['runtimeSynthesis', 'M4.5'],
-  ['allowPreludeHop', 'M4.5'],
-];
-
 export function resolveMeshProfile(
   preset: ObfuscatePreset,
   override?: MeshProfileOverride,
@@ -347,16 +339,6 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   if (profile.allowPreludeHop && !profile.asyncMeshHopping) {
     throw new RangeError(
       'profile.allowPreludeHop: true requires profile.asyncMeshHopping: true',
-    );
-  }
-  for (const [field, milestone] of PHASE4_UNIMPLEMENTED) {
-    if (profile[field]) {
-      throw new RangeError(`profile.${field}: true is not implemented until ${milestone}`);
-    }
-  }
-  if (profile.tamperResponse !== 'passive') {
-    throw new RangeError(
-      `profile.tamperResponse: "${profile.tamperResponse}" is not implemented until M4.5`,
     );
   }
 

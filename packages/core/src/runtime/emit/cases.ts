@@ -2,6 +2,7 @@ import { Op } from '../../isa/spec.js';
 import type { AsyncHopPolicy, FiberPolicy } from '../types.js';
 import type { RuntimeFeatures } from '../features.js';
 import { int32Expression, type MbaOptions } from './mba.js';
+import { synthesisCall, type SynthesisOptions } from './synthesis.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 /** Records one handler body; the caller chooses the physical `case` label. */
@@ -17,34 +18,30 @@ const RELOAD = 'c = f.c; k = f.k;';
 const constAt = (perCall: boolean | undefined, index: string): string =>
   perCall === true ? `_ck(f, ${index})` : `k[${index}]`;
 
-function emitArithmetic(add: Add, mba?: MbaOptions, perCall?: boolean): void {
+function emitArithmetic(
+  add: Add,
+  mba?: MbaOptions,
+  perCall?: boolean,
+  synthesis?: SynthesisOptions,
+): void {
   const left = 's[c[pc+2]]';
   const right = 's[c[pc+3]]';
   const mbaOn = mba?.enabled === true;
+  const int32Arm = (op: number): string => {
+    const call = synthesisCall(synthesis, op, left, right);
+    if (call !== undefined) return `s[c[pc+1]] = ${call}; pc += 4;`;
+    if (!mbaOn) return `s[c[pc+1]] = ${int32Expression(op, left, right)!}; pc += 4;`;
+    return `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(op, '_x', '_y', mba)!}; pc += 4;`;
+  };
   add(Op.CONST, `s[c[pc+1]] = ${constAt(perCall, 'c[pc+2]')}; pc += 3;`);
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
-  add(
-    Op.ADD_I32,
-    mbaOn
-      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.ADD_I32, '_x', '_y', mba)!}; pc += 4;`
-      : `s[c[pc+1]] = ${int32Expression(Op.ADD_I32, left, right)!}; pc += 4;`,
-  );
-  add(
-    Op.SUB_I32,
-    mbaOn
-      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.SUB_I32, '_x', '_y', mba)!}; pc += 4;`
-      : `s[c[pc+1]] = ${int32Expression(Op.SUB_I32, left, right)!}; pc += 4;`,
-  );
+  add(Op.ADD_I32, int32Arm(Op.ADD_I32));
+  add(Op.SUB_I32, int32Arm(Op.SUB_I32));
   add(Op.MUL_I32, 's[c[pc+1]] = (s[c[pc+2]] * s[c[pc+3]]) | 0; pc += 4;');
   add(Op.IMUL32, 's[c[pc+1]] = Math.imul(s[c[pc+2]], s[c[pc+3]]); pc += 4;');
   add(Op.BIT_AND, 's[c[pc+1]] = s[c[pc+2]] & s[c[pc+3]]; pc += 4;');
   add(Op.BIT_OR, 's[c[pc+1]] = s[c[pc+2]] | s[c[pc+3]]; pc += 4;');
-  add(
-    Op.BIT_XOR,
-    mbaOn
-      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, '_x', '_y', mba)!}; pc += 4;`
-      : `s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, left, right)!}; pc += 4;`,
-  );
+  add(Op.BIT_XOR, int32Arm(Op.BIT_XOR));
   add(Op.SHL, 's[c[pc+1]] = s[c[pc+2]] << s[c[pc+3]]; pc += 4;');
   add(Op.SHR, 's[c[pc+1]] = s[c[pc+2]] >> s[c[pc+3]]; pc += 4;');
   add(Op.USHR, 's[c[pc+1]] = s[c[pc+2]] >>> s[c[pc+3]]; pc += 4;');
@@ -65,10 +62,11 @@ function emitControlFlow(
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
   if (features.hasMesh) {
     const remap = slotRemapStatement(features);
+    const awaitGate = hops?.allowPrelude === true ? '' : 'f.aw && ';
     const guard =
       hops === undefined
         ? ''
-        : 'const _hp = ex.cap !== null && f.fn.a && f.aw && f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;';
+        : `const _hp = ex.cap !== null && f.fn.a && ${awaitGate}f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;`;
     const commit =
       hops === undefined
         ? ''
@@ -89,10 +87,11 @@ function emitControlFlow(
     );
   }
   if (features.hasChaos) {
+    const awaitGate = hops?.allowPrelude === true ? '' : 'f.aw && ';
     const guard =
       hops === undefined
         ? ''
-        : 'const _hp = ex.cap !== null && f.fn.a && f.aw && f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;';
+        : `const _hp = ex.cap !== null && f.fn.a && ${awaitGate}f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;`;
     const commit =
       hops === undefined
         ? ''
@@ -393,12 +392,13 @@ export function buildOpcodeArmMap(
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
   perCall?: boolean,
+  synthesis?: SynthesisOptions,
 ): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
     if (!arms.has(opcode)) arms.set(opcode, body);
   };
-  emitArithmetic(add, mba, perCall);
+  emitArithmetic(add, mba, perCall, synthesis);
   emitControlFlow(add, features, hops, fiber);
   emitCalls(add, features);
   emitCells(add);
@@ -421,9 +421,17 @@ export function buildOpcodeCases(
   hops?: AsyncHopPolicy,
   fiber?: FiberPolicy,
   perCall?: boolean,
+  synthesis?: SynthesisOptions,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops, fiber, perCall)) {
+  for (const [opcode, body] of buildOpcodeArmMap(
+    features,
+    mba,
+    hops,
+    fiber,
+    perCall,
+    synthesis,
+  )) {
     if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;

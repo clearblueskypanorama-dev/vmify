@@ -1008,6 +1008,23 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 4. **남은 예외**: 엔진 arm 본문은 hot-loop 최적화 코드라 raw로 유지한다. JsAst 재작성은 별도 엔진별 슬라이스다.
 5. **검증**: `register-chaos`/`register-hardening`/`register-entangle`/`preset-mesh`/`prepared`/`register-mesh` 71개 green, `bench:m4` ok.
 
+### 4.46 selective stub emitter의 JsAst 이동 (`V2-7c-3a`)
+
+> **상태**: 구현 완료(2026-12-05). stub 생성이 `frontend/stub-emitter.ts`로 옮겨졌다.
+
+1. **`buildStub`**: named function declaration, named function expression, rest-parameter arrow를 JsAst로 만든다. `env` 브리지는 `Object.defineProperties(Object.create(null), ...)`와 getter/setter arrow로 조립한다.
+2. **JsAst 확장**: `JsFn.name`/`JsFn.rest`, `JsStmt.fn_decl`, `SymbolArena.reserve(name)`를 추가해 원본 식별자 이름을 위생적으로 고정한다.
+3. **`prepared.ts`**: 로컬 `buildEnv`/`buildParams`/`buildStub`를 제거하고 `frontend/stub-emitter.ts`를 쓴다.
+4. **검증**: `prepared`/`selective`/`env-bridge`/`obfuscate`/`preset-mesh`/`key-blinding` 85개 green.
+
+### 4.47 프로그램 파생 뷰로의 정리 (`V2-7c-3b`)
+
+> **상태**: 구현 완료(2026-12-05). `runtime/features.ts`를 삭제하고 `ProgramFeatures`로 통합했다.
+
+1. **이동**: `RuntimeFeatures`/`detectRuntimeFeatures`를 `ProgramFeatures`/`analyzeProgramFeatures`로 이름을 바꿔 `runtime/analysis.ts`에 둔다.
+2. **역할 축소**: helper 의존성은 이미터의 `neededHelpers`가 추적하므로, 이 값 객체는 프로그램이 실제로 포함한 구조(메쉬·카오스·sealed 노드·digest 등)만 나타낸다.
+3. **검증**: `register-*`, `prepared`, `selective`, `env-bridge`, `obfuscate`, `pack`, `preset-mesh`, `v2-hotfix` 167개 green.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

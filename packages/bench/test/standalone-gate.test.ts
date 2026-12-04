@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { compilePresetProgram, HOT_SOURCE } from '../src/preset-gate.js';
+import {
+  counterRunner,
+  emitPresetBundle,
+  instructionTotal,
+  type PresetProgram,
+} from '../src/preset-runtime.js';
 import { measureStandalonePair, measureStandalonePreset } from '../src/standalone.js';
-import { runtime } from '@vmify/core';
 
-function instructionTotal(program: ReturnType<typeof compilePresetProgram>): number {
-  const counters = new Uint32Array(256);
-  runtime.runVm(program, 1, [20_000, 0x811c9dc5], { counters });
-  return runtime.totalInstructions(counters);
+function executedInstructions(built: PresetProgram): number {
+  const runner = counterRunner(
+    emitPresetBundle(built, 1, { runtimeFnName: '__gate_count', counters: true }),
+    '__gate_count',
+  );
+  runner(1, [20_000, 0x811c9dc5], undefined, {});
+  return instructionTotal(runner.counters());
 }
 
 describe('M3.3 standalone gate', () => {
   it('executes fewer hot-loop instructions with dynamic superops', () => {
     const on = compilePresetProgram(HOT_SOURCE, 'balanced', 1, { dynamicSuperops: true });
     const off = compilePresetProgram(HOT_SOURCE, 'balanced', 1, { dynamicSuperops: false });
-    expect(on.superops?.length ?? 0).toBeGreaterThan(0);
-    const onTotal = instructionTotal(on);
-    const offTotal = instructionTotal(off);
+    expect(on.program.superops?.length ?? 0).toBeGreaterThan(0);
+    const onTotal = executedInstructions(on);
+    const offTotal = executedInstructions(off);
     expect(onTotal).toBeLessThan(offTotal * 0.9);
   });
 

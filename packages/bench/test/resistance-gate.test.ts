@@ -16,7 +16,7 @@ describe('M3.3 static resistance gate', () => {
   it('keeps the packed payload above 7.0 bits/byte', () => {
     const program = compilePresetProgram(HOT_SOURCE, 'hardened', 1, {
       dynamicSuperops: true,
-    });
+    }).program;
     const maps = isa.buildEngineMaps(1);
     const sealed = runtime.sealProgramNodes(isa.remapProgramOpcodes(program, maps));
     expect(measurePayloadEntropy(sealed, 1)).toBeGreaterThanOrEqual(7.0);

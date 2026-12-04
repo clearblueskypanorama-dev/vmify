@@ -8,16 +8,16 @@
         {
           "preset": "fast",
           "kernel": "k-int-hash",
-          "medianMs": 149.23930000000018,
-          "nsPerOp": 31.09141071792041,
+          "medianMs": 98.50799999999981,
+          "nsPerOp": 20.522427316403213,
           "instructions": 4800017,
           "checksum": 1147287307
         },
         {
           "preset": "fast",
           "kernel": "k-array-scan",
-          "medianMs": 104.6279999999997,
-          "nsPerOp": 31.706319263252542,
+          "medianMs": 63.05499999999938,
+          "nsPerOp": 19.108096887490685,
           "instructions": 3299910,
           "checksum": 785788092
         }
@@ -90,16 +90,16 @@
         {
           "preset": "balanced",
           "kernel": "k-int-hash",
-          "medianMs": 268.2519000000011,
-          "nsPerOp": 67.0626732179708,
+          "medianMs": 125.8648000000012,
+          "nsPerOp": 31.466058402737485,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "balanced",
           "kernel": "k-array-scan",
-          "medianMs": 236.83380000000034,
-          "nsPerOp": 78.94694209261553,
+          "medianMs": 70.99729999999909,
+          "nsPerOp": 23.666468771906597,
           "instructions": 2999911,
           "checksum": 785788092
         }
@@ -181,24 +181,24 @@
         {
           "preset": "hardened",
           "kernel": "k-int-hash",
-          "medianMs": 429.8208999999988,
-          "nsPerOp": 107.45474145366316,
+          "medianMs": 150.15439999999944,
+          "nsPerOp": 37.53843107706001,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "hardened",
           "kernel": "k-array-scan",
-          "medianMs": 296.35119999999733,
-          "nsPerOp": 98.78666400436457,
+          "medianMs": 124.73380000000179,
+          "nsPerOp": 41.579166848617106,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 42530,
-        "minifiedBytes": 24105,
-        "minGzipBytes": 11848,
+        "rawBytes": 42573,
+        "minifiedBytes": 24136,
+        "minGzipBytes": 11868,
         "ciCapBytes": 20480,
         "docCapBytes": 20480,
         "ok": true

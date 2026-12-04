@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mesh, runtime } from '@vmify/core';
+import { runOracle } from '@vmify/core';
 import { createArrayScanInput } from '../src/kernels.js';
 import { compilePresetProgram, HOT_SOURCE } from '../src/preset-gate.js';
 import { standaloneBundle } from '../src/standalone.js';
@@ -20,24 +20,15 @@ async function loadBundle(code: string): Promise<{
 describe('M3.3 five-seed preset parity', () => {
   for (const preset of ['balanced', 'hardened'] as const) {
     it(
-      `${preset}: standalone matches runVm for all seeds`,
+      `${preset}: standalone matches the IR oracle for all seeds`,
       { timeout: 180_000 },
       async () => {
         for (const seed of SEEDS) {
-          const profile = mesh.resolveMeshProfile(preset);
-          const chaosPlans = runtime.buildChaosPlans(
-            seed,
-            profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-          );
-          const program = compilePresetProgram(HOT_SOURCE, preset, seed, {
-            profile,
-            chaosPlans,
+          const built = compilePresetProgram(HOT_SOURCE, preset, seed, {
             dynamicSuperops: true,
           });
-          const expectedHash = runtime.runVm(program, 1, [ITERATIONS, 0x811c9dc5], { chaosPlans });
-          const expectedScan = runtime.runVm(program, 2, [createArrayScanInput(ITERATIONS)], {
-            chaosPlans,
-          });
+          const expectedHash = runOracle(built.module, 1, [ITERATIONS, 0x811c9dc5]);
+          const expectedScan = runOracle(built.module, 2, [createArrayScanInput(ITERATIONS)]);
           const bundle = standaloneBundle(preset, seed);
           const { run } = await loadBundle(bundle);
           expect(run(1, [ITERATIONS, 0x811c9dc5], undefined, {}), `${preset} ${seed}`).toBe(

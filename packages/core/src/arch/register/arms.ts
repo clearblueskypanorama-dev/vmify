@@ -39,6 +39,11 @@ export interface NativeArmEnvironment {
 }
 
 const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
+/** Raw codec helpers live under `_$` so arena names cannot collide. */
+const rawGlobal = (name: string): JsExpr => ({
+  kind: 'global',
+  name: `_$${name.slice(1)}`,
+});
 const lit = (value: string | number | boolean | null | bigint | undefined): JsExpr => ({
   kind: 'lit',
   value,
@@ -245,15 +250,38 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       );
       mesh.assign(prop(id(env.f), 'sl'), id(env.s));
     }
+    const nextCode = env.features.hasNodePool ? mesh.local() : undefined;
+    if (nextCode !== undefined) {
+      mesh.declare(
+        nextCode,
+        cond(
+          bin('!==', id(target), id(previous)),
+          call(rawGlobal('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          id(env.c),
+        ),
+      );
+    }
     mesh.assign(prop(id(env.f), 'nd'), id(target));
     if (env.features.hasEngines) {
       mesh.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
     }
-    mesh.assign(prop(id(env.f), 'c'), prop(id(node), 'c'));
+    mesh.assign(
+      prop(id(env.f), 'c'),
+      nextCode === undefined ? prop(id(node), 'c') : id(nextCode),
+    );
     mesh.assign(prop(id(env.f), 'k'), prop(id(node), 'k'));
-    mesh.assign(id(env.c), prop(id(node), 'c'));
+    mesh.assign(id(env.c), nextCode === undefined ? prop(id(node), 'c') : id(nextCode));
     mesh.assign(id(env.k), prop(id(node), 'k'));
     mesh.assign(id(env.pc), id(targetPc));
+    if (nextCode !== undefined) {
+      mesh.push(ifStmt(
+        bin('!==', id(target), id(previous)),
+        [expr(call(rawGlobal('_nr'), [
+          prop(id(env.f), 'fid'),
+          id(previous),
+        ]))],
+      ));
+    }
     mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
     add(Op.MESH_JUMP, mesh.build());
   }
@@ -278,7 +306,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     chaos.declare(route, id(salt), 'let');
     chaos.push(forRange(i, lit(0), bin('<', id(i), prop(id(edge), 'length')), increment(i), [
       decl(hop, index(id(edge), id(i))),
-      decl(result, call({ kind: 'global', name: '_ch' }, [
+      decl(result, call(rawGlobal('_ch'), [
         index(id(hop), lit(0)),
         id(slots),
         index(id(hop), lit(1)),
@@ -297,18 +325,41 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     chaos.push(...(env.nodeBeforeSwitch?.(id(previous), id(target)) ?? []));
     chaos.assign(id(env.s), id(slots));
     chaos.assign(prop(id(env.f), 'sl'), id(slots));
+    const nextCode = env.features.hasNodePool ? chaos.local() : undefined;
+    if (nextCode !== undefined) {
+      chaos.declare(
+        nextCode,
+        cond(
+          bin('!==', id(target), id(previous)),
+          call(rawGlobal('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          id(env.c),
+        ),
+      );
+    }
     chaos.assign(prop(id(env.f), 'nd'), id(target));
     if (env.features.hasEngines) {
       chaos.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
     }
-    chaos.assign(prop(id(env.f), 'c'), prop(id(node), 'c'));
+    chaos.assign(
+      prop(id(env.f), 'c'),
+      nextCode === undefined ? prop(id(node), 'c') : id(nextCode),
+    );
     chaos.assign(prop(id(env.f), 'k'), prop(id(node), 'k'));
-    chaos.assign(id(env.c), prop(id(node), 'c'));
+    chaos.assign(id(env.c), nextCode === undefined ? prop(id(node), 'c') : id(nextCode));
     chaos.assign(id(env.k), prop(id(node), 'k'));
     chaos.assign(
       id(env.pc),
       bin('%', bin('&', id(route), lit(65535)), prop(id(env.c), 'length')),
     );
+    if (nextCode !== undefined) {
+      chaos.push(ifStmt(
+        bin('!==', id(target), id(previous)),
+        [expr(call(rawGlobal('_nr'), [
+          prop(id(env.f), 'fid'),
+          id(previous),
+        ]))],
+      ));
+    }
     chaos.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
     add(Op.CHAOS_JUMP, chaos.build());
   }
@@ -1145,6 +1196,12 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
       b.push(expr(call(id(env.release), [id(env.f)])));
     }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
+    if (features.hasNodePool) {
+      b.push(expr(call(rawGlobal('_nr'), [
+        prop(id(env.f), 'fid'),
+        prop(id(env.f), 'nd'),
+      ])));
+    }
     b.declare(ca, index(id(env.fs), bin('-', prop(id(env.fs), 'length'), lit(1))));
     const root: JsStmt[] = [];
     if (features.hasAsync) {
@@ -1156,6 +1213,15 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     root.push(ret(object([{ key: 'k', value: lit(0) }, { key: 'v', value: id(v) }])));
     b.push(ifStmt(bin('===', id(ca), un('void', lit(0))), root));
     b.assign(index(prop(id(ca), 'sl'), prop(id(env.f), 'rd')), id(v));
+    if (features.hasNodePool) {
+      b.push(ifStmt(
+        bin('!==', prop(prop(id(ca), 'fn'), 'n'), un('void', lit(0))),
+        [expr(assign(prop(id(ca), 'c'), call(rawGlobal('_ne'), [
+          prop(id(ca), 'fid'),
+          prop(id(ca), 'nd'),
+        ])))],
+      ));
+    }
     b.assign(id(env.f), id(ca));
     b.assign(id(env.c), prop(id(ca), 'c'));
     b.assign(id(env.k), prop(id(ca), 'k'));

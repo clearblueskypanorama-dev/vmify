@@ -393,19 +393,15 @@ function emitRuntime(
 ): string {
   const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
   if (pipelineVersion === 'v2') {
-    if (profile.seal || profile.integrity || profile.chaos.enabled) {
-      throw new RangeError(
-        'v2 seal/integrity/chaos arrive with V2-4d; disable them in the profile for now',
-      );
-    }
+    const sealed = profile.seal ? sealProgramNodes(program) : program;
     const v2Packed =
       packaging === 'packed'
-        ? packProgram(program, {
+        ? packProgram(sealed, {
             seed,
             ...(stringBlinding === undefined ? {} : { stringBlinding }),
           })
         : undefined;
-    return emitRegisterRuntime(program, {
+    return emitRegisterRuntime(sealed, {
       runtimeFnName,
       maxCallDepth,
       seed,
@@ -415,6 +411,9 @@ function emitRuntime(
       ...(maps === undefined ? {} : { maps }),
       ...(v2Packed === undefined ? {} : { packed: v2Packed }),
       ...(stringBlinding === undefined ? {} : { stringBlinding }),
+      ...(chaosPlans === undefined ? {} : { chaosPlans }),
+      ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
+      ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     });
   }
   const sealed = profile.seal ? sealProgramNodes(program) : program;

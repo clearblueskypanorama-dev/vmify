@@ -11,10 +11,14 @@ import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitStringBlindSupport } from '../../runtime/emit/blind.js';
 import { emitChaosSupport } from '../../runtime/emit/chaos.js';
+import { emitIntegritySupport } from '../../runtime/emit/integrity.js';
+import { emitNodePoolSupport } from '../../runtime/emit/pool.js';
 import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
+import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {
   ChaosEngineId,
+  TamperPolicy,
   VmFunction,
   VmNodeCode,
   VmProgram,
@@ -77,6 +81,10 @@ export interface RegisterEmitOptions {
   readonly stringBlinding?: StringBlindingMode;
   /** Chaos sidecars for engines with build plans (`M3.2b`). */
   readonly chaosPlans?: ReadonlyMap<number, unknown>;
+  /** LRU resident-node cap for sealed mesh nodes. */
+  readonly maxResidentNodes?: number;
+  /** Integrity mismatch response (`passive` by default). */
+  readonly tamper?: TamperPolicy;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -212,6 +220,19 @@ function handlerArray(handlers: NonNullable<VmFunction['handlers']>): JsExpr {
   );
 }
 
+/** Raw codec helpers get a `$` namespace so the symbol arena cannot collide. */
+const rawName = (name: string): string => `_$${name.slice(1)}`;
+
+function namespaceRaw(lines: readonly string[]): string[] {
+  return lines.map((line) =>
+    line.replace(/(?<![\w$])_([A-Za-z][\w$]*)/g, (_match, ident: string) => `_$${ident}`),
+  );
+}
+
+function rawGlobal(name: string): JsExpr {
+  return { kind: 'global', name: rawName(name) };
+}
+
 function shuffleInPlace<T>(values: T[], seed: number): void {
   const prng = createSeededPrng(seed);
   for (let index = values.length - 1; index > 0; index--) {
@@ -264,6 +285,8 @@ function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
     props.push({ key: 'y', value: array(node.permutation.map((slot) => lit(slot))) });
   }
   if (node.engine !== undefined) props.push({ key: 'e', value: lit(node.engine) });
+  if (node.digest !== undefined) props.push({ key: 'd', value: lit(node.digest) });
+  if (node.sealed === true) props.push({ key: 'l', value: lit(1) });
   if (node.blocks.length > 0) props.push({ key: 'b', value: blockArray(node.blocks) });
   if (node.handlers.length > 0) props.push({ key: 'h', value: handlerArray(node.handlers) });
   return object(props);
@@ -324,14 +347,6 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
   return object(props);
 }
 
-function rejectUnsupported(features: RuntimeFeatures): void {
-  if (features.hasNodePool || features.hasIntegrity) {
-    throw new RangeError(
-      'the register runtime still rejects pool/integrity; they arrive with V2-4d-2',
-    );
-  }
-}
-
 /** Emits the standalone runtime source for one compiled program. */
 export function emitRegisterRuntime(
   program: VmProgram,
@@ -345,7 +360,6 @@ export function emitRegisterRuntime(
   }
   const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
   const features = detectRuntimeFeatures(program, used);
-  rejectUnsupported(features);
 
   const hooks = options.hooks ?? [];
   const session = createRuntimeBuildSession({ seed: 0 });
@@ -400,7 +414,7 @@ export function emitRegisterRuntime(
     if (blinded !== undefined && typeof value === 'string') {
       const entry = blinded.table.get(value);
       if (entry !== undefined) {
-        return call(global('_bs'), [
+        return call(rawGlobal('_bs'), [
           lit(base64Encode(maskedStringBytes(value, entry.maskSeed, blinded.mode))),
           lit(entry.maskSeed),
         ]);
@@ -413,22 +427,42 @@ export function emitRegisterRuntime(
     : [];
   const rawPrelude: string[] =
     options.packed !== undefined
-      ? emitUnpackDecoder(
-          options.packed.compressed,
-          false,
-          false,
-          options.stringBlinding,
-          false,
+      ? namespaceRaw(
+          emitUnpackDecoder(
+            options.packed.compressed,
+            features.hasChaos,
+            features.hasNodePool,
+            options.stringBlinding,
+            false,
+          ),
         )
       : blinded === undefined || blinded.table.size === 0
         ? []
-        : emitStringBlindSupport(blinded.mode);
+        : namespaceRaw(emitStringBlindSupport(blinded.mode));
   if (features.hasChaos) {
     rawPrelude.push(
-      ...emitChaosSupport(collectChaosEngineIds(program), {
-        seed,
-        ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
-      }),
+      ...namespaceRaw(
+        emitChaosSupport(collectChaosEngineIds(program), {
+          seed,
+          ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
+        }),
+      ),
+    );
+  }
+  const postPrelude: string[] = [];
+  if (features.hasNodePool || features.hasIntegrity) {
+    postPrelude.push(`  const ${rawName('_P')} = ${arena.nameOf(P)};`);
+  }
+  if (features.hasNodePool) {
+    postPrelude.push(
+      ...namespaceRaw(
+        emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES),
+      ),
+    );
+  }
+  if (features.hasIntegrity) {
+    postPrelude.push(
+      ...namespaceRaw(emitIntegritySupport(features, options.tamper ?? 'passive')),
     );
   }
 
@@ -448,6 +482,7 @@ export function emitRegisterRuntime(
   const mfFrame = fresh();
   const mfNode = features.hasMesh ? fresh() : mfFn;
   const mfQ = features.hasPermutation ? fresh() : undefined;
+  const mfCode = features.hasNodePool ? fresh() : undefined;
   const extraFrameProps = hooks.flatMap(
     (hook) => hook.extraFrameProperties?.(mfFn, mfId, buildContext) ?? [],
   );
@@ -456,10 +491,25 @@ export function emitRegisterRuntime(
     mfQ === undefined ? logical : cond(id(mfQ), index(id(mfQ), logical), logical);
   const mfBody: JsStmt[] = [
     decl(mfFn, index(id(P), id(mfId))),
+    ...(features.hasIntegrity
+      ? [
+          ifStmt(
+            bin(
+              '&&',
+              bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
+              bin('===', index(rawGlobal('_V'), id(mfId)), lit(0)),
+            ),
+            [expr(call(rawGlobal('_vf'), [id(mfId)]))],
+          ),
+        ]
+      : []),
     ...(features.hasMesh
       ? [decl(mfNode, cond(nodeList, index(nodeList, lit(0)), id(mfFn)))]
       : []),
     ...(mfQ === undefined ? [] : [decl(mfQ, prop(id(mfNode), 'y'))]),
+    ...(mfCode === undefined
+      ? []
+      : [decl(mfCode, call(rawGlobal('_na'), [id(mfId), lit(0)]))]),
     decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
       un('void', lit(0)),
     ])),
@@ -489,7 +539,7 @@ export function emitRegisterRuntime(
       { key: 'fn', value: id(mfFn) },
       { key: 'sl', value: id(mfSl) },
       { key: 'pc', value: lit(0) },
-      { key: 'c', value: prop(id(mfNode), 'c') },
+      { key: 'c', value: mfCode === undefined ? prop(id(mfNode), 'c') : id(mfCode) },
       { key: 'k', value: prop(id(mfNode), 'k') },
       { key: 'rd', value: id(mfRd) },
       { key: 'tv', value: id(mfTv) },
@@ -503,6 +553,7 @@ export function emitRegisterRuntime(
       ...(features.hasEngines
         ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
         : []),
+      ...(features.hasNodePool ? [{ key: 'fid', value: id(mfId) }] : []),
       ...extraFrameProps,
     ])),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
@@ -527,6 +578,7 @@ export function emitRegisterRuntime(
   const drCatchNode = fresh();
   const drCatchNodeCode = fresh();
   const drCatchPrevious = fresh();
+  const drCatchCode = fresh();
   const drCaller = fresh();
   const drThrown = fresh();
   const enterId = fresh();
@@ -701,11 +753,57 @@ export function emitRegisterRuntime(
                 expr(assign(prop(id(drFrame), 'sl'), id(drSlots))),
               ]
             : []),
+          ...(features.hasNodePool
+            ? [
+                decl(
+                  drCatchCode,
+                  cond(
+                    bin('!==', id(drCatchNode), id(drCatchPrevious)),
+                    call(rawGlobal('_na'), [
+                      prop(id(drFrame), 'fid'),
+                      id(drCatchNode),
+                    ]),
+                    id(drCode),
+                  ),
+                ),
+              ]
+            : []),
           expr(assign(handlerNode, id(drCatchNode))),
-          expr(assign(prop(id(drFrame), 'c'), prop(id(drCatchNodeCode), 'c'))),
+          ...(features.hasEngines
+            ? [
+                expr(assign(
+                  prop(id(drFrame), 'en'),
+                  bin('|', prop(id(drCatchNodeCode), 'e'), lit(0)),
+                )),
+              ]
+            : []),
+          expr(assign(
+            prop(id(drFrame), 'c'),
+            features.hasNodePool
+              ? id(drCatchCode)
+              : prop(id(drCatchNodeCode), 'c'),
+          )),
           expr(assign(prop(id(drFrame), 'k'), prop(id(drCatchNodeCode), 'k'))),
-          expr(assign(id(drCode), prop(id(drCatchNodeCode), 'c'))),
+          expr(assign(
+            id(drCode),
+            features.hasNodePool
+              ? id(drCatchCode)
+              : prop(id(drCatchNodeCode), 'c'),
+          )),
           expr(assign(id(drConsts), prop(id(drCatchNodeCode), 'k'))),
+          ...(features.hasNodePool
+            ? [
+                ifStmt(
+                  bin('!==', id(drCatchNode), id(drCatchPrevious)),
+                  [
+                    expr(call(rawGlobal('_nr'), [
+                      prop(id(drFrame), 'fid'),
+                      id(drCatchPrevious),
+                    ])),
+                  ],
+                ),
+              ]
+            : []),
           ...nodeAfterSwitch(id(drCatchPrevious), id(drCatchNode)),
         ]),
       ]
@@ -738,6 +836,9 @@ export function emitRegisterRuntime(
       ? []
       : [expr(call(id(release.sym), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
+    ...(features.hasNodePool
+      ? [expr(call(rawGlobal('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
+      : []),
     decl(drCaller, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1)))),
     ifStmt(bin('===', id(drCaller), un('void', lit(0))), [throwStmt(id(drError))]),
     expr(assign(id(drFrame), id(drCaller))),
@@ -819,6 +920,19 @@ export function emitRegisterRuntime(
   ];
 
   const raBody: JsStmt[] = [
+    ...(features.hasNodePool
+      ? [
+          ifStmt(
+            bin('!==', prop(prop(raFrame, 'fn'), 'n'), un('void', lit(0))),
+            [
+              expr(assign(
+                prop(raFrame, 'c'),
+                call(rawGlobal('_ne'), [prop(raFrame, 'fid'), prop(raFrame, 'nd')]),
+              )),
+            ],
+          ),
+        ]
+      : []),
     ifStmt(id(raOk), [
       expr(assign(prop(raFrame, 'pc'), prop(id(raR), 'rp'))),
       expr(assign(index(prop(raFrame, 'sl'), prop(id(raR), 'dst')), id(raV))),
@@ -932,7 +1046,7 @@ export function emitRegisterRuntime(
       P,
       options.packed === undefined
         ? array(functionTable)
-        : call(global('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
+        : call(rawGlobal('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
     ),
     decl(D, lit(maxDepth)),
     ...prelude,
@@ -952,8 +1066,18 @@ export function emitRegisterRuntime(
     }
   }
 
-  const printed = printStatements(outer, arena, 1);
-  const body =
-    rawPrelude.length === 0 ? printed : `${rawPrelude.join('\n')}\n${printed}`;
+  const programIndex = outer.findIndex(
+    (stmt) => stmt.kind === 'decl' && stmt.bindings.some((binding) => binding.sym === P),
+  );
+  const beforeProgram =
+    programIndex < 0 ? outer : outer.slice(0, programIndex + 1);
+  const afterProgram = programIndex < 0 ? [] : outer.slice(programIndex + 1);
+  const sections = [
+    rawPrelude.join('\n'),
+    printStatements(beforeProgram, arena, 1),
+    postPrelude.join('\n'),
+    printStatements(afterProgram, arena, 1),
+  ].filter((section) => section.length > 0);
+  const body = sections.join('\n');
   return `const ${fnName} = (() => {\n${body}\n})();`;
 }

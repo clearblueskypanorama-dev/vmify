@@ -114,7 +114,7 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-4d-3` | Phase E5 | `balanced` 공개 컷오버 | `balanced` literal/packed 차분 + G-3 지표 무회귀 (`V2-4d-3` 구현 완료) |
 | `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
 | `V2-5a` | Phase E6a | handler MBA, merged handlers, Lv.2 synthesis | v2 방출 차분, `-0`/`NaN`/BigInt/any 패리티, CSP off/on |
-| `V2-5b` | Phase E6b | boundary entanglement 2-pass, hardened chaos 차분 | engine 2/4·3-hop·hijack 패리티, 실패 시 plain mesh 롤백 |
+| `V2-5b` | Phase E6b | boundary entanglement 2-pass, hardened chaos 차분 | engine 2/4·3-hop·hijack 패리티, 실패 시 plain mesh 롤백 (`V2-5b` 구현 완료) |
 | `V2-5c` | Phase E7a | per-call LUT, async hop, fiber slice | LUT 수명·pin 균형·슬라이스 회계, `INV-T1~T4` v2 프리뷰 |
 | `V2-5d` | Phase E7b | `hardened` 공개 컷오버 | recipe·profile 게이트, `INV-T1~T4`, G-3, `V2-0` |
 | `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |

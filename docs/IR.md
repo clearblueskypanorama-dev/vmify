@@ -842,6 +842,22 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 5. **경계**: 세 옵션은 모두 기본 off다. `fast`/`balanced` 프로필은 켜지 않으므로 기존 v2 출력은 변하지 않는다. 바이트코드·wire·ISA는 바뀌지 않는다.
 6. **검증**: `register-shapes`가 MBA 변형의 edge/coercion/BigInt 패리티, merged 그룹의 실행·라벨 유일성·결정론, synthesis의 `new Function` 1회·차단 폴백·정적 경로 CSP를 검사한다.
 
+### 4.30 boundary entanglement (`V2-5b`)
+
+> **상태**: 구현 완료(2026-12-04). v2 파이프라인이 pass A/B 재컴파일로 cold-boundary `Int32` op를 engine 4 `prog`에 옮긴다. 공개 `hardened` 컷오버는 `V2-5d`다.
+
+1. **후보 탐색**: `pipeline/entangle.ts`의 `findCompiledEntangleCandidates`가 컴파일된 노드 코드와 그래프를 함께 본다.
+   - cold(`loopDepth === 0`, `!isHotLoop`)이고 try 범위 밖이며, 원본 블록 종료가 다른 노드로 향하는 `JMP`/`MESH_JUMP`인 블록만 대상이다.
+   - 블록 끝에서 최대 2개의 `ADD_I32`/`SUB_I32`/`BIT_XOR`를 고른다. 컴파일된 instruction이 plain Int32 arm과 일치하지 않으면(예: superop fusion) 후보에서 제외한다.
+   - slot 값은 `π_k`가 적용되지 않은 그래프의 논리 op에서 읽는다. planner가 target `π_B`로 다시 매핑한다.
+2. **pass A**: `chaosCanopyPlugin`이 `blockIds`(원본 블록 id)를 planner에 넘기고, 후보와 함께 chaos edge를 계획한다. 이때는 `attachHijacks`를 끄므로 op는 코드에 남는다. 플러그인은 `edgeKey`/`blockId`/`engines`/`hijacked`를 artifact metadata에 기록한다.
+3. **재컴파일**: pass A assignment의 마지막 엔진이 4이고 후보가 있으면, 해당 원본 블록에서 후보 op를 제거한 그래프로 한 번 더 컴파일한다.
+   - 블록 구조와 노드 배정은 유지하고 `ops`만 필터링한다.
+   - pass B는 pass A의 `edgeKey → engines`를 `forcedEdgeEngines`로 재생하고 `attachHijacks: true`로 engine 4 `prog`에 hijacked ops를 싣는다.
+4. **검증·폴백**: pass B assignment가 pass A와 같은 `edgeKey`/engine 시퀀스를 재현하고 `validateRegisterProgram`이 통과할 때만 pass B를 채택한다. 실패하면 pass A(엔트로피 없는 chaos)로 폴백한다.
+5. **경계**: `hardened` 프로필의 `boundaryEntanglement`만 이 경로를 켠다. `balanced`/`fast`는 후보 탐색과 재컴파일을 하지 않는다.
+6. **검증**: `register-entangle`이 cold cross-node `ADD_I32`를 engine 4 tail로 옮기고, 논리 VM·물리 VM·방출 런타임이 같은 값을 내며, 같은 seed에서 결정론적인지 검사한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

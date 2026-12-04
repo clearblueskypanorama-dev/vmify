@@ -691,7 +691,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.21 v2 JsAst register 런타임 이미터 (`V2-3b-1`)
 
-> **상태**: 구현 완료(2026-12-04, `V2-4a` 네이티브 arm·훅, `V2-4b` mesh·slot permutation, `V2-4c` ISA permutation·key blinding·packed). chaos·pool·integrity·MBA는 `V2-4d`~`V2-5`다.
+> **상태**: 구현 완료(2026-12-04, `V2-4a` 네이티브 arm·훅, `V2-4b` mesh·slot permutation, `V2-4c` ISA permutation·key blinding·packed, `V2-4d-1` chaos). pool·integrity·MBA는 `V2-4d-2`~`V2-5`다.
 
 1. **`arch/register/emitter.ts`**: `VmProgram` 하나를 자립 실행 IIFE로 방출한다.
    - 함수 테이블(`Uint16Array` 코드, 상수 풀, 슬롯/파라미터 수, 캡처 슬롯, 블록/핸들러, async/arrow 플래그)을 JsAst 리터럴로 만든다.
@@ -700,8 +700,8 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `_cc` 클로저 래퍼는 `new.target` 대신 `this instanceof f`로 생성자 호출을 거부한다(단일 노드 런타임 한정).
 2. **`codec/runtime-helpers.ts`**: `_T`(TDZ), `_M`/`_gm`/`_cc`(클로저), `_ca`/`_cp`/`_ar`/`_or`(arguments/spread/rest), `_tp`/`_tn`/`_sn`(ToPrimitive/ToNumeric), `_lg`/`_sg`/`_tg`(전역/`env`), `_bi`/`_ha`(핸들러 탐색), `_Cls`/`_ic`/`_sb`(클래스)를 JsAst로 만든다. 문자열 연결 대신 `JsStmt`/`JsExpr` 트리를 반환한다.
 3. **`arch/register/arms.ts`**: `runtime/emit/cases.ts`의 87개 스칼라 arm 의미를 유지한 **네이티브 JsAst 테이블**이다. 문자열 파싱 브리지(`legacy-arms.ts`)는 `V2-4a`에서 삭제됐다. 모든 상수 접근은 `readConst(frame, index)`, `ADD_I32`/`SUB_I32`/`BIT_XOR`는 `emitInt32Binary`를 통과한다.
-4. **지원 범위**: logical/physical opcode, 다중 노드(`MESH_JUMP`, `VmFunction.nodes`), slot permutation(`π_k`, `_mv`), 엔진별 ISA permutation, literal key blinding, packed function table, full-mode `env`, async, class, closure, 예외, arguments/rest/spread, dynamic superop을 지원한다. 다음은 명시적으로 거부한다.
-   - `CHAOS_JUMP`, sealed/digest/node pool (`V2-4d`)
+4. **지원 범위**: logical/physical opcode, 다중 노드(`MESH_JUMP`, `VmFunction.nodes`), slot permutation(`π_k`, `_mv`), 엔진별 ISA permutation, literal key blinding, packed function table, chaos canopy(`CHAOS_JUMP`, `_ch`), full-mode `env`, async, class, closure, 예외, arguments/rest/spread, dynamic superop을 지원한다. 다음은 명시적으로 거부한다.
+   - sealed/digest/node pool (`V2-4d-2`)
    - 병합 핸들러, handler MBA, per-call LUT, fiber/async hop (`V2-5`)
    - selective의 strict `env` 상수 쓰기(`Assignment to constant variable`)는 `V2-3b-2`의 `envBridge` 경로가 담당한다.
 5. **결정론**: 심볼 아레나는 시드 0으로 고정되고, 함수/케이스/헬퍼 순서는 프로그램 순서를 따른다. 같은 프로그램은 같은 소스를 만든다. 출력은 `eval`/`new Function`을 포함하지 않는다.
@@ -742,7 +742,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `onFrameRelease`는 코어가 만든 단일 release 함수로 모아 RET와 unwind에서 호출한다.
    - `emitTopLevelInit`과 `transformProgramAst`는 최상위 IIFE 문장에 적용되고, `RuntimeBuildContext.topStatements()`도 함께 출력된다.
 4. **동적 슈퍼오퍼**: 사용된 spec마다 하나의 inlined arm을 만든다. temp 단계는 핸들러 지역 심볼로 접히고, operand 단계는 슬롯을 읽고 쓴 뒤 `pc`를 `1 + operands.length`만큼 전진시킨다. `ADD_I32`/`SUB_I32`/`BIT_XOR` 단계도 Int32 인터셉터를 통과한다.
-5. **경계**: `V2-4a` 단일 노드, `V2-4b` mesh·slot permutation, `V2-4c` ISA permutation·key blinding·packed 순으로 확장했다. `balanced`/`hardened` 공개 컷오버는 `V2-4d`다.
+5. **경계**: `V2-4a` 단일 노드, `V2-4b` mesh·slot permutation, `V2-4c` ISA permutation·key blinding·packed, `V2-4d-1` chaos 순으로 확장했다. `balanced`/`hardened` 공개 컷오버는 `V2-4d-3`이다.
 6. **검증**: `register-native`가 동적 슈퍼오퍼 차분과 훅 카운터(상수·Int32·프레임 enter/release·top-level init)를 검사한다. 기존 `register-emitter` 31개 차분 + 9개 `fast` end-to-end, `differential`, `pipeline`, `size-gate`가 회귀를 막는다.
 
 ### 4.24 mesh 디스패처·slot permutation (`V2-4b`)
@@ -776,8 +776,24 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - arm 순서는 `deriveSubSeed(seed, 'arm-order:<engine>')`로 섞어 물리 id 분포가 고정 패턴이 되지 않게 한다.
 3. **literal key blinding**: 문자열 상수는 `buildBlindedStringTable`의 마스크로 `_bs(base64, mask)`로 방출한다. `_bs`는 v1 literal 디코더와 같은 UTF-16/WTF-8 해석을 쓴다.
 4. **packed**: 이미터가 `PackedProgram`을 받으면 v1과 같은 `_u(payload, key)` 디코더를 codec 경계에서 방출하고 `_P`를 그 결과로 만든다. 함수/노드/`π`/핸들러/엔진 플래그는 wire v5 그대로이며, dynamic superop spec은 wire에 싣지 않고 컴파일 결과에서 유지한다.
-5. **경계**: 공개 `v2PipelineRecipe`는 여전히 `fast` literal만 v2로 보낸다. `balanced` 기본값인 packed와 ISA permutation은 내부 러너 옵션으로 검증되며, 공개 컷오버는 `V2-4d`다. v2 seal/integrity/chaos는 아직 명시적으로 거부한다.
+5. **경계**: 공개 `v2PipelineRecipe`는 여전히 `fast` literal만 v2로 보낸다. `balanced` 기본값인 packed와 ISA permutation은 내부 러너 옵션으로 검증되며, 공개 컷오버는 `V2-4d-3`이다. v2 seal/integrity는 `V2-4d-2`까지 명시적으로 거부한다.
 6. **검증**: `register-isa`가 논리 VM·물리 VM·방출 런타임을 비교하고, literal blinded와 packed를 루프·클로저·클래스·문자열/예외 코퍼스에서 차분한다. 평문 미노출, 물리 opcode 변경, 시드 결정론도 검사한다.
+
+### 4.26 chaos canopy (`V2-4d-1`)
+
+> **상태**: 구현 완료(2026-12-04). 내부 파이프라인에서 v2 mesh에 chaos를 켤 수 있다. 공개 `balanced` 컷오버와 seal/integrity/pool은 후속 단계다.
+
+1. **`pipeline/plugins/chaos.ts`**: `transformArtifact`에서 `planChaosEdges` → `applyChaosPatches`를 수행하는 `FeaturePlugin`이다.
+   - 함수별로 `MESH_JUMP` 사이트를 모아 hop을 계획하고, 성공한 경우에만 모든 사이트를 `CHAOS_JUMP`로 바꾼다. 실패하면 plain mesh 레이아웃을 유지한다.
+   - chaos가 성립하면 비엔트리 노드의 `permutation`을 제거한다. 마지막 hop이 대상 노드의 슬롯 레이아웃을 이미 만들기 때문이다.
+   - `BundleArtifact.program`으로 전체 `VmProgram`을 넘겨, 플러그인이 노드 테이블과 `fn.chaos`를 함께 갱신한다.
+2. **`arch/register/arms.ts`**: `CHAOS_JUMP` 네이티브 arm.
+   - `f.fn.x[edgeId]`의 hop을 순서대로 `_ch(engine, slots, ticket, salt, prog)`에 통과시키고, 최종 route의 상위 16비트로 대상 노드, 하위 16비트로 `pc`를 정한다.
+   - 최종 슬롯 배열을 `f.sl`/`s`에 그대로 채택하고, 대상 노드의 `c/k`·엔진으로 커서를 바꾼다.
+   - `onNodeBeforeSwitch`/`onNodeAfterSwitch` 훅은 전환 전후에 실행된다.
+3. **`arch/register/emitter.ts`**: `emitChaosSupport`의 `_ch`와 엔진 프렐류드를 codec 경계에서 주입한다. `chaosPlans`는 엔진 4처럼 build plan이 필요한 경우에만 전달한다.
+4. **경계**: 공개 레시피는 아직 chaos를 켜지 않는다. `fast`·`balanced` 공개 출력은 변하지 않는다.
+5. **검증**: `register-chaos`가 loop·closure/class·string/try 코퍼스를 논리 VM·물리 VM·방출 런타임과 차분하고, braid/map-queue/combinator-spine을 각각 강제해 hop 엔진·결정론을 확인한다.
 
 ---
 

@@ -295,7 +295,7 @@ describe('M2.5 selective env bridge', () => {
     ).not.toThrow();
   });
 
-  it('serializes schema v2 capturedOuter with sorted names and assignability', () => {
+  it('serializes schema v3 capturedOuter with sorted names and assignability', () => {
     const prepared = prepareIR(`
       let writable = 1;
       const immutable = 2;
@@ -304,7 +304,7 @@ describe('M2.5 selective env bridge', () => {
         return writable + immutable;
       }
     `);
-    expect(prepared.schemaVersion).toBe(2);
+    expect(prepared.schemaVersion).toBe(3);
     expect(prepared.targets[0]!.capturedOuter).toEqual([
       { name: 'immutable', assignable: false },
       { name: 'writable', assignable: true },

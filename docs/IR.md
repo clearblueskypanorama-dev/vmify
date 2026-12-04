@@ -980,6 +980,24 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **불변**: bench의 per-call 지표는 `decodes 1,002`, `bytes 12,036`, `refCount 0`, `activeLuts 0`으로 동일하다.
 4. **검증**: `register-lifecycle`, `v2-hotfix`, `register-hardening`, `pack`, `register-emitter`, `preset-mesh` 114개 green, `bench:m4` ok.
 
+### 4.43 node pool의 JsAst 전환 (`V2-7c-2b-4`)
+
+> **상태**: 구현 완료(2026-12-05). `_na`/`_nr`/`_ne`가 helper map으로 들어갔다.
+
+1. **`buildNodePoolHelper`**: `Map` 내장 캡처, `_nu` unseal(카오스 fold + 코드 해시), `_np`/`_nv` LRU, `_na`/`_nr`/`_ne` 핀 관리를 JsAst로 만든다.
+2. **`P` 전달**: 함수 테이블 심볼을 빌더에 넘겨 `_P[id].n`/`.x`를 직접 참조한다. raw `_P` alias는 더 이상 방출하지 않는다.
+3. **정리**: `runtime/codegen/pool.ts`를 삭제하고 `arms.ts`/이미터의 `_na`/`_nr`/`_ne` 참조를 `helper`/`env.helper`로 바꿨다.
+4. **검증**: `register-hardening`/`register-mesh`/`pack`/`preset-mesh`/`register-lifecycle` 75개 green.
+
+### 4.44 integrity verifier의 JsAst 전환 (`V2-7c-2b-5`)
+
+> **상태**: 구현 완료(2026-12-05). `_V`/`_vf`가 helper map으로 들어갔다.
+
+1. **`buildIntegrityHelper`**: `_V` 캐시와 `_vf` 검증기를 JsAst로 만든다. 카오스 edge table fold와 노드별 engine/코드/permutation fold를 `passive`/`degrade`/`trap` 정책과 함께 방출한다.
+2. **심볼**: `_V`/`_vf`를 `helper()`로 참조하고, raw `_P` alias와 `emitIntegritySupport`를 제거했다.
+3. **정리**: `runtime/codegen/integrity.ts`를 삭제했다.
+4. **검증**: `register-hardening`/`register-mesh`/`preset-mesh`/`pack`/`register-chaos` 72개 green.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

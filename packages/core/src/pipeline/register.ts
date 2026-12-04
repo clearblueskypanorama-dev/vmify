@@ -1,7 +1,16 @@
 import { compileRegisterModule, type RegisterCompilation } from '../arch/register/compiler.js';
+import { validateRegisterProgram } from '../arch/register/validator.js';
 import { partitionModule } from '../graph/partition.js';
 import type { MeshModuleGraph } from '../graph/types.js';
 import type { ModuleIR } from '../ir/types.js';
+import type { EntangleCandidate } from '../mesh/entangle.js';
+import type { ChaosEngineId } from '../runtime/types.js';
+import { findCompiledEntangleCandidates } from './entangle.js';
+import {
+  CHAOS_ASSIGNMENTS_METADATA,
+  chaosCanopyPlugin,
+  type ChaosAssignmentRecord,
+} from './plugins/chaos.js';
 import type { PipelineRecipe } from './presets.js';
 import {
   collectRuntimeHooks,
@@ -18,8 +27,8 @@ import type { BundleArtifact, FeaturePlugin, RuntimeHooks } from './types.js';
  *
  * The graph stage runs before the architecture compiler, the artifact stage
  * after it, and runtime hooks are collected from the same ordered plugin list.
- * V2-4a only consumes hook and metadata transforms; node payload rewrites land
- * with the ISA/packed work so this module never silently drops one.
+ * `V2-5b` lets the pipeline own the chaos plugin so boundary entanglement can
+ * recompile once between pass A and pass B.
  */
 
 export const DYNAMIC_SUPEROPS_METADATA = 'register.dynamicSuperops';
@@ -36,6 +45,16 @@ export function dynamicSuperopsPlugin(): FeaturePlugin<void> {
   };
 }
 
+export interface RegisterPipelineChaos {
+  readonly seed: number;
+  readonly maxHops: 1 | 3;
+  readonly engines: readonly ChaosEngineId[];
+  readonly budgetBytes: number;
+  readonly plans?: ReadonlyMap<number, unknown>;
+  /** Cold-boundary hijack needs a second compile pass (`V2-5b`). */
+  readonly boundaryEntanglement?: boolean;
+}
+
 export interface RegisterPipelineOptions {
   readonly seed?: number;
   readonly plugins?: readonly PipelinePlugin[];
@@ -45,16 +64,88 @@ export interface RegisterPipelineOptions {
   readonly slotPermutation?: boolean;
   /** Record archetype engines for per-engine ISA dispatch (`V2-4c`). */
   readonly engines?: boolean;
+  /** Pipeline-owned chaos canopy, including the optional entangle pass (`V2-5b`). */
+  readonly chaos?: RegisterPipelineChaos;
 }
 
 export interface RegisterPipelineResult {
   readonly compilation: RegisterCompilation;
   readonly graph: MeshModuleGraph;
   readonly hooks: readonly RuntimeHooks[];
+  /** Chaos assignments from the chosen artifact pass (`V2-5b`). */
+  readonly chaosAssignments?: readonly ChaosAssignmentRecord[];
 }
 
 function builtinPlugins(recipe: PipelineRecipe): PipelinePlugin[] {
   return recipe.dynamicSuperops ? [dynamicSuperopsPlugin() as PipelinePlugin] : [];
+}
+
+function artifactOf(compilation: RegisterCompilation): BundleArtifact {
+  return {
+    nodes: compilation.functions.flatMap((fn) => fn.nodes),
+    superops: compilation.program.superops ?? [],
+    metadata: new Map(),
+    program: compilation.program,
+  };
+}
+
+function assignmentsOf(artifact: BundleArtifact): readonly ChaosAssignmentRecord[] | undefined {
+  return artifact.metadata.get(CHAOS_ASSIGNMENTS_METADATA) as
+    | readonly ChaosAssignmentRecord[]
+    | undefined;
+}
+
+function collectRemoveOps(
+  assignments: readonly ChaosAssignmentRecord[] | undefined,
+  candidates: ReadonlyMap<number, ReadonlyMap<number, EntangleCandidate>>,
+): ReadonlyMap<number, ReadonlyMap<number, ReadonlySet<number>>> {
+  const byFunction = new Map<number, Map<number, Set<number>>>();
+  for (const assignment of assignments ?? []) {
+    if (assignment.engines[assignment.engines.length - 1] !== 4) continue;
+    const candidate = candidates.get(assignment.fnId)?.get(assignment.blockId);
+    if (candidate === undefined) continue;
+    let byBlock = byFunction.get(assignment.fnId);
+    if (byBlock === undefined) {
+      byBlock = new Map();
+      byFunction.set(assignment.fnId, byBlock);
+    }
+    byBlock.set(assignment.blockId, new Set(candidate.opIndices));
+  }
+  return byFunction;
+}
+
+function removeGraphOps(
+  graph: MeshModuleGraph,
+  removeOps: ReadonlyMap<number, ReadonlyMap<number, ReadonlySet<number>>>,
+): MeshModuleGraph {
+  return {
+    ...graph,
+    functions: graph.functions.map((fn) => {
+      const perBlock = removeOps.get(fn.fnId);
+      if (perBlock === undefined) return fn;
+      return {
+        ...fn,
+        nodes: fn.nodes.map((node) => ({
+          ...node,
+          blocks: node.blocks.map((block, local) => {
+            const original = node.sourceBlockIds[local];
+            const remove = original === undefined ? undefined : perBlock.get(original);
+            if (remove === undefined) return block;
+            return { ...block, ops: block.ops.filter((_op, index) => !remove.has(index)) };
+          }),
+        })),
+      };
+    }),
+  };
+}
+
+function reproduces(
+  passA: readonly ChaosAssignmentRecord[] | undefined,
+  passB: readonly ChaosAssignmentRecord[] | undefined,
+): boolean {
+  if (passA === undefined || passB === undefined || passA.length !== passB.length) return false;
+  const byKey = new Map(passB.map((entry) => [entry.edgeKey, entry.engines.join(',')]));
+  return passA.every((entry) => byKey.get(entry.edgeKey) === entry.engines.join(','));
 }
 
 export function runRegisterPipeline(
@@ -65,37 +156,89 @@ export function runRegisterPipeline(
   const seed = options.seed ?? 0;
   const nodeCount = options.nodeCount ?? recipe.nodeCount;
   const partitioned = partitionModule(module, { seed, nodeCount });
-  const ordered = orderPlugins([...(options.plugins ?? []), ...builtinPlugins(recipe)]);
+  const basePlugins = [...(options.plugins ?? []), ...builtinPlugins(recipe)];
   const context = compileContext(partitioned, seed);
-  const graph = runGraphStage(partitioned, ordered, {}, context);
+  const graph = runGraphStage(partitioned, orderPlugins(basePlugins), {}, context);
   const dynamicSuperops =
     graph.metadata.get(DYNAMIC_SUPEROPS_METADATA) === true || recipe.dynamicSuperops;
-  const compilation = compileRegisterModule(graph, {
+  const compileOptions = {
     seed,
     fuse: recipe.fuse,
     dynamicSuperops,
     slotPermutation: options.slotPermutation === true,
     engines: options.engines === true,
-  });
-  const artifact: BundleArtifact = {
-    nodes: compilation.functions.flatMap((fn) => fn.nodes),
-    superops: compilation.program.superops ?? [],
-    metadata: new Map(),
-    program: compilation.program,
   };
-  const transformed = runArtifactStage(artifact, ordered, {}, context);
-  if (transformed.nodes !== artifact.nodes) {
-    throw new RangeError(
-      'artifact plugins must rewrite `program`; node-array replacement is not supported',
-    );
+
+  let compilation = compileRegisterModule(graph, compileOptions);
+  let chosenGraph = graph;
+  let chosenOrder = orderPlugins(basePlugins);
+  let chosenArtifact = artifactOf(compilation);
+
+  if (options.chaos !== undefined) {
+    const chaos = options.chaos;
+    const candidates =
+      chaos.boundaryEntanglement === true
+        ? findCompiledEntangleCandidates(
+            graph,
+            compilation.program,
+            compilation.program.superops ?? [],
+          )
+        : undefined;
+    const passA = chaosCanopyPlugin({
+      ...chaos,
+      ...(candidates === undefined ? {} : { candidates }),
+    });
+    const orderA = orderPlugins([...basePlugins, passA]);
+    const artifactA = runArtifactStage(artifactOf(compilation), orderA, {}, context);
+    const assignmentsA = assignmentsOf(artifactA);
+    const removeOps =
+      candidates === undefined
+        ? new Map()
+        : collectRemoveOps(assignmentsA, candidates);
+
+    if (removeOps.size === 0) {
+      chosenOrder = orderA;
+      chosenArtifact = artifactA;
+    } else {
+      const graphB = removeGraphOps(graph, removeOps);
+      const compilationB = compileRegisterModule(graphB, compileOptions);
+      const forcedEdgeEngines = new Map(
+        (assignmentsA ?? []).map((entry) => [entry.edgeKey, entry.engines]),
+      );
+      const passB = chaosCanopyPlugin({
+        ...chaos,
+        candidates: candidates!,
+        attachHijacks: true,
+        forcedEdgeEngines,
+      });
+      const orderB = orderPlugins([...basePlugins, passB]);
+      const artifactB = runArtifactStage(artifactOf(compilationB), orderB, {}, context);
+      if (
+        reproduces(assignmentsA, assignmentsOf(artifactB)) &&
+        validateRegisterProgram(artifactB.program ?? compilationB.program).length === 0
+      ) {
+        compilation = compilationB;
+        chosenGraph = graphB;
+        chosenOrder = orderB;
+        chosenArtifact = artifactB;
+      } else {
+        chosenOrder = orderA;
+        chosenArtifact = artifactA;
+      }
+    }
+  } else {
+    chosenArtifact = runArtifactStage(chosenArtifact, chosenOrder, {}, context);
   }
-  const hooks = collectRuntimeHooks(ordered, {}, transformed);
+
+  const hooks = collectRuntimeHooks(chosenOrder, {}, chosenArtifact);
+  const chaosAssignments = assignmentsOf(chosenArtifact);
   return {
     compilation: {
       ...compilation,
-      program: transformed.program ?? compilation.program,
+      program: chosenArtifact.program ?? compilation.program,
     },
-    graph,
+    graph: chosenGraph,
     hooks,
+    ...(chaosAssignments === undefined ? {} : { chaosAssignments }),
   };
 }

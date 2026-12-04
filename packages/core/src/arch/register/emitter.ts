@@ -1,0 +1,621 @@
+import { buildOpcodeArmMap } from '../../runtime/emit/cases.js';
+import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
+import type { VmFunction, VmProgram } from '../../runtime/types.js';
+import { collectUsedOpcodes } from '../../runtime/used.js';
+import {
+  buildArgsHelpers,
+  buildClassHelpers,
+  buildClosureHelpers,
+  buildGlobalHelpers,
+  buildHandlerHelpers,
+  buildNumericHelpers,
+  buildTdzHelper,
+  type RuntimeHelperBuild,
+} from '../../codec/runtime-helpers.js';
+import { createSymbolArena } from '../../js-ast/hygiene.js';
+import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import { printStatements } from '../../js-ast/printer.js';
+import { parseArmBody } from './legacy-arms.js';
+
+/**
+ * Register runtime emitter (`V2-3b-1`).
+ *
+ * Emits a standalone, single-node register runtime through the hygienic JsAst.
+ * The scalar handler bodies are still sourced from the legacy arm table through
+ * `legacy-arms.ts`; `V2-3b-2`/`V2-6` replace that table with native JsAst arms.
+ * Mesh, chaos, node pools, per-call LUTs, integrity seals, handler MBA, merged
+ * handlers and dynamic superops are intentionally rejected here.
+ */
+
+export interface RegisterEmitOptions {
+  readonly runtimeFnName?: string;
+  readonly maxCallDepth?: number;
+}
+
+const global = (name: string): JsExpr => ({ kind: 'global', name });
+const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
+const lit = (value: string | number | boolean | null | bigint | undefined): JsExpr => ({
+  kind: 'lit',
+  value,
+});
+const bin = (op: string, left: JsExpr, right: JsExpr): JsExpr => ({
+  kind: 'bin',
+  op,
+  left,
+  right,
+});
+const un = (op: '!' | '~' | '+' | '-' | 'typeof' | 'void', arg: JsExpr): JsExpr => ({
+  kind: 'unary',
+  op,
+  arg,
+});
+const cond = (test: JsExpr, cons: JsExpr, alt: JsExpr): JsExpr => ({
+  kind: 'cond',
+  test,
+  cons,
+  alt,
+});
+const call = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
+  kind: 'call',
+  callee,
+  args,
+});
+const prop = (obj: JsExpr, name: string): JsExpr => ({ kind: 'raw_prop', obj, prop: name });
+const index = (obj: JsExpr, key: JsExpr): JsExpr => ({ kind: 'index', obj, index: key });
+const array = (elements: readonly JsExpr[]): JsExpr => ({ kind: 'array', elements });
+const object = (props: readonly { key: string; value: JsExpr }[]): JsExpr => ({
+  kind: 'object',
+  props,
+});
+const assign = (target: JsExpr, value: JsExpr): JsExpr => ({
+  kind: 'assign',
+  op: '=',
+  target,
+  value,
+});
+const fn = (params: readonly SymId[], body: readonly JsStmt[], isArrow = false): JsExpr => ({
+  kind: 'fn',
+  params,
+  body,
+  ...(isArrow ? { isArrow: true } : {}),
+});
+const newExpr = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
+  kind: 'new',
+  callee,
+  args,
+});
+const expr = (value: JsExpr): JsStmt => ({ kind: 'expr', expr: value });
+const decl = (
+  sym: SymId,
+  init: JsExpr | undefined,
+  declKind: 'const' | 'let' = 'const',
+): JsStmt =>
+  init === undefined
+    ? { kind: 'decl', declKind, bindings: [{ sym }] }
+    : { kind: 'decl', declKind, bindings: [{ sym, init }] };
+const ret = (arg?: JsExpr): JsStmt => (arg === undefined ? { kind: 'return' } : { kind: 'return', arg });
+const throwStmt = (arg: JsExpr): JsStmt => ({ kind: 'throw', arg });
+const ifStmt = (
+  test: JsExpr,
+  cons: readonly JsStmt[],
+  alt?: readonly JsStmt[],
+): JsStmt => ({ kind: 'if', test, cons, ...(alt === undefined ? {} : { alt }) });
+const whileStmt = (test: JsExpr, body: readonly JsStmt[]): JsStmt => ({
+  kind: 'while',
+  test,
+  body,
+});
+const forInf = (body: readonly JsStmt[]): JsStmt => ({ kind: 'for_inf', body });
+const forRange = (
+  iter: SymId,
+  init: JsExpr,
+  test: JsExpr,
+  step: JsExpr,
+  body: readonly JsStmt[],
+): JsStmt => ({ kind: 'for_range', iterSym: iter, init, test, step, body });
+const tryStmt = (
+  block: readonly JsStmt[],
+  catchParam: SymId,
+  catchBlock: readonly JsStmt[],
+): JsStmt => ({ kind: 'try', block, catchParam, catchBlock });
+const breakStmt: JsStmt = { kind: 'break' };
+const increment = (sym: SymId): JsExpr => assign(id(sym), bin('+', id(sym), lit(1)));
+
+function constExpr(value: unknown): JsExpr {
+  if (value === undefined || value === null) return lit(value);
+  if (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return lit(value);
+  }
+  throw new TypeError(`register emitter: unsupported constant ${typeof value}`);
+}
+
+function functionExpr(entry: VmFunction): JsExpr {
+  const props: { key: string; value: JsExpr }[] = [
+    {
+      key: 'c',
+      value: newExpr(global('Uint16Array'), [array(Array.from(entry.code).map((word) => lit(word)))]),
+    },
+    { key: 'k', value: array(entry.consts.map(constExpr)) },
+    { key: 's', value: lit(entry.slotCount) },
+    { key: 'p', value: lit(entry.paramCount) },
+  ];
+  if (entry.capturedSlots.length > 0) {
+    props.push({ key: 'u', value: array(entry.capturedSlots.map((slot) => lit(slot))) });
+  }
+  if (entry.blocks !== undefined && entry.blocks.length > 0) {
+    props.push({
+      key: 'b',
+      value: array(
+        entry.blocks.map((block) => array([lit(block.id), lit(block.offset)])),
+      ),
+    });
+  }
+  if (entry.handlers !== undefined && entry.handlers.length > 0) {
+    props.push({
+      key: 'h',
+      value: array(
+        entry.handlers.map((handler) =>
+          array([
+            lit(handler.tryStart),
+            lit(handler.tryEnd),
+            lit(handler.catchOffset),
+            handler.catchSlot === null ? lit(-1) : lit(handler.catchSlot),
+          ]),
+        ),
+      ),
+    });
+  }
+  if (entry.isAsync === true) props.push({ key: 'a', value: lit(1) });
+  if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
+  return object(props);
+}
+
+function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void {
+  if (
+    features.hasMesh ||
+    features.hasChaos ||
+    features.hasNodePool ||
+    features.hasIntegrity ||
+    features.hasPermutation ||
+    features.hasEngines
+  ) {
+    throw new RangeError(
+      'V2-3b-1 emits single-node logical programs only; mesh/chaos/pool/integrity/engines are V2-3b-2',
+    );
+  }
+  if (program.superops !== undefined && program.superops.length > 0) {
+    throw new RangeError('V2-3b-1 does not emit dynamic superop handlers yet');
+  }
+  for (const entry of program.functions) {
+    if (entry.physical === true) {
+      throw new RangeError('V2-3b-1 expects logical opcodes');
+    }
+    if (entry.nodes !== undefined && entry.nodes.length > 0) {
+      throw new RangeError('V2-3b-1 does not emit mesh functions yet');
+    }
+    if (entry.chaos !== undefined && entry.chaos.length > 0) {
+      throw new RangeError('V2-3b-1 does not emit chaos edges yet');
+    }
+  }
+}
+
+function mergeHelpers(...builds: readonly RuntimeHelperBuild[]): {
+  readonly symbols: Map<string, SymId>;
+  readonly stmts: JsStmt[];
+} {
+  const symbols = new Map<string, SymId>();
+  const stmts: JsStmt[] = [];
+  for (const build of builds) {
+    for (const [name, sym] of Object.entries(build.symbols)) symbols.set(name, sym);
+    stmts.push(...build.stmts);
+  }
+  return { symbols, stmts };
+}
+
+/** Emits the standalone runtime source for one compiled single-node program. */
+export function emitRegisterRuntime(
+  program: VmProgram,
+  options: RegisterEmitOptions = {},
+): string {
+  const used = collectUsedOpcodes(program);
+  const features = detectRuntimeFeatures(program, used);
+  rejectUnsupported(program, features);
+
+  const arena = createSymbolArena(0);
+  const fresh = (): SymId => arena.fresh();
+  const fnName = options.runtimeFnName ?? '__vmify_run';
+  const maxDepth = options.maxCallDepth ?? 12000;
+
+  const P = fresh();
+  const D = fresh();
+  const mf = fresh();
+  const dr = fresh();
+  const sr = fresh();
+  const ra = fresh();
+  const sa = fresh();
+
+  const tdz = buildTdzHelper(fresh);
+  const closures = buildClosureHelpers(fresh, { P, mf, dr, sa });
+  const args = buildArgsHelpers(fresh);
+  const numeric = buildNumericHelpers(fresh);
+  const globals = buildGlobalHelpers(fresh);
+  const handlers = buildHandlerHelpers(fresh);
+  const classes = buildClassHelpers(fresh);
+  const prelude = mergeHelpers(tdz, closures, args, numeric, globals, handlers, classes);
+
+  const helperMap = new Map<string, SymId>([
+    ['_P', P],
+    ['_D', D],
+    ['_mf', mf],
+    ['_dr', dr],
+    ['_sr', sr],
+    ['_ra', ra],
+    ['_sa', sa],
+    ...prelude.symbols,
+  ]);
+
+  // `_mf` builds a frame from a function table entry.
+  const mfId = fresh();
+  const mfA = fresh();
+  const mfRd = fresh();
+  const mfTv = fresh();
+  const mfCells = fresh();
+  const mfCt = fresh();
+  const mfHm = fresh();
+  const mfCc = fresh();
+  const mfFn = fresh();
+  const mfSl = fresh();
+  const mfCp = fresh();
+  const mfI = fresh();
+  const mfBody: JsStmt[] = [
+    decl(mfFn, index(id(P), id(mfId))),
+    decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
+      un('void', lit(0)),
+    ])),
+    decl(mfCp, call(prop(global('Math'), 'min'), [prop(id(mfA), 'length'), prop(id(mfFn), 'p')])),
+    forRange(
+      mfI,
+      lit(0),
+      bin('<', id(mfI), id(mfCp)),
+      increment(mfI),
+      [expr(assign(index(id(mfSl), id(mfI)), index(id(mfA), id(mfI))))],
+    ),
+    ifStmt(bin('&&', id(mfCells), prop(id(mfFn), 'u')), [
+      forRange(
+        mfI,
+        lit(0),
+        bin('<', id(mfI), call(prop(global('Math'), 'min'), [prop(id(mfCells), 'length'), prop(prop(id(mfFn), 'u'), 'length')])),
+        increment(mfI),
+        [
+          expr(assign(
+            index(id(mfSl), index(prop(id(mfFn), 'u'), id(mfI))),
+            index(id(mfCells), id(mfI)),
+          )),
+        ],
+      ),
+    ]),
+    ret(object([
+      { key: 'fn', value: id(mfFn) },
+      { key: 'sl', value: id(mfSl) },
+      { key: 'pc', value: lit(0) },
+      { key: 'c', value: prop(id(mfFn), 'c') },
+      { key: 'k', value: prop(id(mfFn), 'k') },
+      { key: 'rd', value: id(mfRd) },
+      { key: 'tv', value: id(mfTv) },
+      { key: 'a', value: id(mfA) },
+      { key: 'ao', value: un('void', lit(0)) },
+      { key: 'ct', value: id(mfCt) },
+      { key: 'hm', value: id(mfHm) },
+      { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
+      { key: 'sc', value: lit(false) },
+    ])),
+  ];
+
+  // `_dr` is the threaded dispatcher.
+  const drCtx = fresh();
+  const drEx = fresh();
+  const drPt = fresh();
+  const drFs = fresh();
+  const drEnter = fresh();
+  const drFrame = fresh();
+  const drCode = fresh();
+  const drConsts = fresh();
+  const drSlots = fresh();
+  const drThis = fresh();
+  const drPc = fresh();
+  const drError = fresh();
+  const drBid = fresh();
+  const drHandler = fresh();
+  const drCaller = fresh();
+  const drThrown = fresh();
+  const enterId = fresh();
+  const enterA = fresh();
+  const enterRd = fresh();
+  const enterTv = fresh();
+  const enterCells = fresh();
+  const enterCt = fresh();
+  const enterHm = fresh();
+  const enterCc = fresh();
+  const enterFrame = fresh();
+
+  const bridge = new Map<string, SymId>([
+    ...helperMap,
+    ['f', drFrame],
+    ['c', drCode],
+    ['k', drConsts],
+    ['s', drSlots],
+    ['tv', drThis],
+    ['pc', drPc],
+    ['fs', drFs],
+    ['ctx', drCtx],
+    ['ex', drEx],
+    ['enter', drEnter],
+  ]);
+  const arms = buildOpcodeArmMap(features);
+  const cases = [...arms.entries()]
+    .filter(([opcode]) => used.has(opcode))
+    .map(([opcode, body]) => ({
+      tests: [lit(opcode)],
+      body: [...parseArmBody(body, bridge, fresh), breakStmt],
+    }));
+
+  const badOp = throwStmt(
+    newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
+  );
+  const switchStmt: JsStmt = {
+    kind: 'switch',
+    disc: index(id(drCode), id(drPc)),
+    cases,
+    defaultBody: [badOp],
+  };
+
+  const enterBody: JsStmt[] = [
+    ifStmt(bin('>=', prop(id(drFs), 'length'), id(D)), [
+      throwStmt(newExpr(global('RangeError'), [lit('Maximum call stack size exceeded')])),
+    ]),
+    decl(
+      enterFrame,
+      call(id(mf), [
+        id(enterId),
+        id(enterA),
+        id(enterRd),
+        id(enterTv),
+        id(enterCells),
+        id(enterCt),
+        id(enterHm),
+        id(enterCc),
+      ]),
+    ),
+    expr(call(prop(id(drFs), 'push'), [id(enterFrame)])),
+    ret(id(enterFrame)),
+  ];
+
+  const handlerSearch: JsStmt[] = [
+    decl(
+      drBid,
+      call(id(helperMap.get('_bi')!), [prop(id(drFrame), 'fn'), id(drPc)]),
+    ),
+    decl(
+      drHandler,
+      cond(
+        bin('===', id(drBid), un('void', lit(0))),
+        un('void', lit(0)),
+        call(id(helperMap.get('_ha')!), [prop(id(drFrame), 'fn'), id(drBid)]),
+      ),
+    ),
+    ifStmt(bin('!==', id(drHandler), un('void', lit(0))), [
+      ifStmt(bin('>=', index(id(drHandler), lit(3)), lit(0)), [
+        expr(assign(index(id(drSlots), index(id(drHandler), lit(3))), id(drError))),
+      ]),
+      expr(assign(id(drPc), index(id(drHandler), lit(2)))),
+      breakStmt,
+    ]),
+    expr(call(prop(id(drFs), 'pop'), [])),
+    decl(drCaller, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1)))),
+    ifStmt(bin('===', id(drCaller), un('void', lit(0))), [throwStmt(id(drError))]),
+    expr(assign(id(drFrame), id(drCaller))),
+    expr(assign(id(drCode), prop(id(drCaller), 'c'))),
+    expr(assign(id(drConsts), prop(id(drCaller), 'k'))),
+    expr(assign(id(drSlots), prop(id(drCaller), 'sl'))),
+    expr(assign(id(drThis), prop(id(drCaller), 'tv'))),
+    expr(assign(id(drPc), cond(bin('>', prop(id(drCaller), 'pc'), lit(0)), bin('-', prop(id(drCaller), 'pc'), lit(1)), lit(0)))),
+  ];
+
+  const drBody: JsStmt[] = [
+    decl(drFs, prop(id(drEx), 'fs')),
+    decl(drEnter, fn(
+      [enterId, enterA, enterRd, enterTv, enterCells, enterCt, enterHm, enterCc],
+      enterBody,
+    )),
+    decl(drFrame, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1))), 'let'),
+    decl(drCode, prop(id(drFrame), 'c'), 'let'),
+    decl(drConsts, prop(id(drFrame), 'k'), 'let'),
+    decl(drSlots, prop(id(drFrame), 'sl'), 'let'),
+    decl(drThis, prop(id(drFrame), 'tv'), 'let'),
+    decl(drPc, prop(id(drFrame), 'pc'), 'let'),
+    forInf([
+      tryStmt(
+        [
+          ifStmt(bin('!==', id(drPt), un('void', lit(0))), [
+            decl(drThrown, prop(id(drPt), 'v')),
+            expr(assign(id(drPt), un('void', lit(0)))),
+            throwStmt(id(drThrown)),
+          ]),
+          forInf([switchStmt]),
+        ],
+        drError,
+        [forInf(handlerSearch)],
+      ),
+    ]),
+  ];
+
+  // Async resume plumbing.
+  const srCtx = fresh();
+  const srR = fresh();
+  const raCtx = fresh();
+  const raR = fresh();
+  const raOk = fresh();
+  const raV = fresh();
+  const raO = fresh();
+  const raE = fresh();
+  const saCtx = fresh();
+  const saId = fresh();
+  const saA = fresh();
+  const saCells = fresh();
+  const saTv = fresh();
+  const saHm = fresh();
+  const saRs = fresh();
+  const saRj = fresh();
+  const saP = fresh();
+  const saA1 = fresh();
+  const saA2 = fresh();
+  const saCap = fresh();
+  const saO = fresh();
+  const saE = fresh();
+
+  const raFrame = prop(id(raR), 'f');
+  const raDr = (withValue: JsExpr | undefined): JsExpr => {
+    const frameObject = object([
+      { key: 'fs', value: prop(id(raR), 'fs') },
+      { key: 'cap', value: prop(id(raR), 'cap') },
+    ]);
+    return withValue === undefined
+      ? call(id(dr), [id(raCtx), frameObject])
+      : call(id(dr), [id(raCtx), frameObject, object([{ key: 'v', value: withValue }])]);
+  };
+
+  const srBody: JsStmt[] = [
+    expr(call(prop(call(prop(global('Promise'), 'resolve'), [prop(id(srR), 'pr')]), 'then'), [
+      fn([raV], [ret(call(id(ra), [id(srCtx), id(srR), lit(true), id(raV)]))], true),
+      fn([raE], [ret(call(id(ra), [id(srCtx), id(srR), lit(false), id(raE)]))], true),
+    ])),
+  ];
+
+  const raBody: JsStmt[] = [
+    ifStmt(id(raOk), [
+      expr(assign(prop(raFrame, 'pc'), prop(id(raR), 'rp'))),
+      expr(assign(index(prop(raFrame, 'sl'), prop(id(raR), 'dst')), id(raV))),
+    ], [
+      expr(assign(prop(raFrame, 'pc'), prop(id(raR), 'ap'))),
+    ]),
+    tryStmt(
+      [
+        decl(raO, cond(id(raOk), raDr(undefined), raDr(id(raV)))),
+        ifStmt(bin('===', prop(id(raO), 'k'), lit(2)), [
+          expr(call(id(sr), [id(raCtx), prop(id(raO), 'r')])),
+        ]),
+      ],
+      raE,
+      [expr(call(prop(prop(id(raR), 'cap'), 'rj'), [id(raE)]))],
+    ),
+  ];
+
+  const saBody: JsStmt[] = [
+    decl(saRs, undefined, 'let'),
+    decl(saRj, undefined, 'let'),
+    decl(
+      saP,
+      newExpr(global('Promise'), [
+        fn([saA1, saA2], [
+          expr(assign(id(saRs), id(saA1))),
+          expr(assign(id(saRj), id(saA2))),
+        ]),
+      ]),
+    ),
+    decl(saCap, object([
+      { key: 'p', value: id(saP) },
+      { key: 'rs', value: id(saRs) },
+      { key: 'rj', value: id(saRj) },
+    ])),
+    tryStmt(
+      [
+        decl(saO, call(id(dr), [
+          id(saCtx),
+          object([
+            {
+              key: 'fs',
+              value: array([
+                call(id(mf), [
+                  id(saId),
+                  id(saA),
+                  lit(-1),
+                  id(saTv),
+                  id(saCells),
+                  un('void', lit(0)),
+                  id(saHm),
+                ]),
+              ]),
+            },
+            { key: 'cap', value: id(saCap) },
+          ]),
+        ])),
+        ifStmt(bin('===', prop(id(saO), 'k'), lit(2)), [
+          expr(call(id(sr), [id(saCtx), prop(id(saO), 'r')])),
+        ]),
+      ],
+      saE,
+      [expr(call(id(saRj), [id(saE)]))],
+    ),
+    ret(id(saP)),
+  ];
+
+  // Entry point.
+  const enId = fresh();
+  const enA = fresh();
+  const enTv = fresh();
+  const enEnv = fresh();
+  const enCtx = fresh();
+  const enArgs = fresh();
+  const entryBody: JsStmt[] = [
+    decl(enCtx, object([{ key: 'env', value: id(enEnv) }])),
+    decl(enArgs, cond(id(enA), call(prop(global('Array'), 'from'), [id(enA)]), array([]))),
+    ifStmt(prop(index(id(P), id(enId)), 'a'), [
+      ret(call(id(sa), [id(enCtx), id(enId), id(enArgs), array([]), id(enTv), un('void', lit(0))])),
+    ]),
+    ret(
+      prop(
+        call(id(dr), [
+          id(enCtx),
+          object([
+            {
+              key: 'fs',
+              value: array([
+                call(id(mf), [
+                  id(enId),
+                  id(enArgs),
+                  lit(-1),
+                  id(enTv),
+                  array([]),
+                  un('void', lit(0)),
+                  un('void', lit(0)),
+                ]),
+              ]),
+            },
+            { key: 'cap', value: lit(null) },
+          ]),
+        ]),
+        'v',
+      ),
+    ),
+  ];
+
+  const outer: JsStmt[] = [
+    decl(P, array(program.functions.map(functionExpr))),
+    decl(D, lit(maxDepth)),
+    ...prelude.stmts,
+    decl(mf, fn([mfId, mfA, mfRd, mfTv, mfCells, mfCt, mfHm, mfCc], mfBody)),
+    decl(dr, fn([drCtx, drEx, drPt], drBody)),
+    decl(sr, fn([srCtx, srR], srBody)),
+    decl(ra, fn([raCtx, raR, raOk, raV], raBody)),
+    decl(sa, fn([saCtx, saId, saA, saCells, saTv, saHm], saBody)),
+    ret(fn([enId, enA, enTv, enEnv], entryBody, true)),
+  ];
+
+  const body = printStatements(outer, arena, 1);
+  return `const ${fnName} = (() => {\n${body}\n})();`;
+}

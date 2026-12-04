@@ -1,0 +1,16 @@
+{
+  "measuredAt": "2026-12-04",
+  "preset": "hardened",
+  "seed": 1,
+  "tools": [
+    {
+      "name": "webcrack",
+      "version": "2.16.0"
+    }
+  ],
+  "sourceBytes": 31613,
+  "outputBytes": 41080,
+  "recoveredNames": [],
+  "markers": [],
+  "status": "no-leak"
+}

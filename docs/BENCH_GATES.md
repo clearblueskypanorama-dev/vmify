@@ -248,6 +248,7 @@ IR Bytecode → Compact Varint 직렬화
    - `perCallDecode`는 opt-in 전용이며 `hardened` 기본 경로의 크기·속도에 영향을 주지 않아야 한다.
 4. **Decoy 비율·도구 호환성 (`M4.3`/`M4.5`)**:
    - 호출당 실행 step 기준 `hardened ≤ 0.35`, opt-in `balanced ≤ 0.15`, `fast = 0`. Decoy는 business 슬롯을 읽지 않고 출력·부작용이 0건이어야 한다.
+   - `M4.3` 계측은 `VmRunOptions.onFiberSlice`(슬라이스별 `business`/`maintenance`/`decoy` step)와 standalone fiber 통계 접근자로 수행한다. `hardened` fiber ON/OFF와 호출당 슬라이스 수·회계를 `reports/m4-gates.json`에 기록하고, 핫 루프 커널은 슬라이스 0건이어야 한다.
    - `passive` 기본 방출 코드에는 `debugger`·무한 루프·강제 크래시가 0건이며, DevTools/Profiler/Coverage에서 실행이 중단되지 않아야 한다. `aggressiveTrap`/`degradeOnTamper`는 명시 opt-in에서만 등장하고 상호 배타다.
 5. **CSP·Lv.2 (`M4.5`)**:
    - `runtimeSynthesis: false`(기본) 방출 코드에 `eval`/`new Function`/문자열 `setTimeout`/동적 `import()`가 0건이어야 한다.

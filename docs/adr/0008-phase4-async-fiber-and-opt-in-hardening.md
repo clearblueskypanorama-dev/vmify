@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.2` 구현 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.2` 구현 완료, `M4.3` 설계 확정)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -22,13 +22,16 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 ### D32. 동기 협력 파이버와 Decoy (`fiberInterleaving`, `M4.3`)
 
-- **기본값**: `hardened`는 `M4.3` 게이트 통과 후 **기본 ON**, `balanced`는 **opt-in**(`profile.fiberInterleaving: true`), `fast`는 영구 비활성이다. `M4.0`~`M4.2`에서는 필드 기본값이 `false`다.
-- **실행 모델 (단일 비즈니스 파이버 + 보조 슬라이스 인터리빙)**: 실제 `Promise`를 만들지 않고, 동기 트램펄린 안에서 단일 비즈니스 호출이 **mesh 노드 경계 safe point**마다 `fiberSliceBudget`(기본 `128` VM 명령)만큼 실행한 뒤 maintenance/decoy 보조 슬라이스를 동기 인터리빙한다(다중 비즈니스 호출 간 스택 역전은 허용하지 않아 `INV-T1`/`INV-T4`를 보존한다).
-  - **보수적 safe point 판정 (wire v5 불변)**: 새 ISA opcode나 와이어 필드를 추가하지 않고, 컴파일 타임에 방출 메타로 전달되는 **정적 핫 노드 판별(핫 루프 포함 노드 제외)**과 런타임 **`handlers` try-범위 내부 제외**로 `try/catch/finally`·핫 루프 보호를 보수적으로 보장한다(`INV-T2` 우선).
-  - **fiber 종류**: ① 실제 비즈니스 연산(기존 노드 실행), ② maintenance 슬라이스(에폭 키 갱신·무결성 체크섬), ③ decoy 슬라이스(전용 scratch 슬롯만 사용하는 순수 `Int32` 연산). maintenance/decoy는 business 슬롯을 읽지 않는다.
-- **결정성**: 스케줄 순서와 decoy 선택은 `deriveSubSeed(seed, 'fiber')` 기반이며 wall clock·`Math.random()`을 쓰지 않는다.
-- **비율**: `decoyRatio`는 호출당 `decoy step / (실제 + maintenance + decoy step)`로 정의한다. `hardened` 상한 `0.35`, opt-in `balanced` 상한 `0.15`, `fast`는 `0`이다.
-- **무할당**: 슬라이스 전환은 고정 레지스터/scratch 참조 교체로만 수행하며, 전환마다 새 배열·객체를 만들지 않는다.
+- **기본값**: `hardened`는 **기본 ON**(`fiberSliceBudget: 128`, `decoyRatio: 0.35`), `balanced`는 **opt-in**(`profile.fiberInterleaving: true`; decoy는 `decoyRatio`를 명시해야 하며 상한 `0.15`), `fast`는 영구 비활성이다.
+- **실행 모델 (단일 비즈니스 파이버 + 보조 슬라이스 인터리빙)**: 실제 `Promise`를 만들지 않고, 동기 트램펄린 안에서 단일 비즈니스 호출이 **mesh 노드 경계 safe point**에서 `fiberSliceBudget`(기본 `128` VM 명령) 단위로 maintenance/decoy 보조 슬라이스를 동기 인터리빙한다(다중 비즈니스 호출 간 스택 역전은 허용하지 않아 `INV-T1`/`INV-T4`를 보존한다).
+  - **safe point**: `MESH_JUMP`/`CHAOS_JUMP`의 노드 전이·슬롯 리맵·`pc` 확정 직후이자 hop suspend 직전인 한 지점이다. 대상 `pc`가 현재 노드의 `handler` try 범위 안이면 건너뛴다(`blockIdAt`+`handlerAt`).
+  - **정적 핫 노드 보호 (wire v5 불변)**: 새 ISA opcode나 와이어 필드를 추가하지 않는다. mesh 파티셔너가 hot edge의 노드 경계 횡단을 금지하고 `CHAOS_JUMP` 사이트를 cold block에만 두므로 **hot loop 내부에는 safe point가 존재하지 않는다**. packed·literal·unpacked 경로가 같은 판정을 공유한다.
+  - **step 계수**: dispatch 1회(슈퍼옵 포함) = 1 VM step. 런타임은 로컬 잔여 카운터를 매 명령 감소시키고 safe point에서만 0 이하를 검사한다. fiber OFF 경로는 safe point 검사가 사라질 뿐 루프 형태와 방출 바이트가 같다.
+  - **동기 전용**: `isAsync === true` 프레임은 슬라이스하지 않는다. async 구간의 인터리빙은 `M4.2` hop이 담당해 두 메커니즘의 순서 계약을 분리한다.
+  - **fiber 종류**: ① 실제 비즈니스 연산(기존 노드 실행), ② maintenance 슬라이스(슬라이스당 `max(1, budget >> 5)` step의 로컬 키 스케줄; `M4.4` epoch 키 갱신 지점), ③ decoy 슬라이스(전용 scratch만 사용하는 순수 `Int32` 연산). maintenance/decoy는 business 슬롯·`NodePool`·무결성 상태를 읽거나 쓰지 않는다.
+- **decoy 회계**: 실행 1회당 상태 1개를 두고, `ratioQ = round(decoyRatio * 65536)` 누적 credit에서 `target = floor(business * ratioQ / 65536)`만큼만 decoy를 실행한다. 따라서 `decoy / (business + maintenance + decoy) <= decoyRatio`가 보장된다. `decoyRatio` 범위는 `0..0.35`이고 비-hardened는 `<=0.15`다.
+- **결정성**: 스케줄 순서와 decoy 선택은 `deriveSubSeed(seed, 'fiber')` 기반이며 wall clock·`Math.random()`을 쓰지 않는다. `runVm`은 `VmRunOptions.fiber = { budget, ratio, seed }`와 `onFiberSlice` 계측 훅을, standalone은 `EmitRuntimeOptions.fiber`를 받는다.
+- **무할당**: scratch(`Int32Array(16)`)와 상태는 실행 시작 시 1회 만들고, 슬라이스 전환마다 새 배열·객체를 만들지 않는다.
 
 ### D33. 비동기 메쉬 호핑 (`asyncMeshHopping`, `M4.2`)
 
@@ -96,7 +99,7 @@ export interface MeshProfile {
 }
 ```
 
-- **프리셋 기본값 (`M4.0`)**: 모든 프리셋에서 Phase 4 필드는 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving`/`decoyRatio`를 게이트 통과 후 켠다.
+- **프리셋 기본값**: `fast`는 전 필드 `false`/`0`/`128`/`'passive'`다. `M4.2`가 `hardened`의 `asyncMeshHopping`/`asyncHopBudget`을, `M4.3`이 `hardened`의 `fiberInterleaving: true`/`fiberSliceBudget: 128`/`decoyRatio: 0.35`를 켠다. `balanced`는 `fiberInterleaving` opt-in이며 `decoyRatio`는 자동 승격하지 않는다(명시 시 `<= 0.15`).
 - **유효성**: `asyncHopBudget ∈ [0, 8]`(정수; `> 0`은 `asyncMeshHopping` 필요, `asyncMeshHopping: true`에서 `0` 명시 거부·생략 시 기본 예산 `8` 승격), `fiberSliceBudget >= 1`(정수; 기본값 `128` 이외의 오버라이드는 `fiberInterleaving` 필요), `decoyRatio ∈ [0, 0.35]`(비-hardened는 `≤ 0.15`), `decoyRatio > 0`은 `fiberInterleaving` 필요, `allowPreludeHop`은 `asyncMeshHopping` 필요, `tamperResponse != 'passive'`는 `hardened` 전용.
 - **와이어 불변**: Phase 4는 **wire v5를 유지**한다. fiber·hop·per-call key는 런타임 프레임 상태이지 와이어 필드가 아니다.
 
@@ -109,7 +112,7 @@ export interface MeshProfile {
 | **M4.0** | 본 ADR, 프로필 스키마, 옵션 계약, `SPEC`/`RUNTIME_CONTRACT`/`IR`/`BENCH_GATES` 갱신 | `tsc`, 프로필·옵션 테스트, `fast` golden 불변 |
 | **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 (`M4.1` 구현 완료) |
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
-| **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 |
+| **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 설계 확정) |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |
 | **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |
 | **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |

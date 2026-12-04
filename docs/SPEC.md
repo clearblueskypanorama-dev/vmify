@@ -221,5 +221,5 @@ flowchart TD
   - Playwright 기반 엄격 CSP 브라우저 테스트, Vite/Rollup/esbuild 플러그인 패키지, 자동 LLM 평가 하네스 확장.
   - `WasmBackend`는 **CSP 완화 환경 전용 옵션**으로 둔다. WebAssembly는 `'wasm-unsafe-eval'` 없이는 차단되므로([PHASE1_SPIKE.md](./PHASE1_SPIKE.md) §6), 엄격 CSP 기본 경로에서는 사용할 수 없다.
 - **v2 아키텍처 전환 — Canonical IR 오라클·이종 ISA·위생적 JsAst·개방형 플러그인 *(설계 확정 2026-12-04, `D39`~`D44` — [ADR-0009](./adr/0009-v2-architecture-and-migration.md))***
-  - `V2-0`(안전망·핫픽스, 구현 완료 2026-12-04) → `V2-1`(`ir/spec`·`ir/oracle`·`js-ast`) → `V2-2`(단일 `ModuleIR`·`graph`) → `V2-3`(`pipeline`·`arch/register`, `fast` 개통) → `V2-4`(`balanced` 플러그인) → `V2-5`(`hardened` 플러그인) → `V2-6`(레거시 삭제) → `V2-7`(동적 프리셋·이종 ISA 파일럿) 순으로 진행한다.
+  - `V2-0`(안전망·핫픽스, 구현 완료 2026-12-04) → `V2-1`(`ir/spec`·`ir/oracle`·`js-ast`) → `V2-2`(단일 `ModuleIR`·`graph`) → `V2-3`(`pipeline`·`arch/register`, `fast` 개통) → `V2-4a`(네이티브 arm·훅·superop) → `V2-4b`(mesh·slot) → `V2-4c`(ISA·key blinding·packed) → `V2-4d`(chaos·integrity·`balanced` 컷오버) → `V2-5`(`hardened` 플러그인) → `V2-6`(레거시 삭제) → `V2-7`(동적 프리셋·이종 ISA 파일럿) 순으로 진행한다.
   - 공개 진입점과 프리셋 이름은 유지하되 wire v5·`PreparedModule` v2·레거시 내부 인터페이스는 폐기한다. 마이그레이션은 가산적으로 수행하고 `V2-6`까지 레거시 경로를 차분 기준선으로 유지한다.

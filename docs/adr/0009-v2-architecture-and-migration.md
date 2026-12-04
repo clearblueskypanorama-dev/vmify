@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -94,7 +94,7 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 | `V2-3b-1` | Phase D2 | `arch/register/emitter`, `codec/runtime-helpers`, `legacy-arms` | 단일 노드 JsAst 런타임, 31개 차분 픽스처, CSP·결정론 (`V2-3b-1` 구현 완료) |
 | `V2-3b-2` | Phase D3 | `pipeline/presets`, `fast` 개통, `envBridge`, 프렐류드 tree-shaking | `fast` literal end-to-end 차분·크기 예산·결정론 통과 (`V2-3b-2` 구현 완료) |
 | `V2-4a` | Phase E0 | `arch/register/arms`, `pipeline/register`, 런타임 훅, 동적 슈퍼오퍼 | 네이티브 arm 차분, 훅 카운터, superop 차분, `legacy-arms` 삭제 (`V2-4a` 구현 완료) |
-| `V2-4b` | Phase E1 | mesh 디스패처, slot permutation(`π_k`) | `nodeCount` 2~3 차분·예외·`finally` 순서 일치 |
+| `V2-4b` | Phase E1 | mesh 디스패처, slot permutation(`π_k`) | `nodeCount` 2~3 차분·예외·`finally` 순서 일치 (`V2-4b` 구현 완료) |
 | `V2-4c` | Phase E2~E3 | ISA permutation, key blinding, v2 packed codec | literal/packed × 시드 차분, key-blinding 벡터, 결정론 해시 |
 | `V2-4d` | Phase E4~E5 | chaos canopy, integrity/seal, node pool, `balanced` 공개 컷오버 | `balanced` 기본값 end-to-end 차분 + G-3 지표 무회귀 |
 | `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |

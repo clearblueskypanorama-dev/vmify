@@ -685,13 +685,13 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 7. **`arch/register/compiler.ts`**: `MeshModuleGraph`를 함수별 노드 뷰로 정규화한 뒤, 노드마다 `Assembler`로 어셈블한다.
    - `RegionNode.sourceBlockIds`로 원본 블록 id를 복원하고, 노드 밖으로 나가는 `JMP`는 `MESH_JUMP`, 조건/`AWAIT`/`END_FINALLY`는 노드 로컬 브릿지 블록으로 바꾼다. 예외 엔트리는 노드별 연속 구간으로 다시 나누고, 다른 노드의 catch는 `catchNode`로 기록한다.
    - 퓨전 스팬은 **정규화된** 블록(로컬 타깃)에서 계산한다. 스팬이 원본 타깃을 들고 있으면 로컬 라벨과 어긋나기 때문이다.
-   - 단일 노드는 `VmFunction.nodes` 없이, 다중 노드는 `VmFunction.nodes`와 `MESH_JUMP`를 그대로 방출해 `runVm`이 실행할 수 있다.
+   - 기본 단일 노드는 `VmFunction.nodes` 없이 방출한다. 다중 노드는 `MESH_JUMP`와 `VmFunction.nodes`를 그대로 방출하고, `V2-4b`의 `π` 단일 노드는 permutation을 실을 `nodes[0]`을 함께 방출한다. 모두 `runVm`이 실행할 수 있다.
 8. **`arch/register/validator.ts`**: 프로그램 전체는 `isa/validate.ts`에 위임하고, 노드 단위로는 opcode/피연산자 폭·슬롯·상수·분기 경계를 디코드해 검사한다. `MESH_JUMP`의 타깃은 다른 노드 소유이므로 프로그램 검증 단계에서만 확인한다.
 9. **레거시 경계**: `backends/superops.ts`의 절차적 정적 매처와 `backends/dynamic-superops.ts`의 folding은 `V2-6`까지 남는다. `V2-3a`는 데이터 정본(테이블·슬롯 읽기)과 새 경로의 단일 매처를 확보했고, 레거시 emitter를 새 컴파일러로 교체하는 일은 `V2-3b`·`V2-6` 몫이다.
 
 ### 4.21 v2 JsAst register 런타임 이미터 (`V2-3b-1`)
 
-> **상태**: 구현 완료(2026-12-04, `V2-4a`에서 네이티브 arm·동적 슈퍼오퍼·훅으로 확장). 단일 노드 logical 프로그램의 런타임을 JsAst로 방출한다. mesh·slot/ISA permutation·chaos·per-call·pool·integrity·MBA는 `V2-4b`~`V2-5`다.
+> **상태**: 구현 완료(2026-12-04, `V2-4a`에서 네이티브 arm·동적 슈퍼오퍼·훅, `V2-4b`에서 mesh·slot permutation으로 확장). 논리 프로그램의 런타임을 JsAst로 방출한다. ISA permutation·key blinding·chaos·per-call·pool·integrity·MBA는 `V2-4c`~`V2-5`다.
 
 1. **`arch/register/emitter.ts`**: `VmProgram` 하나를 자립 실행 IIFE로 방출한다.
    - 함수 테이블(`Uint16Array` 코드, 상수 풀, 슬롯/파라미터 수, 캡처 슬롯, 블록/핸들러, async/arrow 플래그)을 JsAst 리터럴로 만든다.
@@ -700,9 +700,9 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `_cc` 클로저 래퍼는 `new.target` 대신 `this instanceof f`로 생성자 호출을 거부한다(단일 노드 런타임 한정).
 2. **`codec/runtime-helpers.ts`**: `_T`(TDZ), `_M`/`_gm`/`_cc`(클로저), `_ca`/`_cp`/`_ar`/`_or`(arguments/spread/rest), `_tp`/`_tn`/`_sn`(ToPrimitive/ToNumeric), `_lg`/`_sg`/`_tg`(전역/`env`), `_bi`/`_ha`(핸들러 탐색), `_Cls`/`_ic`/`_sb`(클래스)를 JsAst로 만든다. 문자열 연결 대신 `JsStmt`/`JsExpr` 트리를 반환한다.
 3. **`arch/register/arms.ts`**: `runtime/emit/cases.ts`의 87개 스칼라 arm 의미를 유지한 **네이티브 JsAst 테이블**이다. 문자열 파싱 브리지(`legacy-arms.ts`)는 `V2-4a`에서 삭제됐다. 모든 상수 접근은 `readConst(frame, index)`, `ADD_I32`/`SUB_I32`/`BIT_XOR`는 `emitInt32Binary`를 통과한다.
-4. **지원 범위**: logical opcode, 단일 노드, full-mode `env`(전역 읽기/쓰기), async, class, closure, 예외, arguments/rest/spread, dynamic superop을 지원한다. 다음은 명시적으로 거부한다.
-   - `MESH_JUMP`/`CHAOS_JUMP`, `VmFunction.nodes`, `chaos`, sealed/digest/permutation/engine (각각 `V2-4b`~`V2-4d`)
-   - 병합 핸들러, handler MBA, per-call LUT, node pool, integrity (`V2-5`)
+4. **지원 범위**: logical opcode, 다중 노드(`MESH_JUMP`, `VmFunction.nodes`), slot permutation(`π_k`, `_mv`), full-mode `env`(전역 읽기/쓰기), async, class, closure, 예외, arguments/rest/spread, dynamic superop을 지원한다. 다음은 명시적으로 거부한다.
+   - `CHAOS_JUMP`, ISA permutation, physical opcode, key blinding (`V2-4c`~`V2-4d`)
+   - sealed/digest/node pool, 병합 핸들러, handler MBA, per-call LUT (`V2-5`)
    - selective의 strict `env` 상수 쓰기(`Assignment to constant variable`)는 `V2-3b-2`의 `envBridge` 경로가 담당한다.
 5. **결정론**: 심볼 아레나는 시드 0으로 고정되고, 함수/케이스/헬퍼 순서는 프로그램 순서를 따른다. 같은 프로그램은 같은 소스를 만든다. 출력은 `eval`/`new Function`을 포함하지 않는다.
 6. **검증**: 31개 차분 픽스처(스칼라·분기·루프·클로저·클래스·상속·async·rest/spread·switch·labeled continue·bigint)가 `runVm`과 `ir/oracle`에 대해 같은 `out`을 낸다. 출력은 `oxc-parser`로 재파싱해 오류 0건을 확인한다.
@@ -742,8 +742,28 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `onFrameRelease`는 코어가 만든 단일 release 함수로 모아 RET와 unwind에서 호출한다.
    - `emitTopLevelInit`과 `transformProgramAst`는 최상위 IIFE 문장에 적용되고, `RuntimeBuildContext.topStatements()`도 함께 출력된다.
 4. **동적 슈퍼오퍼**: 사용된 spec마다 하나의 inlined arm을 만든다. temp 단계는 핸들러 지역 심볼로 접히고, operand 단계는 슬롯을 읽고 쓴 뒤 `pc`를 `1 + operands.length`만큼 전진시킨다. `ADD_I32`/`SUB_I32`/`BIT_XOR` 단계도 Int32 인터셉터를 통과한다.
-5. **경계**: `V2-4a`는 여전히 단일 노드 logical 프로그램만 방출한다. `balanced`/`hardened` 공개 컷오버와 packed 이관은 각각 `V2-4d`와 `V2-4c`다.
+5. **경계**: `V2-4a` 단계에서는 단일 노드 logical 프로그램만 방출했고, `V2-4b`가 mesh·slot permutation을 추가했다. `balanced`/`hardened` 공개 컷오버와 packed 이관은 각각 `V2-4d`와 `V2-4c`다.
 6. **검증**: `register-native`가 동적 슈퍼오퍼 차분과 훅 카운터(상수·Int32·프레임 enter/release·top-level init)를 검사한다. 기존 `register-emitter` 31개 차분 + 9개 `fast` end-to-end, `differential`, `pipeline`, `size-gate`가 회귀를 막는다.
+
+### 4.24 mesh 디스패처·slot permutation (`V2-4b`)
+
+> **상태**: 구현 완료(2026-12-04). 내부 파이프라인 옵션으로 다중 노드와 `π_k`를 켤 수 있다. 공개 프리셋 컷오버는 여전히 `V2-4d`, packed·ISA permutation은 `V2-4c`다.
+
+1. **그래프 레이아웃 정본**: `graph/partition.ts`가 노드마다 `slotLayout`을 만들고, 시드는 `layout:<fnId>:<nodeId>`다. v2 컴파일러는 이 배열을 `π_k`로 사용한다. 같은 함수라도 노드마다 레이아웃이 다를 수 있으므로 전이 시 `_mv`가 필요하다.
+2. **`arch/register/compiler.ts`**: `slotPermutation`이 켜지면 `permuteCode(code, π_k, superops)`를 적용하고 `VmNodeCode.permutation`에 기록한다.
+   - 핸들러 `catchSlot`은 catch가 사는 노드의 `π`로 다시 매핑한다.
+   - `π`가 켜진 단일 노드도 `VmFunction.nodes`를 방출한다. 프레임 초기화가 `nodes[0].y`를 읽어야 하기 때문이다.
+3. **`codec/runtime-helpers.ts`**
+   - `_mv(s, a, b, n)`는 이전 노드 `π`의 값 배열을 다음 노드 `π` 위치로 옮긴다.
+   - `_bi`/`_ha`는 mesh 모드에서 `fn.n[nd].b`/`.h`를 읽고, 단일 노드 모드에서는 기존 `fn.b`/`.h`를 유지한다.
+4. **`arch/register/emitter.ts`**
+   - mesh 함수는 top-level `c/k` 대신 `n:[{c,k,y,b,h}]`를 방출하고, 핸들러 배열에 `catchNode`를 5번째 원소로 넣는다.
+   - `_mf`는 진입 노드의 `y`를 기준으로 인자/캡처 슬롯을 설치하고 프레임에 `nd: 0`을 둔다.
+   - `MESH_JUMP`는 대상 노드의 `c/k`로 커서를 바꾸고, 필요하면 `_mv`로 슬롯을 재매핑한 뒤 `pc`를 옮긴다.
+   - 예외 unwind가 다른 노드의 catch로 가면 전환·재매핑 후 그 노드의 `catchSlot`에 예외를 기록한다.
+   - `onNodeBeforeSwitch`/`onNodeAfterSwitch` 훅은 전환 전후에 실행된다.
+5. **경계**: `nodeCount`/`slotPermutation`은 `pipeline/register.ts`의 내부 옵션이다. `fast` 레시피는 nodeCount 1, π off를 유지하므로 공개 출력은 변하지 않는다.
+6. **검증**: `register-mesh`가 nodeCount 3 + π ON + dynamic superop으로 루프·try/catch·finally·클로저·클래스 차분을 수행한다. 노드별 permutation·`MESH_JUMP` 사용, cross-node catch의 `_mv` 재매핑, 노드 전환 훅, 시드 결정론도 함께 검사한다.
 
 ---
 

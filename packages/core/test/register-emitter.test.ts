@@ -1,0 +1,218 @@
+import { parseSync } from 'oxc-parser';
+import { describe, expect, it } from 'vitest';
+import { compileRegisterModule } from '../src/arch/register/compiler.js';
+import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { validateRegisterProgram } from '../src/arch/register/validator.js';
+import { partitionModule } from '../src/graph/partition.js';
+import { lowerProgram } from '../src/ir/lower.js';
+import { runOracle } from '../src/ir/oracle.js';
+import type { ModuleIR } from '../src/ir/types.js';
+import { runVm } from '../src/runtime/vm.js';
+
+const SEED = 5;
+
+interface Fixture {
+  readonly name: string;
+  readonly code: string;
+}
+
+const CORPUS: readonly Fixture[] = [
+  { name: 'integer arithmetic', code: 'out = (2 + 3 * 4) | 0;' },
+  {
+    name: 'loop and branch',
+    code: 'let total = 0; for (let i = 0; i < 8; i++) { if (i % 2 === 0) total += i; else total -= 1; } out = total;',
+  },
+  {
+    name: 'closure',
+    code: 'function counter() { let n = 0; return () => ++n; } const c = counter(); out = c() + c();',
+  },
+  {
+    name: 'object and array',
+    code: 'const o = { a: 1, b: 2 }; const a = [o.a, o.b]; out = a[0] + a[1] + o.b;',
+  },
+  {
+    name: 'global write in strict function',
+    code: 'function set() { "use strict"; out = 7; } set();',
+  },
+  {
+    name: 'try catch',
+    code: 'let x = 1; try { x = 2; throw new RangeError("boom"); } catch (e) { x += e.message.length; } out = x;',
+  },
+  {
+    name: 'class',
+    code: 'class Box { constructor(v) { this.v = v; } read() { return this.v; } } out = new Box(7).read();',
+  },
+  {
+    name: 'class inheritance',
+    code: 'class A { constructor(v) { this.v = v; } read() { return this.v; } } class B extends A { constructor(v) { super(v + 1); } read() { return super.read() + 1; } } out = new B(1).read();',
+  },
+  {
+    name: 'arguments and rest',
+    code: 'function f(a, ...rest) { return a + rest.length + arguments.length; } out = f(1, 2, 3);',
+  },
+  {
+    name: 'async await',
+    code: 'async function bump(v) { return (await Promise.resolve(v)) + 1; } bump(1).then((v) => { out = v; });',
+  },
+  { name: 'typeof globals', code: 'out = typeof missingValue + typeof out;' },
+  {
+    name: 'object rest',
+    code: 'const { a, ...rest } = { a: 1, b: 2 }; out = a + rest.b;',
+  },
+  {
+    name: 'array rest',
+    code: 'const [first, ...tail] = [3, 4, 5]; out = first + tail.length;',
+  },
+  {
+    name: 'object spread',
+    code: 'const o = { ...{ a: 1 }, b: 2 }; out = o.a + o.b;',
+  },
+  {
+    name: 'array push',
+    code: 'const a = [1]; a.push(2); out = a[0] + a[1];',
+  },
+  {
+    name: 'increment and decrement',
+    code: 'let x = 1; x++; ++x; x--; out = x;',
+  },
+  { name: 'in operator', code: "out = 'a' in { a: 1 };" },
+  {
+    name: 'delete property',
+    code: 'const o = { a: 1 }; delete o.a; out = o.a === undefined;',
+  },
+  { name: 'array spread', code: "out = [...[1, 2], 3].join(',');" },
+  {
+    name: 'native callbacks',
+    code: "out = [1, 2, 3].map((x) => x * 2).join('-');",
+  },
+  {
+    name: 'for-of',
+    code: 'let s = 0; for (const x of [1, 2, 3]) s += x; out = s;',
+  },
+  {
+    name: 'string length and index',
+    code: "const s = 'abc'; out = s.length + s[1];",
+  },
+  { name: 'bigint', code: 'out = 1n + 2n;' },
+  { name: 'native calls', code: 'out = Math.max(1, 5) + Math.min(2, 3);' },
+  {
+    name: 'do while',
+    code: 'let x = 0; do { x++; } while (x < 3); out = x;',
+  },
+  {
+    name: 'switch',
+    code: 'switch (2) { case 1: out = 1; break; case 2: out = 2; break; default: out = 3; }',
+  },
+  {
+    name: 'recursive arrow',
+    code: 'const f = (n) => n <= 1 ? 1 : n * f(n - 1); out = f(5);',
+  },
+  {
+    name: 'labeled continue',
+    code: 'let t = 0; label: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { if (j === 2) continue label; t += i * j; } } out = t;',
+  },
+  { name: 'native constructor', code: 'out = new Date(0).getTime();' },
+];
+
+function lower(code: string): ModuleIR {
+  const parsed = parseSync('emit.mjs', code, {
+    sourceType: 'module',
+    preserveParens: false,
+  });
+  if (parsed.errors.length > 0) throw new Error(parsed.errors[0]?.message);
+  return lowerProgram(parsed.program, { sourceType: 'module' }).module;
+}
+
+function compile(module: ModuleIR) {
+  const graph = partitionModule(module, { seed: SEED, nodeCount: 1 });
+  return compileRegisterModule(graph, {
+    seed: SEED,
+    fuse: true,
+    dynamicSuperops: false,
+  });
+}
+
+function emit(module: ModuleIR): string {
+  const compiled = compile(module);
+  expect(validateRegisterProgram(compiled.program)).toEqual([]);
+  return emitRegisterRuntime(compiled.program, { runtimeFnName: '__run' });
+}
+
+function runtimeOf(source: string): (
+  id: number,
+  args: readonly unknown[],
+  thisValue?: unknown,
+  env?: Record<string, unknown>,
+) => unknown {
+  const factory = new Function(`${source}\nreturn __run;`) as () => (
+    id: number,
+    args: readonly unknown[],
+    thisValue?: unknown,
+    env?: Record<string, unknown>,
+  ) => unknown;
+  return factory();
+}
+
+function makeSandbox(): Record<string, unknown> {
+  const sandbox = Object.create(globalThis) as Record<string, unknown>;
+  sandbox.out = undefined;
+  return sandbox;
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+describe('register JsAst emitter (V2-3b-1)', () => {
+  for (const fixture of CORPUS) {
+    it(`matches the VM and oracle for ${fixture.name}`, async () => {
+      const module = lower(fixture.code);
+      const source = emit(module);
+      const run = runtimeOf(source);
+
+      const oracleBox = makeSandbox();
+      const oracleValue = await runOracle(module, 0, [], { globals: oracleBox });
+      await flushMicrotasks();
+      const oracleOut = oracleBox.out;
+
+      const vmBox = makeSandbox();
+      const vmValue = await runVm(compile(module).program, 0, [], { globals: vmBox });
+      await flushMicrotasks();
+      const vmOut = vmBox.out;
+
+      const emitBox = makeSandbox();
+      await run(0, [], undefined, emitBox);
+      await flushMicrotasks();
+      const emittedOut = emitBox.out;
+
+      expect(oracleValue).toBe(vmValue);
+      expect(emittedOut).toBe(oracleOut);
+      expect(emittedOut).toBe(vmOut);
+    });
+  }
+
+  it('emits parseable, CSP-safe code deterministically', () => {
+    const module = lower(
+      'let total = 0; for (let i = 0; i < 4; i++) total += i; out = total;',
+    );
+    const first = emit(module);
+    const second = emit(module);
+    expect(second).toBe(first);
+    expect(first).not.toContain('eval(');
+    expect(first).not.toContain('new Function');
+    const parsed = parseSync('emitted.mjs', first, { sourceType: 'module' });
+    expect(parsed.errors).toEqual([]);
+  });
+
+  it('rejects mesh programs until V2-3b-2', () => {
+    const module = lower(
+      'let total = 0; for (let i = 0; i < 8; i++) total += i; out = total;',
+    );
+    const graph = partitionModule(module, { seed: SEED, nodeCount: 2 });
+    const compiled = compileRegisterModule(graph, { seed: SEED, fuse: true });
+    expect(compiled.program.functions[0]?.nodes?.length).toBeGreaterThan(1);
+    expect(() => emitRegisterRuntime(compiled.program)).toThrow(/single-node|V2-3b-2/);
+  });
+});

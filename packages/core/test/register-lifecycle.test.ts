@@ -8,6 +8,7 @@ import { obfuscate } from '../src/index.js';
  */
 
 const OUT = '__v2_lifecycle_out';
+const OUT_REJECT = '__v2_lifecycle_reject';
 
 interface RuntimeEntry {
   perCallStats?: () => {
@@ -102,6 +103,51 @@ describe('v2 per-call LUT (V2-5c)', () => {
     });
     expect(result.code).not.toContain('_$ck');
     expect(result.code).not.toContain('perCallStats');
+  });
+
+  it('decodes merged W,C arms under hardened per-call (V2-0)', async () => {
+    const code = `
+      function tag(x) { return "m-" + x; }
+      out = [tag(1), tag(2)];
+    `.replaceAll('out =', `${OUT} =`);
+    const result = obfuscate(code, {
+      preset: 'hardened',
+      mode: 'full',
+      packaging: 'literal',
+      perCallDecode: true,
+      seed: 1,
+    });
+    expect(result.code).not.toContain('m-');
+    expect((await execute(result.code)).out).toEqual(await native(code));
+  });
+
+  it('releases per-call state when a hardened async entry rejects (V2-0)', async () => {
+    const result = obfuscate(
+      `
+        async function boom() {
+          const s = "async-boom";
+          await Promise.resolve();
+          throw new Error(s);
+        }
+        __reject = boom();
+      `.replaceAll('__reject =', `${OUT_REJECT} =`),
+      {
+        preset: 'hardened',
+        mode: 'full',
+        packaging: 'literal',
+        perCallDecode: true,
+        seed: 1,
+      },
+    );
+    const source = result.code.replace(/__vmify_run\(0, \[\], void 0\);\s*$/, '');
+    const entry = new Function(`${source}\nreturn __vmify_run;`)() as RuntimeEntry;
+    const sandbox = Object.create(globalThis) as Record<string, unknown>;
+    sandbox[OUT_REJECT] = undefined;
+    entry(0, [], undefined, sandbox);
+    await expect(sandbox[OUT_REJECT] as Promise<unknown>).rejects.toThrow('async-boom');
+    const stats = entry.perCallStats?.();
+    expect(stats?.refCount).toBe(0);
+    expect(stats?.activeLuts).toBe(0);
   });
 });
 

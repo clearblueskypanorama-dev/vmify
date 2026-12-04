@@ -1,0 +1,155 @@
+import type { NodeId, MeshFunctionGraph, MeshModuleGraph, RegionNode } from '../graph/types.js';
+import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
+import type { ValidationIssue } from '../isa/validate.js';
+import type { FrameSymbols, RuntimeBuildContext } from '../js-ast/context.js';
+import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
+
+/**
+ * v2 pipeline contracts (`V2-3a`, `docs/IR.md` §4.20).
+ *
+ * These interfaces separate three concerns that used to leak into each other:
+ * the frame ABI shared by every architecture, the per-architecture compiler,
+ * and the feature plugins that transform the graph or the artifact. The
+ * emitter-facing members are optional so the register compiler can land before
+ * the JsAst emitter (`V2-3b`) without stubs that would silently do nothing.
+ */
+
+/** Outer frame contract every architecture has to honour. */
+export interface FrameAbi {
+  readonly slots: SymId;
+  readonly cells: SymId;
+  readonly env: SymId;
+}
+
+export interface NodeSwitchSymbols {
+  readonly frame: FrameSymbols;
+  readonly fromNode: JsExpr;
+  readonly toNode: JsExpr;
+}
+
+export interface CompileContext {
+  readonly module: MeshModuleGraph;
+  readonly seed: number;
+  subSeed(namespace: string): number;
+}
+
+export interface CompiledBlock {
+  readonly id: number;
+  readonly offset: number;
+}
+
+export interface CompiledNode<TPayload = unknown> {
+  readonly nodeId: NodeId;
+  readonly archId: string;
+  readonly fnId: number;
+  readonly blocks: readonly CompiledBlock[];
+  readonly usedOpcodes: ReadonlySet<number>;
+  readonly payload: TPayload;
+}
+
+export interface ArchDispatchGroup<TPayload = unknown> {
+  readonly archId: string;
+  readonly entryNode: number;
+  readonly nodes: readonly CompiledNode<TPayload>[];
+}
+
+export interface BundleArtifact {
+  readonly nodes: readonly CompiledNode<unknown>[];
+  readonly superops: readonly DynamicSuperopSpec[];
+  readonly metadata: ReadonlyMap<string, unknown>;
+}
+
+/** Minimal writer the artifact codec exposes to architecture plugins. */
+export interface ByteWriter {
+  u8(value: number): void;
+  u16(value: number): void;
+  u32(value: number): void;
+  bytes(value: Uint8Array): void;
+}
+
+/** Symbols of the wire reader every payload reader receives. */
+export interface WireReaderSymbols {
+  readonly readU8: SymId;
+  readonly readU16: SymId;
+  readonly readU32: SymId;
+  readonly readBytes: SymId;
+}
+
+/**
+ * Runtime hooks every feature plugin may contribute. Only the core lifecycle
+ * splices `fs.pop()`; a plugin returns cleanup for the single frame it is given
+ * (`V2-0` contract).
+ */
+export interface RuntimeHooks {
+  emitTopLevelInit?(ctx: RuntimeBuildContext): readonly JsStmt[];
+  wrapConstRead?(
+    next: (f: FrameSymbols, idx: JsExpr) => JsExpr,
+  ): (f: FrameSymbols, idx: JsExpr) => JsExpr;
+  wrapInt32Binary?(
+    next: (
+      op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',
+      lhs: JsExpr,
+      rhs: JsExpr,
+      ctx: RuntimeBuildContext,
+    ) => JsExpr,
+  ): (
+    op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',
+    lhs: JsExpr,
+    rhs: JsExpr,
+    ctx: RuntimeBuildContext,
+  ) => JsExpr;
+  extraFrameProperties?(
+    fnSym: SymId,
+    entryNodeSym: SymId,
+    ctx: RuntimeBuildContext,
+  ): readonly { readonly key: string; readonly value: JsExpr }[];
+  onFrameEnter?(frameSym: SymId, fnIdExpr: JsExpr, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Called exactly once per frame on RET, unwind and async cancellation. */
+  onFrameRelease?(frameSym: SymId, ctx: RuntimeBuildContext): readonly JsStmt[];
+  onNodeBeforeSwitch?(transition: NodeSwitchSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  onNodeAfterSwitch?(transition: NodeSwitchSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  transformProgramAst?(stmts: readonly JsStmt[], ctx: RuntimeBuildContext): readonly JsStmt[];
+}
+
+export interface FeaturePlugin<TOptions = void> {
+  readonly id: string;
+  readonly requires?: readonly string[];
+  readonly runAfter?: readonly string[];
+
+  validateOptions?(options: TOptions, enabledPlugins: ReadonlySet<string>): void;
+  transformGraph?(
+    graph: MeshModuleGraph,
+    options: TOptions,
+    ctx: CompileContext,
+  ): MeshModuleGraph;
+  transformArtifact?(
+    artifact: BundleArtifact,
+    options: TOptions,
+    ctx: CompileContext,
+  ): BundleArtifact;
+  createRuntimeHooks?(options: TOptions, artifact: BundleArtifact): RuntimeHooks;
+}
+
+/**
+ * One architecture's slice of a bundle. The emitter members are populated in
+ * `V2-3b`; keeping them optional makes the absence explicit instead of
+ * returning placeholder AST.
+ */
+export interface VmArchitecturePlugin<TPayload = unknown> {
+  readonly archId: string;
+  supports(node: RegionNode, fn: MeshFunctionGraph): boolean;
+  compileNode(
+    node: RegionNode,
+    fn: MeshFunctionGraph,
+    module: MeshModuleGraph,
+    ctx: CompileContext,
+  ): CompiledNode<TPayload>;
+  validateNode(node: CompiledNode<TPayload>, fn: MeshFunctionGraph): readonly ValidationIssue[];
+  serializePayload?(payload: TPayload, writer: ByteWriter): void;
+  emitPayloadReader?(reader: WireReaderSymbols, ctx: RuntimeBuildContext): JsExpr;
+  emitDispatcher?(
+    group: ArchDispatchGroup<TPayload>,
+    syms: FrameSymbols,
+    ctx: RuntimeBuildContext,
+  ): JsStmt;
+}

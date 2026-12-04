@@ -642,6 +642,25 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - 새 런타임 핸들러는 문자열을 직접 조립하지 않는다. 상수는 `ctx.readConst`, Int32 이항 연산은 `ctx.emitInt32Binary`를 통과한다.
    - 프레임 배열(`fs`)을 파괴적으로 비우는 코드는 `pipeline/lifecycle.ts`만 생성한다. 플러그인은 단일 프레임 정리 문장만 반환한다(`V2-3`).
 
+### 4.19 v2 단일 `ModuleIR` selective와 그래프 파티션 (`V2-2`)
+
+> **상태**: 구현 완료(2026-12-04). 결정 근거는 [ADR-0009](./adr/0009-v2-architecture-and-migration.md) `D40`·`D42`·`D43`이다.
+
+1. **단일 파싱·단일 lowering (`frontend/selector.ts`, `ir/lower/`)**:
+   - `"use vmify"` 타깃은 `start`/`end`/`capturedOuter`만 선택하고, 더 이상 `standaloneSource`를 만들거나 타깃마다 다시 파싱하지 않는다. `parseSync`/`analyzeScopes`는 원본 파일에 1회만 수행한다.
+   - `LowerOptions.targetStarts`가 주어지면 타깃 함수와 그 안에 중첩된 함수만 하나의 `ModuleBuilder`에 배치한다. 함수 id는 0(도달 불가한 placeholder) + 타깃 forest 순으로 연속이고, `ModuleIR.entries`가 각 타깃의 `fnId`를 노출한다.
+   - 타깃 forest 바깥 바인딩은 `outerBindings`로 분류해 `LOAD_GLOBAL`/`STORE_GLOBAL`/`TYPEOF_GLOBAL`로 내린다. 호스트 스텁의 라이브 `env` 브릿지가 이를 가로채며, 쓰기는 strict `env` store로 처리해 outer `const` 위반이 런타임 `TypeError`가 된다.
+   - 각 타깃은 자신의 이름 바인딩을 프레임 로컬 셀로 초기화한다. 재귀 호출은 `CALL_DIRECT`로 남고, 값으로 읽을 때는 같은 셀에서 읽어 프레임 안 `f === f`를 보존한다.
+   - selective script 입력도 타깃은 module 시맨틱으로 낮춘다(기존 standalone 래퍼 파싱과 동일). full 모드의 script 거부는 유지한다.
+2. **`PreparedModule` v3 (`prepared.ts`)**:
+   - `schemaVersion: 3`. `module` 하나에 full/selective 모두의 lowered IR을 담고, `targets[].entryFnId`가 스텁과 엔트리를 연결한다. `mergeSelectivePrograms`·`relocateFunctionIds`·`__vmify_factory`는 삭제됐다.
+   - selective 스텁은 런타임 엔트리를 직접 호출한다(`runtime(entryFnId, args, this[, env])`). 외부 캡처가 없는 기명 함수 표현식은 팩토리를 거치지 않는다.
+   - 타깃/중첩 함수 id가 처음부터 고유하므로 **selective에서도 `dynamicSuperops`가 정상 활성화**된다.
+3. **그래프 파티션 (`graph/`)**:
+   - `MeshModuleGraph`/`RegionNode`/`MeshEdge` 계약을 추가하고, 어셈블리 이전에 블록을 리전으로 나눈다. `RegionNode.blocks`는 노드 로컬 0..n-1 id를 쓴다.
+   - `fixedSlots`는 오직 `IR_OPS[*].contiguousWindow`에서 산출한다. 빈 윈도우도 base 슬롯을 예약해 레거시 `collectFixedSlots`와 동일한 집합을 만든다. `slotLayout`은 `fixedSlots`를 항등 매핑한다.
+   - `MeshEdge`는 서로 다른 노드 사이 전이만 기록하며 결정론적 순서를 유지한다. 경계 연산 납치와 `targetPc` 채우기는 `V2-4`의 `chaos-canopy`가 담당한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

@@ -208,7 +208,7 @@ IR Bytecode → Compact Varint 직렬화
    - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
    - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
 
-### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`~`M3.2` 구현 완료, `M3.3` 미착수)
+### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`~`M3.2` 구현 완료, `M3.3` 설계 확정·미착수)
 
 1. **`M3.0` 무회귀 구조화 게이트**:
    - `ChaosEngineRegistry` + 4단계 `MeshPipeline` + `MeshProfileOverride` 이관 후 기존 전체 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal·packed golden SHA-256 완전 불변, 등록된 모든 혼돈 엔진에 대한 자동 `runVm`↔standalone 패리티 하네스 통과.
@@ -219,16 +219,18 @@ IR Bytecode → Compact Varint 직렬화
    - **납치 2-pass 재어셈블 결정성 (`M3.2c`)**: `HijackedEdgeOp` 확정 함수만 pass B에서 `IRPass`/`NodePass`를 **원본 블록 id + op index** 기준으로 재실행하고, pass A의 `edgeKey → 엔진` 강제 배정(`forcedEdgeEngines`)으로 동일 사이트·`CHAOS_JUMP` 타깃·`π_k`를 재현한다. 동일 seed 반복 시 pass A/B 선택과 최종 바이트가 100% 동일하고, 재계획 실패 시 pass A 결과로 원자적 폴백함을 단정한다(어셈블된 `node.code` 사후 절단 금지). hot block·`try` 범위 후보는 0건이어야 한다.
    - **엔진 3·4 프로토타입 게이트 (`M3.2a`/`M3.2b`)**: `CombinatorSpine`은 세 `SlotFile` 종류에서 레이아웃·`out32`를 재현하고 `MAX_REDUCTION_STEPS`를 넘지 않으며 힙 할당 `0`건이어야 한다. `InvertibleDag`는 Atom별 구조적 전단사 + 경계값·10,000-벡터 양방향 왕복 + T-함수 비트 단위 삼각 역산(≤32스텝)을 통과해야 한다.
    - **`chaosPlans` 패리티 (`M3.2b`)**: `EmitRuntimeOptions.chaosPlans`로 주입한 `DagPlan`과 `VmRunOptions.chaosPlans`가 동일 엣지에서 같은 `out32`/슬롯을 내며, 와이어 v5에는 플랜 필드가 추가되지 않아야 한다.
+   - **동적 슈퍼오퍼 계약 (`M3.3a`)**: id `128..135`가 `enc`/`dec`의 고정점이고 나머지 248개만 치환되는지, `VmProgram.superops`/`VmRunOptions.superops`/packed 런타임이 같은 결과를 내는지, 동일 seed의 ON/OFF가 시맨틱 100% 동일한지, `instructionSize`/`validateProgram`/`relocateCode`/`permuteCode`/`analyzeProgram`이 테이블을 인지하는지 단정한다. 정적 슈퍼오퍼(`ROTL`/`XOR_USHR`/`ADD_JMP`)·납치 후보와 사이트가 겹치면 0건이어야 하고, pass B 재기준화 실패 시 pass A 결과로 폴백해야 한다.
+   - **핸들러 MBA·병합 핸들러 (`M3.3b`)**: `ADD_I32`/`SUB_I32`/`BIT_XOR` MBA가 경계값 + 1,000쌍에서 비트 일치하고 `runVm` 정규 시맨틱이 불변이어야 한다. 병합 후에도 `enc` 엄격 전단사·`dec` 모호성 `0`·공유 `case` 라벨 수가 기대와 일치해야 하며, 플래그 OFF 경로는 기존 방출 바이트와 동일해야 한다.
    - **와이어 v5**: `version = 5` 왕복(참조 디코더 + standalone `_u`, `TAG_BLINDED_STRING = 8`(UTF-16)·`TAG_BLINDED_STRING_WTF8 = 9` 포함) 및 구버전(`v4` 이하) `RangeError` 거부. `fast` literal golden은 완전 불변이며, `fast` packed golden은 `M2.4` 선례와 동일하게 `M3.1`에서 1바이트 헤더(`4 → 5`)·`_u` 버전 검사(`!== 5`) 변경분만 반영해 1회 재고정한다(`0 B` 증가).
 3. **축 ② 성능·크기 (Standalone JS 벤치 경로 신설)**:
    - **Standalone JS 측정 경로 (`measureStandalonePreset`)**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행하므로 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정할 수 없다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가한다.
-   - **핫 루프 속도 회복 실증 (`M3.3`)**: `measureStandalonePreset`의 `balanced`에서 동적 슈퍼오퍼 ON이 OFF 대비 **유의미한 속도 개선**을 실증하고, `M3.1` 엔진별 ISA 치환·키 블라인딩(노드 스폰 시 1회 디코드)의 핫 루프 추가 비용이 `0 ns/op`(무회귀)임을 확인한다(구체 상한은 `M3.3` 1차 실측으로 확정).
+   - **핫 루프 속도 회복 실증 (`M3.3`)**: `measureStandalonePreset`의 `balanced`에서 동적 슈퍼오퍼 ON이 OFF 대비 **유의미한 속도 개선**을 실증하고, `M3.1` 엔진별 ISA 치환·키 블라인딩(노드 스폰 시 1회 디코드)의 핫 루프 추가 비용이 `0 ns/op`(무회귀)임을 확인한다. CI는 회귀만 차단(`median(on) ≤ median(off) × 1.02`)하고, 5% 개선 목표는 커밋되는 리포트 JSON으로 판정한다.
    - **크기 예산**: `fast` literal golden **완전 불변**, `balanced` 4픽스처 **min+gzip ≤ 12 KB**(목표 `≤ 10 KB`, `M3.1`~`M3.3` 1차 실측으로 확정), `hardened` 4픽스처 **min+gzip ≤ 20 KB**, selective 스텁 **min+gzip ≤ 6 KB** 유지.
 4. **축 ③ 정적 저항성 & Tier 1 역난독화 (`D31`)**:
    - **평문 문자열·정적 프로퍼티 키 노출 0건 (`M3.1`)**: `mode: 'full'`(`HOT_SOURCE`, `KEY_EXPOSURE_FIXTURE`)의 `exposed`가 `literal`/`packed` 모두 **`[]`(0건)**, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`임을 `vitest` CI에서 단정.
-   - **2시드 방출 JS AST 구조 유사도 (정확한 정의)**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 전체 및 디스패처 구간별로 산출한다(상한은 `M3.3` 1차 실측으로 고정).
+   - **2시드 방출 JS AST 구조 유사도 (정확한 정의)**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 전체 및 디스패처 구간별로 산출한다. 1차 실측값을 리포트에 기준선으로 커밋하고, 이후 측정이 기준선 + `0.05`를 넘으면 CI 실패로 판정한다.
    - **Packed 섀넌 엔트로피 (정확한 정의)**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
-   - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`과 `synchrony`를 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행해 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트를 커밋한다.
+   - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`과 `synchrony`를 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트만 커밋한다(CI 게이트 제외).
 
 ---
 

@@ -215,3 +215,19 @@ interface CallFrame {
    - 컴파일러 합성기와 `runVm`은 `packages/core/src/runtime/chaos/`의 **단일 TS 소스**를 공유하고, standalone emitter는 고정 `(engine, slots, ticket, salt, prog)` 벡터로 `emitter-parity.test.ts`에서 패리티를 잠근다.
    - `MapQueue-VM`은 §4.2에서 캡처한 `Map` 내장 메서드를 `.call`로 호출하고, 미사용 혼돈 엔진은 standalone 출력에서 트리셰이킹한다.
    - **Phase 3 (`M3.0`/`M3.2`, [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)) 확장 계약**: 모든 혼돈 엔진은 `ChaosEnginePlugin` 1파일 디스크립터로 통합되어 자동 패리티 하네스의 검증을 받는다. `M3.2`에서 추가되는 `3: CombinatorSpine`(제로 할당 `Int32Array` 힙, 정적 스텝 상한)과 `4: InvertibleDag`(시드별 `DagPlan` 기반 JS AST 합성 + Kerckhoffs Judo 순수 `Int32` 연산 납치)도 `INV-T1` 100% 동기·무상태·비예외 범위 마스킹·`SlotFile` 보존 계약을 동일하게 준수한다. `DagPlan`은 와이어 필드가 아니라 `chaosPlans` sidecar로 전달하며, `M3.2c`의 납치 후보는 IR에 존재하는 `ADD_I32`/`SUB_I32`/`BIT_XOR`로 한정한다(IR `ROTL` 없음).
+
+---
+
+## 7. 동적 슈퍼오퍼 · 방출 전용 핸들러 변이 실행 계약 (`M3.3` 설계 확정, 미구현)
+
+> 상세 ABI·사이트 규칙·프리셋 배분은 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md) `D30`·`D31`과 [IR.md](./IR.md) §4.16이 정본이다.
+
+1. **동적 슈퍼오퍼 (`dynamicSuperops`, `balanced`/`hardened`)**:
+   - id `128..135`는 영구 `OPS`가 아니라 `VmProgram.superops`의 임시 스펙이며, `enc`/`dec`에서 고정점이다. 스펙은 `{ id, operands, steps: { op, args }[] }`이고 `args`는 `operands` 인덱스다.
+   - 각 스텝은 정규 `Op`와 동일한 시맨틱·`ToInt32` 규칙을 따르며, 앞 스텝의 `dst`를 뒤 스텝이 읽을 수 있다. 스텝은 분기·예외·호출을 포함하지 않는다.
+   - `runVm`은 raw id가 `program.superops`(또는 `VmRunOptions.superops`)에 있으면 `dec_e` 이전에 스텝을 순차 실행하고, 없으면 기존 물리→논리 경로로 돌아간다. standalone literal/packed는 동일 스펙을 클로저로 캡처해 같은 결과를 내야 한다.
+   - `instructionSize`/`validateProgram`/`relocateCode`/`permuteCode`/`analyzeProgram`/`collectUsedOpcodes`는 테이블을 선택적으로 조회한다. 테이블이 없는 프로그램의 바이트·동작은 변하지 않는다.
+2. **방출 전용 핸들러 변이 (`handlerMba`/`mergedHandlers`, `hardened`)**:
+   - 두 기능은 standalone JS 방출 구조만 바꾸며 와이어·`runVm` 시맨틱을 바꾸지 않는다. `enc`의 엄격 전단사와 `dec_e` 모호성 `0`은 유지된다.
+   - MBA는 `ADD_I32`/`SUB_I32`/`BIT_XOR`에 한정하고 모든 입력에서 비트 동일해야 한다. 병합 핸들러는 같은 피연산자 시그니처의 콜드 op만 묶고 `compute` 핫 루프는 제외한다.
+   - 플래그 OFF 경로는 기존 방출 바이트와 100% 동일해야 하며, `fast`/`balanced` golden은 불변이다.

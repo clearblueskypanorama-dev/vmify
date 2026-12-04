@@ -549,7 +549,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 7. **`G-2.5` 게이트**: 시맨틱 100%, 엔진 4·레지스터 엔진 동시 존재(이종성), 블록 경계 높이 0·catch 리셋·`await` 제외, `π_k`/sealed/packed/`NodePool` 왕복, `hardened` 크기·속도 예산, `fast`/`balanced` 불변을 [BENCH_GATES.md](./BENCH_GATES.md) §3.5에서 판정한다.
 
-### 4.16 Phase 3 (`G-3`) 다형성 메쉬·혼돈 수풀 v2·와이어 v5 계약 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정, 미구현)
+### 4.16 Phase 3 (`G-3`) 다형성 메쉬·혼돈 수풀 v2·와이어 v5 계약 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정, `M3.3` 미구현)
 
 > **상태**: `M3.0`~`M3.2` 구현 완료(2026-12-04) — `M3.3` 설계 확정·미착수. 아키텍처 근거·완결 인터페이스·프리셋 표는 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md)을 따른다. Phase 3는 **`M3.0`(구조화) → `M3.1`(ISA 치환·키 블라인딩·v5) → `M3.2`(Chaos v2·경계 얽힘) → `M3.3`(동적 슈퍼오퍼·MBA·병합 핸들러·G-3 종결)** 4개 마일스톤으로 순차 구현한다.
 
@@ -578,14 +578,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **구현 단위**: `M3.2a` `CombinatorSpine` → `M3.2b` `InvertibleDag` → `M3.2c` Kerckhoffs Judo 2-pass. 각 단위는 독립 커밋이며 엔진 3·4는 프로토타입 게이트 통과 후 편입한다. 와이어는 `version = 5`를 유지하고 `hop.engine`의 `u8`만 `0..4`로 확장한다.
    - **Engine `3: CombinatorSpine`**: 고정 `Int32Array` 힙 위에서 `S`/`K`/`I`/`B`/`C` 무변수 그래프 축약 + 말단 델타 콤비네이터를 제로 할당으로 실행(`maxSlots = 256`, `MAX_REDUCTION_STEPS` 정적 종료 보장, ~300 B min+gzip). `prog` = `[stepCount, (tag, operand)*]`; `synthesize`는 `perm`을 인접 전치 합성으로 인코딩하고 `ticket`을 역산한다. 세 `SlotFile` 종류 왕복·레이아웃·`out32`·스텝 상한·제로 할당을 먼저 고정한다.
    - **Engine `4: InvertibleDag`**: 구조적 전단사 증명이 있는 `Int32` Atom 풀(홀수 곱셈 아핀, `rotl32`, **2-adic T-함수**(**출력 비트 $i$가 입력 비트 $\le i$에만 의존하는 성질을 이용한 비트 단위 삼각 역산, 최대 32스텝**), 상수 XOR, $SL(2,\mathbb{Z})$ 전단, ARX 혼합, 콴들 스텝)에서 `createBuildPlan`으로 `DagPlan`(깊이 3~5)을 조립하고 Boundary Melting으로 시드별 JS AST를 방출한다. `DagPlan`은 `EmitRuntimeOptions.chaosPlans`/`VmRunOptions.chaosPlans` sidecar로만 전달하고 와이어에는 싣지 않는다. Atom별 전단사 증명 + 경계값·10,000-벡터 양방향 왕복 + Taint Coupling을 검증하며, 5-스텝 Newton은 프로토타입이 전 구간 성립을 증명할 때만 허용한다.
-   - **Kerckhoffs Judo ABI (`hardened`, `boundaryEntanglement: true`)**: `_ch`가 이미 `SlotFile`을 입출력하므로 새 ISA opcode 없이 동작한다. `IRPass`는 Cold Path(`B ∉ hotBlocks`)이면서 `try` 범위 밖인 `MESH_JUMP` 블록 말미의 순수 `Int32` 연산(`ADD_I32`/`SUB_I32`/`BIT_XOR`) 1~2개를 후보 사이드카로 태깅한다(**IR에 `ROTL` 없음**). `EdgePass`는 Engine `4` 배정 시 `edgeKey`와 `removeOps`만 확정하고, Stage 3b가 **원본 블록 id + op index** 기준으로 해당 함수를 재어셈블한 뒤 타깃 물리 슬롯(`π_B`) 디스크립터를 `hop.prog`에 직렬화해 `DagPlan` 마스크 `m32`와 결합·`o[dst']`에 기록한다. pass B는 pass A의 `forcedEdgeEngines`로 사이트·엔진 배정을 재현하며, 실패 시 pass A 결과와 원본 블록으로 원자적 폴백한다.
+   - **Kerckhoffs Judo ABI (`hardened`, `boundaryEntanglement: true`)**: `_ch`가 이미 `SlotFile`을 입출력하므로 새 ISA opcode 없이 동작한다. `IRPass`는 Cold Path(`B ∉ hotBlocks`)이면서 `try` 범위 밖인 `MESH_JUMP` 블록 말미의 순수 `Int32` 연산(`ADD_I32`/`SUB_I32`/`BIT_XOR`) 1~2개를 후보 사이드카로 태깅한다(**IR에 `ROTL` 없음**). `EdgePass`는 Engine `4` 배정 시 `edgeKey`와 `removeOps`만 확정하고, Stage 3b가 **원본 블록 id + op index** 기준으로 해당 함수를 재어셈블한 뒤 타깃 물리 슬롯(`π_B`) 디스크립터를 `hop.prog` 꼬리에 `[u16 count][u32 expectedMask][(opTag u8, dst' u16, a' u16, b' u16)*]`로 직렬화한다. 런타임은 `o[dst'] = (op(o[a'], o[b']) ^ m32 ^ expectedMask) | 0`으로 기록하고 `dst' >= o.length`인 엔트리는 건너뛴다(`m32 !== expectedMask`면 비즈니스 결과가 오염되는 바인딩). pass B는 pass A의 `forcedEdgeEngines`로 사이트·엔진 배정을 재현하며, 실패 시 pass A 결과와 원본 블록으로 원자적 폴백한다.
    - **엔진 풀·프로필**: enabled 풀에서 시드 기반 균등 선택. `balanced` = `[braid, map-queue, combinator-spine]`(1-hop), `hardened` = 5종(1~3-hop), `boundaryEntanglement`는 `hardened` 기본 `true`.
 
 4. **`M3.3` 핫/콜드 분리 다형성 — 동적 슈퍼오퍼 · 핸들러 MBA · Fallthrough 병합 핸들러 (`D30`, `D31`)**:
-   - **핫 루프 동적 슈퍼오퍼 (`balanced`/`hardened`)**: `VmProgram.superops?: readonly DynamicSuperopSpec[]`에 임시 opcode id `128..135`(`MAX_DYNAMIC_SUPEROPS = 8`)의 피연산자 레이아웃과 스텝을 정의하고 `instructionSize`/`validateProgram`/`relocateCode`가 선택적 `superops` 테이블을 조회해 단일 소스 원칙을 유지한다. standalone은 융합된 단일 `case enc_e[id]:` JS 핸들러를 방출하므로 와이어 추가 필드가 없으며, `runVm`은 `program.superops`(또는 `VmRunOptions.superops`)로 자동 패리티를 유지한다.
-   - **핸들러 수준 경량 MBA (`hardened`)**: `ADD_I32`/`SUB_I32`/`BIT_XOR` 32비트 정수 핸들러로 한정(`ADD_ANY` 미적용, `BigInt`/`-0`/`NaN` 무영향).
-   - **콜드 패스 다기능 병합 핸들러 (`hardened`)**: `enc_e`의 엄격한 전단사를 유지한 채 `data`/`control` 콜드 opcode 2~3개의 고유 물리 `case` 라벨을 **fallthrough 공유 본문**(`case P_A: case P_B:`)으로 병합해 `dec_e` 모호성 없이 정적 리프팅을 방해한다(`compute` 핫 루프 제외).
-   - **`G-3` 검증 게이트**: standalone JS 벤치(`measureStandalonePreset`), 3-노드 AST 슁글 가중 Jaccard 유사도, 바이너리 섀넌 엔트로피, `packages/bench` 격리 `webcrack`/`synchrony`를 [BENCH_GATES.md](./BENCH_GATES.md) §3.6·§4에서 판정한다.
+   - **핫 루프 동적 슈퍼오퍼 (`balanced`/`hardened`)**: `VmProgram.superops?: readonly DynamicSuperopSpec[]`에 `{ id: 128..135, operands, steps: { op, args }[] }`를 정의한다. `steps[].args`는 `operands` 인덱스이며 스텝은 정규 `Op` 시맨틱이다. `instructionSize`/`validateProgram`/`relocateCode`/`permuteCode`/`collectUsedOpcodes`/`analyzeProgram`이 선택적 `superops` 테이블을 조회한다. `isa/maps.ts`는 128..135를 고정점으로 예약하고 나머지 248개만 치환한다. standalone은 융합 스텝을 인라인한 단일 `case id:` 핸들러를 방출하므로 와이어 추가 필드가 없고, `runVm`은 `program.superops`(또는 `VmRunOptions.superops`)를 `dec_e` 이전에 순차 실행한다.
+   - **사이트 계약**: `IRPass`는 핫 블록 안의 순수 32비트 ALU 2~3개 연속 구간만 마이닝하고, 중간 `dst` 1회 읽기·점프 타깃/핸들러/terminator 불포함·정적 슈퍼오퍼(`ROTL`/`XOR_USHR`/`ADD_JMP`) 및 납치 후보와의 비중첩을 강제한다. 최대 8개 스펙을 동일 op 체인끼리 재사용하며, 사이트는 `(blockId, 원본 op index)`로 식별한다. pass B는 테이블을 재사용하고 `removeOps` 인덱스만 재기준화하며, 불일치 시 pass A로 폴백한다.
+   - **핸들러 수준 경량 MBA (`hardened`)**: `ADD_I32`/`SUB_I32`/`BIT_XOR` 32비트 정수 핸들러로 한정(`ADD_ANY` 미적용, `BigInt`/`-0`/`NaN` 무영향). 선형 MBA 항등식 풀에서 시드로 변형을 골라 방출하고, 경계값 + 1,000쌍으로 비트 일치를 고정한다. `runVm`은 정규 시맨틱을 유지한다.
+   - **콜드 패스 다기능 병합 핸들러 (`hardened`)**: `enc_e`의 엄격한 전단사를 유지한 채 `data`/`control` 콜드 opcode 중 같은 피연산자 시그니처 2~3개의 고유 물리 `case` 라벨을 **fallthrough 공유 본문**(`case P_A: case P_B: { const _p = c[pc]; ... }`)으로 병합한다(`compute` 핫 루프 제외). 병합 그룹은 시드로 결정론적으로 고른다.
+   - **`G-3` 검증 게이트**: standalone JS 벤치(`measureStandalonePreset`, CI는 2% 회귀 차단·5% 개선 목표는 리포트), 3-노드 AST 슁글 가중 Jaccard(1차 실측 기준선 +`0.05` 회귀 차단), 바이너리 섀넌 엔트로피(`≥ 7.0 bits/byte`), `packages/bench` 격리 `webcrack`/`synchrony` 리포트(CI 제외)를 [BENCH_GATES.md](./BENCH_GATES.md) §3.6·§4에서 판정한다.
 
 ---
 

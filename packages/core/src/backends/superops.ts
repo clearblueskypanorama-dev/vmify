@@ -484,18 +484,8 @@ export function emitBlockWithSuperops(
   for (let i = 0; i < tailCut; ) {
     const op0 = ops[i]!;
 
-    const site = dynamicAt?.get(i);
-    if (site !== undefined && i + site.length <= tailCut) {
-      assembler.dynamicSuperop(site.spec.id, site.words);
-      for (const step of site.spec.steps) {
-        constNums.delete(site.words[step.args[0]!]!);
-      }
-      i += site.length;
-      continue;
-    }
-
     // Intra-block XOR_USHR: USHR(t, x, k) + BIT_XOR(x, x, t)
-    if (enabled.has('XOR_USHR') && dynamicAt === undefined && i + 1 < tailCut && op0.op === 'USHR') {
+    if (enabled.has('XOR_USHR') && i + 1 < tailCut && op0.op === 'USHR') {
       const op1 = ops[i + 1]!;
       if (
         op1.op === 'BIT_XOR' &&
@@ -511,7 +501,7 @@ export function emitBlockWithSuperops(
     }
 
     // Intra-block ROTL: SHL(t0, x, k1) + USHR(t1, x, k2) + BIT_OR(dst, t0, t1) where k1 + k2 === 32
-    if (enabled.has('ROTL') && dynamicAt === undefined && i + 2 < tailCut && op0.op === 'SHL') {
+    if (enabled.has('ROTL') && i + 2 < tailCut && op0.op === 'SHL') {
       const op1 = ops[i + 1]!;
       const op2 = ops[i + 2]!;
       const k1Val = constNums.get(op0.b);
@@ -535,6 +525,16 @@ export function emitBlockWithSuperops(
         i += 3;
         continue;
       }
+    }
+
+    const site = dynamicAt?.get(i);
+    if (site !== undefined && i + site.length <= tailCut) {
+      assembler.dynamicSuperop(site.spec.id, site.words);
+      for (const step of site.spec.steps) {
+        constNums.delete(site.words[step.args[0]!]!);
+      }
+      i += site.length;
+      continue;
     }
 
     cb.emitOp(op0);

@@ -90,11 +90,6 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
     options.dynamicSuperops === true
       ? buildDynamicSuperopPlan(module.functions, options.seed ?? 0)
       : undefined;
-  if (dynamicPlan !== undefined) {
-    // Pure-ALU static idioms would overlap mined dynamic sites.
-    enabled.delete('ROTL');
-    enabled.delete('XOR_USHR');
-  }
   const synthesis: MeshSynthesisOptions = {
     ...(options.engines !== undefined ? { engines: options.engines } : {}),
     ...(options.pi !== undefined ? { pi: options.pi } : {}),

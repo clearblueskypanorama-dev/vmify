@@ -31,21 +31,17 @@ export function buildEngineSuperopArms(
 
 
 function formatSuperopArm(spec: DynamicSuperopSpec): string {
-  const names = spec.operands.map((_, index) => `_q${String(index)}`);
-  const declaration = names
-    .map((name, index) => `${name} = c[pc + ${String(index + 1)}]`)
-    .join(', ');
-  const head = declaration.length === 0 ? '' : `const ${declaration}; `;
+  const word = (index: number): string => `c[pc + ${String(index + 1)}]`;
   const steps = spec.steps
     .map((step) => {
-      const dst = names[step.args[0]!]!;
-      const a = names[step.args[1]!]!;
+      const dst = word(step.args[0]!);
+      const a = word(step.args[1]!);
       if (step.op === Op.MOV) return `s[${dst}] = s[${a}];`;
-      const b = names[step.args[2]!]!;
+      const b = word(step.args[2]!);
       return `s[${dst}] = ${expression(step.op, `s[${a}]`, `s[${b}]`)};`;
     })
     .join(' ');
-  return `case ${String(spec.id)}: { ${head}${steps} pc += ${String(1 + spec.operands.length)}; break; }`;
+  return `case ${String(spec.id)}: { ${steps} pc += ${String(1 + spec.operands.length)}; break; }`;
 }
 
 function expression(op: number, left: string, right: string): string {

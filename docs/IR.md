@@ -883,8 +883,18 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 1. **`pipeline/presets.ts`**: `HARDENED_RECIPE`가 nodeCount 4, fuse, dynamic superops, `π`, engines, chaos를 켠다. `v2PipelineRecipe`는 `fast` literal을 제외한 모든 프리셋·패키징에 레시피를 돌려준다.
 2. **profile 게이트**: `prepared.ts`는 `handlerMba`, `mergedHandlers`, `runtimeSynthesis`, `perCall`, `asyncHops`, `fiber`를 profile에서 그대로 전달한다. `hardened` 기본값은 MBA·merged·async hop·fiber ON, synthesis·per-call OFF다.
-3. **출력 기준선**: `fast` literal·packed golden은 그대로다. `balanced`는 V2-4d-3 기준의 결정론·크기 예산을 유지하고, async 오류 정리 경로만 보강됐다. `hardened`는 v1 바이트 고정 대신 결정론·G-3 리포트로 판정한다.
+3. **출력 기준선**: `fast` literal golden은 그대로이고, packed는 `V2-6a`에서 v2 기준으로 재고정한다. `balanced`는 V2-4d-3 기준의 결정론·크기 예산을 유지하고, async 오류 정리 경로만 보강됐다. `hardened`는 v1 바이트 고정 대신 결정론·G-3 리포트로 판정한다.
 4. **검증**: `async-contract`가 native/v1 mesh/v2 mesh/v2 emitted 4자 패리티로 `INV-T1~T4`를 통과한다. `preset-mesh`, `selective`, `prepared`, `obfuscate`, `v2-hotfix`, `register-*`, `size-gate`가 회귀를 막고, `bench:m4`가 hardened v2 지표를 재생성한다.
+
+### 4.33 v2 단일 빌드 (`V2-6a`)
+
+> **상태**: 구현 완료(2026-12-05). `fast` packed까지 v2 레시피를 쓰고, v1 롤백 스위치를 제거했다.
+
+1. **`pipeline/presets.ts`**: `v2PipelineRecipe(preset)`이 `fast`/`balanced`/`hardened` 모두 레시피를 돌려준다. `PIPELINE_VERSION` 스위치는 삭제하고 `PipelineVersion` 타입만 `metadata` 호환으로 남긴다.
+2. **`prepared.ts`**: `compileForPreset`과 `emitRuntime`에서 v1 분기를 제거했다. `metadata.pipelineVersion`은 항상 `'v2'`다.
+3. **`runtime/codegen/`**: v2 이미터가 쓰는 support emitter(`blind`, `chaos`, `fiber`, `integrity`, `pool`, `percall`, `unpack`, `mba`, `merge`, `synthesis`, `chaos-arms`, `invertible`)를 `runtime/emit/`에서 분리했다. v1 전용 `runtime/emit/*`는 `V2-6b`에서 삭제한다.
+4. **출력 기준선**: `fast` packed는 v1 바이트 golden을 폐기하고 v2 결정론 SHA-256과 min+gzip 예산으로 재고정한다. literal golden은 유지한다.
+5. **검증**: `size-gate`가 packed golden·결정론·예산을 검사하고, `register-*`·`obfuscate`·`prepared`·`preset-mesh`·`selective` 배치가 v2 단일 경로를 검증한다.
 
 ---
 

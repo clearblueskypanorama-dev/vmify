@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3`·`V2-5` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3`·`V2-5` 완료, `V2-6` 진행 중)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -79,6 +79,16 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 
 entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 순서를 쓴다. artifact 단계에서 바이트코드를 직접 제거하면 분기·핸들러 오프셋 보정이 필요하고 ISA 변경 없이는 안전하지 않기 때문이다.
 
+### D46. `V2-6`은 레거시 삭제와 실행 기준 전환을 세 단계로 나눈다
+
+`V2-6`은 v1 컴파일러·이미터·해석기를 한 번에 지우지 않고, 실행 기준을 먼저 옮긴다.
+
+- **`V2-6a` v2 단일 빌드**: `fast` packed까지 `FAST_RECIPE`로 보내고 `PIPELINE_VERSION` 롤백 스위치를 제거한다. v2 이미터가 쓰는 support emitter는 `runtime/emit/`에서 `runtime/codegen/`으로 옮겨 v1 전용 모듈과 분리한다. `fast` packed는 v1 바이트 golden을 폐기하고 v2 결정론 SHA-256과 크기 예산으로 재고정한다.
+- **`V2-6b` v1 삭제**: `backends/*`, `runtime/emit.ts`와 v1 전용 `runtime/emit/{cases,frame,prelude,serialize,superops,transition}.ts`, `runtime/vm.ts`를 삭제한다. `runVm`은 v2 `VmProgram`의 참조 실행기 역할까지 겸했으므로, 테스트 기준을 native JS·`runOracle`·emitted v2 런타임으로 나눈다.
+- **`V2-6c` bench/export 전환**: bench는 `runRegisterPipeline`과 emitted v2 진단(`fiberStats`/`perCallStats`/`synthesisMode`)으로 옮기고, `bench:m4` 리포트를 재생성한다. `instructions`/`nsPerOp` 유지가 필요하면 v2 이미터에 opt-in `counters`를 추가하고, 요청이 없으면 벽시계 지표만 남긴다.
+
+`runVm` 삭제는 D39의 “v2 인메모리 실행기는 `ir/oracle.ts` 하나”를 완성한다. `fast` packed의 v1 바이트 보존은 D43의 “바이트 동일성이 아니라 의미 차분” 원칙에 따라 폐기한다.
+
 ---
 
 ## 계약 유지·폐기 요약
@@ -92,7 +102,8 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | wire v5 바이트 | 폐기 | v2 wire는 `archId` 포함 |
 | `PreparedModule` v2 JSON | 폐기 | v3로 대체 |
 | `fast` literal golden SHA | 폐기(예산·결정론 해시로 대체) | 크기 캡은 유지 |
-| 내부 `runtime/emit/*`, `backends/pipeline.ts` | `V2-6`에서 삭제 | 그 전까지 유지 |
+| `fast` packed golden SHA | `V2-6a`에서 v2 기준으로 재고정 | 결정론 SHA-256·크기 캡 유지 |
+| 내부 `runtime/emit/*`, `backends/pipeline.ts` | `V2-6`에서 삭제 | v2 support emitter는 `runtime/codegen/`으로 이동 |
 
 ---
 
@@ -117,7 +128,10 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-5b` | Phase E6b | boundary entanglement 2-pass, hardened chaos 차분 | engine 2/4·3-hop·hijack 패리티, 실패 시 plain mesh 롤백 (`V2-5b` 구현 완료) |
 | `V2-5c` | Phase E7a | per-call LUT, async hop, fiber slice | LUT 수명·pin 균형·슬라이스 회계, `INV-T1~T4` v2 프리뷰 (`V2-5c` 구현 완료) |
 | `V2-5d` | Phase E7b | `hardened` 공개 컷오버 | recipe·profile 게이트, `INV-T1~T4`, G-3, `V2-0` (`V2-5d` 구현 완료) |
-| `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |
+| `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | `V2-6a`~`c` 완료, bench·`bench:m4` 재통과 |
+| `V2-6a` | Phase E8a | `fast` packed v2, support emitter 이동 | packed 결정론·크기 예산, 단일 recipe (`V2-6a` 구현 완료) |
+| `V2-6b` | Phase E8b | v1 compiler/emitter/VM 삭제, test reference 전환 | v1 import 0, oracle/emitted 배치 green, opt-in counters |
+| `V2-6c` | Phase E8c | bench/cli/export 전환, reports | bench·`bench:m4` 재통과 |
 | `V2-7` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 
 각 마일스톤은 문서 커밋 → 코드·테스트 커밋 순서를 따른다. `balanced` 기본값이 `packed`이므로 packed 이관은 `V2-4c`, 공개 컷오버는 `V2-4d`에서 한 번만 수행한다.

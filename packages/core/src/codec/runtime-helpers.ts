@@ -751,11 +751,6 @@ export function fnv1aMixExpr(h: string, value: string): string {
   return `Math.imul((${h} ^ (${value} >>> 0)) >>> 0, ${String(FNV_PRIME)}) >>> 0`;
 }
 
-/** `const _mx = (h, v) => ...`; the emitter declares it once per bundle. */
-export function emitFnv1aMixHelper(name = '_mx'): string[] {
-  return [`  const ${name} = (h, v) => ${fnv1aMixExpr('h', 'v')};`];
-}
-
 /** Base64 text to bytes, accumulating eight-bit groups from six-bit digits. */
 export function emitBase64DecodeLines(
   indent: string,

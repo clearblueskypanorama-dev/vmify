@@ -300,21 +300,6 @@ describe('shared runtime helpers (V2-7b)', () => {
   const CODE =
     'let total = 0; for (let i = 0; i < 8; i++) total = (total + i) | 0; out = total + "shared";';
 
-  it('emits one FNV-1a mix helper and shares it across accumulators', () => {
-    for (const preset of ['balanced', 'hardened'] as const) {
-      const source = obfuscate(CODE, {
-        preset,
-        mode: 'full',
-        sourceType: 'module',
-        seed: SEED,
-      }).code;
-      const declarations = source.match(/\b_\$mx = \(h, v\)/g) ?? [];
-      const references = source.match(/\b_\$mx\(/g) ?? [];
-      expect(declarations, preset).toHaveLength(1);
-      expect(references.length, preset).toBeGreaterThan(0);
-    }
-  });
-
   it('keeps fast literal and packed bundles free of the shared helper', () => {
     for (const packaging of ['literal', 'packed'] as const) {
       const source = obfuscate(CODE, {

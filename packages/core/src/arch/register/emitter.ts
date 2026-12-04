@@ -45,7 +45,6 @@ import {
   buildPerCallHelper,
   buildSynthesisHelper,
   buildTdzHelper,
-  emitFnv1aMixHelper,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
 import {
@@ -532,10 +531,6 @@ export function emitRegisterRuntime(
           ),
         )
       : [];
-  // `V2-7b`: one FNV-1a mix helper per bundle when any accumulator is present.
-  const fnvNeeded =
-    features.hasNodePool || features.hasIntegrity || perCall !== undefined;
-  if (fnvNeeded) rawPrelude.unshift(...namespaceRaw(emitFnv1aMixHelper()));
   if (features.hasChaos) {
     rawPrelude.push(
       ...namespaceRaw(

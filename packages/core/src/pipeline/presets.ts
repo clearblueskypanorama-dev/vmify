@@ -22,7 +22,8 @@ export interface PipelineRecipe {
 }
 
 /**
- * Rollback switch for the v2 cutover. `hardened` joins the pipeline in `V2-5`.
+ * Rollback switch for the v2 cutover. All presets join the v2 pipeline in
+ * `V2-5d`; `fast` packed stays on the v1 codec.
  */
 export const PIPELINE_VERSION: PipelineVersion = 'v2';
 
@@ -46,13 +47,23 @@ const BALANCED_RECIPE: PipelineRecipe = {
   chaos: true,
 };
 
+const HARDENED_RECIPE: PipelineRecipe = {
+  version: 'v2',
+  nodeCount: 4,
+  fuse: true,
+  dynamicSuperops: true,
+  slotPermutation: true,
+  engines: true,
+  chaos: true,
+};
+
 /**
  * Returns the v2 recipe for a request, or `undefined` when the v1 code path has
  * to serve it.
  *
  * `fast` stays literal-only so the existing packed golden keeps its v1 codec.
- * `balanced` uses v2 for both literal and packed output after the `V2-4d-3`
- * cutover. `hardened` remains v1 until `V2-5`.
+ * `balanced` and `hardened` use v2 for both literal and packed output after
+ * their cutovers.
  */
 export function v2PipelineRecipe(
   preset: ObfuscatePreset,
@@ -61,5 +72,5 @@ export function v2PipelineRecipe(
   if (PIPELINE_VERSION !== 'v2') return undefined;
   if (preset === 'fast') return packaging === 'literal' ? FAST_RECIPE : undefined;
   if (preset === 'balanced') return BALANCED_RECIPE;
-  return undefined;
+  return HARDENED_RECIPE;
 }

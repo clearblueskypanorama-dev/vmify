@@ -481,7 +481,7 @@ function verifySites(
         }
         for (let offset = 0; offset < site.length; offset++) {
           const op = block.ops[site.start + offset]!;
-          if (Op[op.op as keyof typeof Op] !== site.spec.steps[offset]!.op) {
+          if (Op[op.op as keyof typeof Op] !== site.sourceOps[offset]) {
             throw new Error(
               `mesh: dynamic superop site in block ${String(block.id)} no longer matches its chain`,
             );

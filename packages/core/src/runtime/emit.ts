@@ -222,15 +222,16 @@ function collectEngineCases(
         return physical;
       };
       const groups =
-        mergedHandlers === true && (id === 1 || id === 2)
-          ? selectMergeGroups(ordered, seed)
+        mergedHandlers === true && (id === 0 || id === 1 || id === 2)
+          ? selectMergeGroups(ordered, deriveSubSeed(seed, `merge-engine:${String(id)}`))
           : [];
       const merged = new Set(groups.flat());
       const arms = ordered
         .filter((opcode) => !merged.has(opcode))
         .map((opcode) => formatOpcodeArm(physicalOf(opcode), bodies.get(opcode)!));
-      for (const group of groups) arms.push(formatMergedArm(group, physicalOf));
-      arms.push(...buildSuperopArms(superops, opcodes));
+      for (const group of groups) arms.push(formatMergedArm(group, physicalOf, mba));
+      arms.push(...buildSuperopArms(superops, opcodes, physicalOf));
+      if (map !== undefined) shuffle(arms, deriveSubSeed(seed, `arm-layout:${String(id)}`));
       return { id, arms };
     });
 }

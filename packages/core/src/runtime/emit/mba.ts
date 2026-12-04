@@ -11,6 +11,8 @@ import { deriveSubSeed } from '../../mutation/seed.js';
 export interface MbaOptions {
   readonly enabled?: boolean;
   readonly seed?: number;
+  /** Optional 1-based variant index override for exhaustive variant testing. */
+  readonly variantIndex?: number;
 }
 
 type Expression = (left: string, right: string) => string;
@@ -31,8 +33,15 @@ const SUB_VARIANTS: readonly Expression[] = [
 const XOR_VARIANTS: readonly Expression[] = [
   (x, y) => `${x} ^ ${y}`,
   (x, y) => `((${x} | ${y}) - (${x} & ${y})) | 0`,
-  (x, y) => `((${x} + ${y}) - 2 * (${x} & ${y})) | 0`,
+  (x, y) => `(((${x} | 0) + (${y} | 0)) - 2 * (${x} & ${y})) | 0`,
+  (x, y) => `((~${x} & ${y}) | (${x} & ~${y}))`,
 ];
+
+/** Number of non-canonical MBA variants available for `op`. */
+export function mbaVariantCount(op: number): number {
+  const variants = variantsFor(op);
+  return variants === undefined ? 0 : Math.max(0, variants.length - 1);
+}
 
 /** Canonical handler expression for a 3-operand Int32 opcode. */
 export function int32Expression(
@@ -44,9 +53,17 @@ export function int32Expression(
   if (mba?.enabled === true) {
     const variants = variantsFor(op);
     if (variants !== undefined && variants.length > 1) {
-      const seed = mba.seed ?? 0;
-      const index = 1 + (deriveSubSeed(seed, `mba:${String(op)}`) % (variants.length - 1));
-      return variants[index]!(left, right);
+      const count = variants.length - 1;
+      const index =
+        mba.variantIndex !== undefined
+          ? 1 + (((mba.variantIndex - 1) % count + count) % count)
+          : 1 + (deriveSubSeed(mba.seed ?? 0, `mba:${String(op)}`) % count);
+      const body = variants[index]!(left, right);
+      if (op === Op.BIT_XOR) {
+        return `(typeof ${left} === "number" && typeof ${right} === "number" ? ${body} : ${left} ^ ${right})`;
+      }
+      const fallback = op === Op.ADD_I32 ? `(${left} + ${right}) | 0` : `(${left} - ${right}) | 0`;
+      return `(typeof ${left} === "number" && typeof ${right} === "number" && (${left} | 0) === ${left} && (${right} | 0) === ${right} ? ${body} : ${fallback})`;
     }
   }
   switch (op) {

@@ -652,14 +652,14 @@ export function synthesizeFromIR(
       `selective merge produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
     );
   }
-  const emission = remapForEmission(program, seed, profile);
+  const emission = remapForEmission(program, seed, selectiveProfile);
   const runtimeCode = emitRuntime(
     emission.program,
     runtimeFnName,
     prepared.maxCallDepth,
     seed,
     packaging,
-    profile,
+    selectiveProfile,
     envBridge,
     emission.analysis,
     emission.maps,
@@ -692,7 +692,7 @@ export function synthesizeFromIR(
       seed,
       packaging,
       virtualizedFunctions: prepared.targets.map((target) => target.name || '<anonymous>'),
-      profile,
+      profile: selectiveProfile,
     },
   };
 }

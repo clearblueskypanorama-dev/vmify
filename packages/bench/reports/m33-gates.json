@@ -6,15 +6,19 @@
       {
         "preset": "balanced",
         "kernel": "k-int-hash",
-        "medianMs": 428.0009,
-        "nsPerOp": 428.0009,
+        "packaging": "literal",
+        "instructions": 40000018,
+        "medianMs": 503.752199999999,
+        "nsPerOp": 12.593799332790274,
         "checksum": 3206402928
       },
       {
         "preset": "balanced",
         "kernel": "k-array-scan",
-        "medianMs": 230.29019999999946,
-        "nsPerOp": 230.29019999999946,
+        "packaging": "literal",
+        "instructions": 30000603,
+        "medianMs": 257.3944999999985,
+        "nsPerOp": 8.57964421581788,
         "checksum": 1437096774
       }
     ],
@@ -22,46 +26,50 @@
       {
         "preset": "balanced",
         "kernel": "k-int-hash",
-        "medianMs": 415.5100000000002,
-        "nsPerOp": 415.5100000000002,
+        "packaging": "literal",
+        "instructions": 48000019,
+        "medianMs": 439.56970000000047,
+        "nsPerOp": 9.157698458411037,
         "checksum": 3206402928
       },
       {
         "preset": "balanced",
         "kernel": "k-array-scan",
-        "medianMs": 262.95960000000014,
-        "nsPerOp": 262.95960000000014,
+        "packaging": "literal",
+        "instructions": 33000604,
+        "medianMs": 284.3032000000021,
+        "nsPerOp": 8.615090802580525,
         "checksum": 1437096774
       }
     ],
     "speedup": {
-      "k-int-hash": 0.9598472720573059,
-      "k-array-scan": 1.066697655709514
+      "k-int-hash": 1.0510612665863523,
+      "k-array-scan": 1.1406035589271366
     },
     "pair": [
       {
         "preset": "balanced",
         "kernel": "k-int-hash",
-        "onMs": 218.1918999999998,
-        "offMs": 209.4309000000003,
-        "speedup": 0.9598472720573059,
+        "onMs": 207.6858000000002,
+        "offMs": 218.29050000000007,
+        "speedup": 1.0510612665863523,
         "checksum": 272352416
       },
       {
         "preset": "balanced",
         "kernel": "k-array-scan",
-        "onMs": 119.82729999999901,
-        "offMs": 127.8194999999996,
-        "speedup": 1.066697655709514,
+        "onMs": 135.327299999999,
+        "offMs": 154.35479999999916,
+        "speedup": 1.1406035589271366,
         "checksum": 1195408308
       }
     ]
   },
   "ast": {
-    "overall": 0.9507306349411613,
-    "dispatcher": 0.9576399394856279
+    "overall": 0.940181031090122,
+    "dispatcher": 0.9130666666666667
   },
-  "entropy": 7.949860679802552,
+  "entropy": 7.954704080723123,
   "instructions": {
     "on": 800018,
     "off": 960019,

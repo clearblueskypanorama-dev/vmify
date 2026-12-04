@@ -8,9 +8,9 @@ describe('M3.3 static resistance gate', () => {
     const first = obfuscate(HOT_SOURCE, { preset: 'hardened', mode: 'full', seed: 1 }).code;
     const second = obfuscate(HOT_SOURCE, { preset: 'hardened', mode: 'full', seed: 2 }).code;
     const similarity = measureAstSimilarity(first, second);
-    // Pinned from the first M3.3 measurement (0.951 / 0.958) plus margin.
-    expect(similarity.overall).toBeLessThanOrEqual(0.97);
-    expect(similarity.dispatcher).toBeLessThanOrEqual(0.98);
+    // Pinned from the hardened M3.3 measurement (0.940 / 0.913) plus margin.
+    expect(similarity.overall).toBeLessThanOrEqual(0.96);
+    expect(similarity.dispatcher).toBeLessThanOrEqual(0.94);
   });
 
   it('keeps the packed payload above 7.0 bits/byte', () => {

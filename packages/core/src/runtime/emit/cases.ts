@@ -16,15 +16,31 @@ const RELOAD = 'c = f.c; k = f.k;';
 function emitArithmetic(add: Add, mba?: MbaOptions): void {
   const left = 's[c[pc+2]]';
   const right = 's[c[pc+3]]';
+  const mbaOn = mba?.enabled === true;
   add(Op.CONST, 's[c[pc+1]] = k[c[pc+2]]; pc += 3;');
   add(Op.MOV, 's[c[pc+1]] = s[c[pc+2]]; pc += 3;');
-  add(Op.ADD_I32, `s[c[pc+1]] = ${int32Expression(Op.ADD_I32, left, right, mba)!}; pc += 4;`);
-  add(Op.SUB_I32, `s[c[pc+1]] = ${int32Expression(Op.SUB_I32, left, right, mba)!}; pc += 4;`);
+  add(
+    Op.ADD_I32,
+    mbaOn
+      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.ADD_I32, '_x', '_y', mba)!}; pc += 4;`
+      : `s[c[pc+1]] = ${int32Expression(Op.ADD_I32, left, right)!}; pc += 4;`,
+  );
+  add(
+    Op.SUB_I32,
+    mbaOn
+      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.SUB_I32, '_x', '_y', mba)!}; pc += 4;`
+      : `s[c[pc+1]] = ${int32Expression(Op.SUB_I32, left, right)!}; pc += 4;`,
+  );
   add(Op.MUL_I32, 's[c[pc+1]] = (s[c[pc+2]] * s[c[pc+3]]) | 0; pc += 4;');
   add(Op.IMUL32, 's[c[pc+1]] = Math.imul(s[c[pc+2]], s[c[pc+3]]); pc += 4;');
   add(Op.BIT_AND, 's[c[pc+1]] = s[c[pc+2]] & s[c[pc+3]]; pc += 4;');
   add(Op.BIT_OR, 's[c[pc+1]] = s[c[pc+2]] | s[c[pc+3]]; pc += 4;');
-  add(Op.BIT_XOR, `s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, left, right, mba)!}; pc += 4;`);
+  add(
+    Op.BIT_XOR,
+    mbaOn
+      ? `const _x = ${left}, _y = ${right}; s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, '_x', '_y', mba)!}; pc += 4;`
+      : `s[c[pc+1]] = ${int32Expression(Op.BIT_XOR, left, right)!}; pc += 4;`,
+  );
   add(Op.SHL, 's[c[pc+1]] = s[c[pc+2]] << s[c[pc+3]]; pc += 4;');
   add(Op.SHR, 's[c[pc+1]] = s[c[pc+2]] >> s[c[pc+3]]; pc += 4;');
   add(Op.USHR, 's[c[pc+1]] = s[c[pc+2]] >>> s[c[pc+3]]; pc += 4;');

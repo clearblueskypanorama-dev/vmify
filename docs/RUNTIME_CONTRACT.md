@@ -223,11 +223,11 @@ interface CallFrame {
 > 상세 ABI·사이트 규칙·프리셋 배분은 [ADR-0007](./adr/0007-phase3-polymorphic-mesh-and-chaos-v2.md) `D30`·`D31`과 [IR.md](./IR.md) §4.16이 정본이다.
 
 1. **동적 슈퍼오퍼 (`dynamicSuperops`, `balanced`/`hardened`)**:
-   - id `128..135`는 영구 `OPS`가 아니라 `VmProgram.superops`의 임시 스펙이며, `enc`/`dec`에서 고정점이다. 스펙은 `{ id, operands, steps: { op, args }[] }`이고 `args`는 `operands` 인덱스다.
-   - 각 스텝은 정규 `Op`와 동일한 시맨틱·`ToInt32` 규칙을 따르며, 앞 스텝의 `dst`를 뒤 스텝이 읽을 수 있다. 스텝은 분기·예외·호출을 포함하지 않는다.
-   - `runVm`은 raw id가 `program.superops`(또는 `VmRunOptions.superops`)에 있으면 `dec_e` 이전에 스텝을 순차 실행하고, 없으면 기존 물리→논리 경로로 돌아간다. standalone literal/packed는 동일 스펙을 클로저로 캡처해 같은 결과를 내야 한다.
+   - id `128..135`는 영구 `OPS`가 아니라 `VmProgram.superops`의 임시 스펙이며, `enc`/`dec`의 256-엔트리 엔진별 전단사에 포함된다. 스펙은 `{ id, operands, steps: { op, dst, inputs }[] }`이고 `dst`/`inputs`는 피연산자(`operand`) 또는 핸들러 로컬 임시 변수(`temp`)다.
+   - 각 스텝은 정규 `Op`와 동일한 시맨틱·`ToInt32` 규칙을 따르며, 단일 사용 중간 레지스터는 로컬 임시 변수로 접힌다. 스텝은 분기·예외·호출을 포함하지 않는다.
+   - `runVm`은 `dec_e`로 물리 opcode를 논리 id로 복원한 뒤 `program.superops`(또는 `VmRunOptions.superops`)에 해당 스펙이 있으면 스텝을 순차 실행한다. standalone literal/packed는 물리 `case enc[id]:`로 인라인해 같은 결과를 낸다.
    - `instructionSize`/`validateProgram`/`relocateCode`/`permuteCode`/`analyzeProgram`/`collectUsedOpcodes`는 테이블을 선택적으로 조회한다. 테이블이 없는 프로그램의 바이트·동작은 변하지 않는다.
 2. **방출 전용 핸들러 변이 (`handlerMba`/`mergedHandlers`, `hardened`)**:
    - 두 기능은 standalone JS 방출 구조만 바꾸며 와이어·`runVm` 시맨틱을 바꾸지 않는다. `enc`의 엄격 전단사와 `dec_e` 모호성 `0`은 유지된다.
-   - MBA는 `ADD_I32`/`SUB_I32`/`BIT_XOR`에 한정하고 모든 입력에서 비트 동일해야 한다. 병합 핸들러는 같은 피연산자 시그니처의 콜드 op만 묶고 `compute` 핫 루프는 제외한다.
+   - MBA는 `ADD_I32`/`SUB_I32`/`BIT_XOR`에 한정하고 타입/`Int32` 가드로 모든 JS 입력(`NaN`/`undefined`/소수/문자열/`BigInt`/`valueOf`)에서 네이티브와 동일해야 한다. 병합 핸들러는 같은 피연산자 시그니처(`W,R,R`/`W,R`/`W,C`/`W`)의 스칼라 op를 fallthrough로 묶고 MBA를 보존한다(핫 루프는 인라인 동적 슈퍼오퍼로 실행).
    - 플래그 OFF 경로는 기존 방출 바이트와 100% 동일해야 하며, `fast`/`balanced` golden은 불변이다.

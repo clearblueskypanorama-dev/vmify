@@ -8,8 +8,8 @@
       "version": "2.16.0"
     }
   ],
-  "sourceBytes": 31613,
-  "outputBytes": 41080,
+  "sourceBytes": 31359,
+  "outputBytes": 40750,
   "recoveredNames": [],
   "markers": [],
   "status": "no-leak"

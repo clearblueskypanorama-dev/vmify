@@ -1,22 +1,23 @@
-import type { DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
+import type { DynamicSuperopArg, DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
 import { Op } from '../../isa/spec.js';
 
 /**
  * Emits one inlined `case id:` arm per fused spec (`M3.3a`).
  *
- * The operand list is positional (`steps[].args` index into it), so the arm
- * reads every word once and applies the steps in order with canonical `Int32`
- * semantics.
+ * Single-use intermediates live in handler-local `const _tN` temporaries so
+ * hot loops avoid redundant `slots` writes/reads; physical `case` labels follow
+ * the owning engine's ISA permutation when `physicalOf` is supplied.
  */
 export function buildSuperopArms(
   superops: readonly DynamicSuperopSpec[] | undefined,
   used: ReadonlySet<number>,
+  physicalOf: (logical: number) => number = (id) => id,
 ): string[] {
   if (superops === undefined) return [];
   const arms: string[] = [];
   for (const spec of superops) {
     if (!used.has(spec.id)) continue;
-    arms.push(formatSuperopArm(spec));
+    arms.push(formatSuperopArm(spec, physicalOf(spec.id)));
   }
   return arms;
 }
@@ -25,23 +26,26 @@ export function buildSuperopArms(
 export function buildEngineSuperopArms(
   superops: readonly DynamicSuperopSpec[] | undefined,
   used: ReadonlySet<number>,
+  physicalOf: (logical: number) => number = (id) => id,
 ): string[] {
-  return buildSuperopArms(superops, used);
+  return buildSuperopArms(superops, used, physicalOf);
 }
 
-
-function formatSuperopArm(spec: DynamicSuperopSpec): string {
+function formatSuperopArm(spec: DynamicSuperopSpec, caseId: number): string {
   const word = (index: number): string => `c[pc + ${String(index + 1)}]`;
+  const read = (arg: DynamicSuperopArg): string =>
+    arg.kind === 'temp' ? `_t${String(arg.index)}` : `s[${word(arg.index)}]`;
   const steps = spec.steps
     .map((step) => {
-      const dst = word(step.args[0]!);
-      const a = word(step.args[1]!);
-      if (step.op === Op.MOV) return `s[${dst}] = s[${a}];`;
-      const b = word(step.args[2]!);
-      return `s[${dst}] = ${expression(step.op, `s[${a}]`, `s[${b}]`)};`;
+      const rhs =
+        step.op === Op.MOV
+          ? read(step.inputs[0]!)
+          : expression(step.op, read(step.inputs[0]!), read(step.inputs[1]!));
+      if (step.dst.kind === 'temp') return `const _t${String(step.dst.index)} = ${rhs};`;
+      return `s[${word(step.dst.index)}] = ${rhs};`;
     })
     .join(' ');
-  return `case ${String(spec.id)}: { ${steps} pc += ${String(1 + spec.operands.length)}; break; }`;
+  return `case ${String(caseId)}: { ${steps} pc += ${String(1 + spec.operands.length)}; break; }`;
 }
 
 function expression(op: number, left: string, right: string): string {

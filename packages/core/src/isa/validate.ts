@@ -540,15 +540,18 @@ function checkDefiniteAssignment(
 
     if (spec !== undefined) {
       // Steps run in order inside one instruction, so a later step may read a
-      // slot an earlier step just wrote.
+      // slot an earlier step just wrote (internal temps stay outside `slots`).
       for (const step of spec.steps) {
-        for (let arg = 1; arg < step.args.length; arg++) {
-          const slot = code[pc + 1 + step.args[arg]!]!;
+        for (const input of step.inputs) {
+          if (input.kind !== 'operand') continue;
+          const slot = code[pc + 1 + input.index]!;
           if (slot >= fn.slotCount) continue;
           if (written.has(slot)) continue;
           if (!incoming.has(slot)) report(pc, `${String(slot)}:${String(step.op)}`, slot);
         }
-        written.add(code[pc + 1 + step.args[0]!]!);
+        if (step.dst.kind === 'operand') {
+          written.add(code[pc + 1 + step.dst.index]!);
+        }
       }
     } else if (definition !== undefined) {
       definition.operands.forEach((kind, index) => {

@@ -531,7 +531,9 @@ export function emitBlockWithSuperops(
     if (site !== undefined && i + site.length <= tailCut) {
       assembler.dynamicSuperop(site.spec.id, site.words);
       for (const step of site.spec.steps) {
-        constNums.delete(site.words[step.args[0]!]!);
+        if (step.dst.kind === 'operand') {
+          constNums.delete(site.words[step.dst.index]!);
+        }
       }
       i += site.length;
       continue;

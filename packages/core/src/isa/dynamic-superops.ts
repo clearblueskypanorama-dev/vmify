@@ -3,17 +3,25 @@ import type { OperandKind } from './spec.js';
 /**
  * Ephemeral dynamic superoperators (`M3.3`, `docs/IR.md` §4.16).
  *
- * Ids `128..135` are not part of the permanent `OPS` table. They are defined by
- * `VmProgram.superops` and are fixed points of every engine ISA map, so the
- * same id names the same fused step chain in every node.
+ * Logical ids `128..135` are not part of the permanent `OPS` table. They are
+ * defined by `VmProgram.superops` and permuted per engine by `EngineMaps` just
+ * like static opcodes. Single-use intermediate registers within a fused window
+ * fold into handler-local temporaries (`kind: 'temp'`) instead of round-tripping
+ * through `slots`.
  */
 export const DYNAMIC_SUPEROP_BASE = 128;
 export const MAX_DYNAMIC_SUPEROPS = 8;
 
-/** One fused step; `args` index into the owning spec's `operands` list. */
+/** Reference to either an emitted bytecode operand word or an internal temp. */
+export type DynamicSuperopArg =
+  | { readonly kind: 'operand'; readonly index: number }
+  | { readonly kind: 'temp'; readonly index: number };
+
+/** One fused step; `dst` and `inputs` address operands or internal temps. */
 export interface DynamicSuperopStep {
   readonly op: number;
-  readonly args: readonly number[];
+  readonly dst: DynamicSuperopArg;
+  readonly inputs: readonly DynamicSuperopArg[];
 }
 
 export interface DynamicSuperopSpec {
@@ -27,6 +35,8 @@ export interface DynamicSuperopSite {
   /** Index of the first covered op in the original block. */
   readonly start: number;
   readonly length: number;
+  /** Original logical `Op` sequence covered by this site, for pass-B verification. */
+  readonly sourceOps: readonly number[];
   readonly spec: DynamicSuperopSpec;
   /** Operand words in spec order (logical slots before `π`). */
   readonly words: readonly number[];

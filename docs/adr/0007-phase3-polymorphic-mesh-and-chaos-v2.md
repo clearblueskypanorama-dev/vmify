@@ -274,28 +274,28 @@ export interface ChaosEnginePlugin {
 > **구현 단위 (2026-12-04 확정)**: `M3.3a` 동적 슈퍼오퍼 → `M3.3b` 핸들러 MBA·병합 핸들러 → `M3.3c` standalone 벤치·`G-3` 게이트. 코드 전에 본 절과 `IR.md` §4.16을 먼저 확정·커밋하고, 각 단위는 `tsc`·영향 테스트·전체 스위트 배치 실행을 통과한 뒤 독립 커밋한다.
 
 1. **핫 루프 동적 슈퍼오퍼 (`dynamicSuperops: true`, `balanced`/`hardened`)**:
-   - **단일 소스 원칙 유지 (`DynamicSuperopTable`)**: 임시 opcode id `128..135`(`MAX_DYNAMIC_SUPEROPS = 8`)는 영구 `OPS`에 추가하지 않고 `VmProgram.superops?: readonly DynamicSuperopSpec[]`에 정의한다.
-     - `DynamicSuperopSpec = { id: 128..135, operands: readonly OperandKind[], steps: readonly { op: Opcode, args: readonly number[] }[] }`.
-     - `steps[].args`는 `spec.operands`의 인덱스다. 스텝 의미는 정규 `Op` 시맨틱이며, 같은 `(op 체인, 피연산자 역할)` 스펙은 여러 사이트에서 재사용한다.
-   - **id 예약**: `isa/maps.ts`의 `buildEngineMap`은 128..135를 고정점으로 두고 나머지 248개만 치환한다(`enc[128..135] = 128..135`, `dec` 모호성 `0`). `fast`는 맵을 만들지 않아 golden에 영향이 없고, `balanced`/`hardened`의 맵 바이트는 이 변경으로 1회 갱신된다.
+   - **단일 소스 원칙 유지 (`DynamicSuperopTable`)**: 임시 논리 opcode id `128..135`(`MAX_DYNAMIC_SUPEROPS = 8`)는 영구 `OPS`에 추가하지 않고 `VmProgram.superops?: readonly DynamicSuperopSpec[]`에 정의한다.
+     - `DynamicSuperopSpec = { id: 128..135, operands: readonly OperandKind[], steps: readonly { op: Opcode, dst: DynamicSuperopArg, inputs: readonly DynamicSuperopArg[] }[] }`.
+     - `DynamicSuperopArg`는 바이트코드 피연산자(`operand`) 또는 핸들러 로컬 임시 변수(`temp`)를 가리킨다. 단일 사용 중간 레지스터는 `const _tN` 로컬로 접히고 직전 임시 변수를 소비하는 후행 `MOV`는 생성 스텝의 `dst`로 병합되어 바이트코드 폭과 `slots` read/write를 함께 줄인다. 같은 접힘 레이아웃은 여러 사이트에서 재사용한다.
+   - **엔진별 전단사 치환**: `isa/maps.ts`의 `buildEngineMap`은 `128..135`를 포함한 256 전체 공간을 엔진·시드별 엄격 전단사로 치환한다(`dec` 모호성 `0`, 고정 `case 128..135` 비노출). `fast`는 맵을 만들지 않아 golden에 영향이 없다.
    - **사이트 마이닝 (IRPass, pass A 1회)**:
      - `block.isHotLoop` 블록 안에서만 순수 32비트 ALU(`ADD_I32`/`SUB_I32`/`MUL_I32`/`IMUL32`/`BIT_AND`/`BIT_OR`/`BIT_XOR`/`SHL`/`SHR`/`USHR`/`MOV`) 2~3개 연속 구간을 고른다.
      - 중간 `dst`는 함수 전체에서 정확히 1회만 읽혀야 한다(`countSlotReads`). 구간은 점프 타깃·핸들러 경계·`terminator`를 포함하지 않는다.
      - 정적 슈퍼오퍼(`ROTL`/`XOR_USHR`/`ADD_JMP`)와 겹치는 구간은 제외하고, `entangle` 납치 후보는 동적 사이트 내부 연산을 후보에서 뺀다.
-     - 최대 8개 스펙. 동일 op 체인은 같은 id로 재사용하고, 빈도·시드로 결정론적으로 선택한다.
-     - 사이트 정체성은 `(blockId, 원본 op index)`다. pass B는 같은 `DynamicSuperopTable`을 고정 입력으로 받고 `removeOps`로 앞당겨진 인덱스만 재기준화한다. 재기준화된 구간이 스펙과 다르면 pass A로 원자적 폴백한다.
+     - 최대 8개 스펙. 동일 접힘 레이아웃은 같은 id로 재사용하고, 빈도·시드로 결정론적으로 선택한다.
+     - 사이트 정체성은 `(blockId, 원본 op index, sourceOps)`다. pass B는 같은 `DynamicSuperopTable`을 고정 입력으로 받고 `removeOps`로 앞당겨진 인덱스만 재기준화한다. 재기준화된 구간이 `sourceOps`와 다르면 pass A로 원자적 폴백한다.
    - **단일 소스 확장 지점**: `instructionSize(op, superops?)`, `validateProgram(program, { superops })`, `relocateCode(code, delta, superops?)`, `permuteCode(code, permutation, superops?)`, `collectUsedOpcodes`/`analyzeProgram`(program의 `superops` 자동 조회), `runVm`(`program.superops` 또는 `VmRunOptions.superops`), `emitStandaloneRuntime`(`options.superops` 또는 program).
-   - **Wire v5 무추가**: standalone은 융합 스텝을 인라인한 단일 `case id:` 핸들러를 방출하므로 와이어에 `superops` 메타데이터가 없다. packed 런타임도 스펙을 `program.superops`에서 받아 클로저로 캡처한다. `runVm`은 raw id가 superops에 있으면 `dec_e` 적용 전에 스텝을 순차 실행해 100% 패리티를 유지한다.
+   - **Wire v5 무추가**: standalone은 융합 스텝을 인라인한 단일 물리 `case enc[id]:` 핸들러를 방출하므로 와이어에 `superops` 메타데이터가 없다. packed 런타임도 스펙을 `program.superops`에서 받아 클로저로 캡처한다. `runVm`은 `dec_e` 적용 후 논리 id가 superops에 있으면 스텝을 순차 실행해 100% 패리티를 유지한다.
 
 2. **핸들러 수준 경량 MBA (`handlerMba: true`, `hardened`)**:
-   - `ADD_I32`, `SUB_I32`, `BIT_XOR` 32비트 정수 핸들러로 엄격히 한정한다(`ADD_ANY` 미적용 → `BigInt`, `-0`, `NaN`, 문자열 결합 무영향).
-   - 검증된 32비트 선형 MBA 항등식 풀(예: `(x ^ y) + 2 * (x & y)`, `(x | y) - (x & y)`)에서 `deriveSubSeed(seed, 'mba:<op>')`로 변형을 고른다.
-   - 경계값 + 시드 무작위 1,000쌍으로 비트 일치를 고정하고, `runVm`은 정규 시맨틱을 유지한다(방출 JS 전용 변이).
+   - `ADD_I32`, `SUB_I32`, `BIT_XOR` 32비트 정수 핸들러로 엄격히 한정한다(`ADD_ANY` 미적용).
+   - 검증된 32비트 선형 MBA 항등식 풀에서 `deriveSubSeed(seed, 'mba:<op>')`로 변형을 고르고, 피연산자 1회 로드 + 타입/`Int32` 가드로 `NaN`·`undefined`·소수·문자열·`BigInt`·부수효과 `valueOf`까지 네이티브 JS와 100% 동일 시맨틱을 유지한다.
+   - 전 변형 × 경계값·강제 변환·시드 무작위 1,000쌍으로 비트 일치를 고정하고, `runVm`은 정규 시맨틱을 유지한다(방출 JS 전용 변이).
 
 3. **콜드 패스 다기능 병합 핸들러 (`mergedHandlers: true`, `hardened`)**:
    - **전단사 ISA 보존 (`case` fallthrough 방식)**: `enc_e`는 모든 논리 opcode에 고유한 물리 id를 부여하는 **엄격한 전단사**를 유지한다(`dec_e` 모호성 `0`).
-   - `data`/`control` 엔진의 콜드 opcode 중 **같은 피연산자 시그니처**인 2~3개를 골라 `case P_A: case P_B: { const _p = c[pc]; ... }` 하나의 공유 블록으로 방출한다. 공유 전처리에서 피연산자를 읽고 `_p` 분기로 연산자만 고른다(`compute` 핫 루프 제외).
-   - 대상은 순수 산술/비교 계열로 한정하고, 점프·핸들러·슈퍼오퍼 사이트에 걸친 opcode는 제외한다. 병합 그룹은 시드로 결정론적으로 선택한다.
+   - 엔진 `0`/`1`/`2`의 스칼라 opcode 중 **같은 피연산자 시그니처(`W,R,R`, `W,R`, `W,C`, `W`)** 2~3개를 골라 `case P_A: case P_B: { const _p = c[pc]; ... }` 하나의 공유 블록으로 방출한다. 병합된 `ADD_I32`/`SUB_I32`/`BIT_XOR`에도 MBA를 보존하며, 핫 루프는 인라인 동적 슈퍼오퍼 경로로 실행된다.
+   - 병합 그룹과 팔 순서는 시드로 결정론적으로 선택한다.
 
 ---
 
@@ -313,9 +313,9 @@ export interface ChaosEnginePlugin {
 | 크기 상한 (`min+gzip`, 4픽스처) | literal golden 불변 | `≤ 12 KB` (목표 `≤ 10 KB`) | `≤ 20 KB` |
 
 - **`G-3` 검증 체계**:
-  1. **Standalone JS 성능 측정 경로 신설**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행해 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정하지 못한다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가해 `M3.3` 핫 루프 속도 개선을 실증한다. 결과는 `packages/bench` 리포트 JSON으로 커밋하며, CI는 (a) 동적 슈퍼오퍼 ON/OFF의 실행 명령 수 감소(≥10%)와 (b) standalone/인프로세스 체크섬 일치를 단정한다. 벽시계 속도는 ON/OFF를 한 프로세스에서 교차 측정한 중앙값(`measureStandalonePair`)으로 리포트에 기록하고 5% 개선 목표를 그 값으로 판정한다(호스트 JIT·스케줄러 노이즈 때문에 CI 하드 게이트에서는 제외). 1차 측정에서 핫 루프 실행 명령 수는 약 17% 감소했고, 벽시계 중앙값은 노이즈 범위에서 중립이었다.
+  1. **Standalone JS 성능 측정 경로 신설**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행해 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정하지 못한다. `packages/bench`에 방출 standalone JS(`packaging: 'literal'`, `chaosPlans` 포함)를 단독 프로세스(`rounds=21`)에서 실행하고 실제 실행 VM 명령 수로 `nsPerOp`를 산출하는 `measureStandalonePreset` 경로를 추가해 `M3.3` 핫 루프 속도 개선을 실증한다. 결과는 `packages/bench` 리포트 JSON으로 커밋하며, CI는 (a) 동적 슈퍼오퍼 ON/OFF의 실행 명령 수 감소(≥10%)와 (b) `balanced`/`hardened` standalone/인프로세스 체크섬 일치를 단정한다. 벽시계 속도는 ON/OFF를 한 프로세스에서 교차 측정한 중앙값(`measureStandalonePair`)으로 리포트에 기록하고 5% 개선 목표를 그 값으로 판정한다(호스트 JIT·스케줄러 노이즈 때문에 CI 하드 게이트에서는 제외). 중간 레지스터 로컬 변수 접기 적용 후 `k-int-hash` 실행 명령 수 `-16.7%`·벽시계 `+5.1%`(`1.051x`), `k-array-scan` 벽시계 `+14.1%`(`1.141x`)를 달성했다.
   2. **정량 저항성 지표 정의**:
-     - **2시드 AST 구조 유사도**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 계산한다(전체 및 디스패처 구간 별도 보고). 1차 실측(전체 `0.9507`, 디스패처 `0.9576`)을 기준으로 상한을 전체 `≤0.97`, 디스패처 `≤0.98`로 고정하고 CI에서 단정한다.
+     - **2시드 AST 구조 유사도**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 계산한다(전체 및 디스패처 구간 별도 보고). 실측(전체 `0.9402`, 디스패처 `0.9131`)을 기준으로 상한을 전체 `≤0.96`, 디스패처 `≤0.94`로 고정하고 CI에서 단정한다.
      - **Packed 섀넌 엔트로피**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
      - **평문 노출 0건**: `full` 모드 `literal`/`packed` 모두 `KEY_EXPOSURE_BASELINES` 노출 `[]`, `selective`는 VM 런타임·상수 풀 내부 노출 `[]`.
   3. **격리된 Tier 1 역난독화 회귀 스위트 (`packages/bench`)**: `webcrack`을 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 두어 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 회귀 리포트(`reports/m33-deobf.json`)를 커밋한다(CI 게이트 제외). `synchrony`는 npm 배포판이 무관한 앱 데이터 패키지라 이번 코퍼스에서 제외하고, 실제 도구가 확인되면 같은 스크립트에 추가한다.

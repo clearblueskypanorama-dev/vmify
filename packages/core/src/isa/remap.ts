@@ -1,7 +1,6 @@
 import { computeDigestChain } from '../runtime/integrity.js';
 import type { VmChaosEdge, VmFunction, VmNodeCode, VmProgram } from '../runtime/types.js';
 import type { EngineMaps } from './maps.js';
-import { isDynamicSuperopId } from './dynamic-superops.js';
 import { instructionSize } from './spec.js';
 
 /**
@@ -65,8 +64,7 @@ function remapCode(
   let pc = 0;
   while (pc < remapped.length) {
     const logical = remapped[pc]!;
-    // Dynamic superop ids are ISA fixed points and keep their identity.
-    if (!isDynamicSuperopId(logical)) remapped[pc] = enc[logical] ?? logical;
+    remapped[pc] = enc[logical] ?? logical;
     pc += instructionSize(logical, superops);
   }
   return remapped;

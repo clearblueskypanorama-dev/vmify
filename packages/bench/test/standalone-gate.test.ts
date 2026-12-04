@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compilePresetProgram, HOT_SOURCE } from '../src/preset-gate.js';
-import { measureStandalonePair } from '../src/standalone.js';
+import { measureStandalonePair, measureStandalonePreset } from '../src/standalone.js';
 import { runtime } from '@vmify/core';
 
 function instructionTotal(program: ReturnType<typeof compilePresetProgram>): number {
@@ -20,7 +20,7 @@ describe('M3.3 standalone gate', () => {
   });
 
   it(
-    'keeps standalone bundle checksums equal to the in-process VM',
+    'keeps balanced and hardened standalone bundle checksums equal to the in-process VM',
     { timeout: 180_000 },
     () => {
       const rows = measureStandalonePair('balanced', 1, {
@@ -28,8 +28,16 @@ describe('M3.3 standalone gate', () => {
         iterations: 50_000,
       });
       expect(rows.map((row) => row.kernel)).toEqual(['k-int-hash', 'k-array-scan']);
-      // Wall-clock is reported by `bench:m33`; CI keeps the deterministic
-      // instruction-count and checksum gates only.
+
+      const hardened = measureStandalonePreset('hardened', 1, {
+        rounds: 3,
+        iterations: 10_000,
+      });
+      expect(hardened.map((row) => row.kernel)).toEqual(['k-int-hash', 'k-array-scan']);
+      for (const row of hardened) {
+        expect(row.instructions).toBeGreaterThan(10_000);
+        expect(row.nsPerOp).toBeCloseTo((row.medianMs * 1_000_000) / row.instructions, 6);
+      }
     },
   );
 });

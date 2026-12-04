@@ -4,10 +4,12 @@ import {
   compileMeshModule,
   compileModule,
   lowerProgram,
+  mesh,
   obfuscate,
   prepareIR,
   runtime,
   synthesizeFromIR,
+  type MeshProfile,
   type PreparedModule,
 } from '@vmify/core';
 import { parseSync } from 'oxc-parser';
@@ -96,7 +98,11 @@ export function compilePresetProgram(
   source: string,
   preset: 'fast' | 'balanced' | 'hardened',
   seed: number,
-  features: { dynamicSuperops?: boolean } = {},
+  features: {
+    dynamicSuperops?: boolean;
+    profile?: MeshProfile;
+    chaosPlans?: ReadonlyMap<number, unknown>;
+  } = {},
 ): runtime.VmProgram {
   const parsed = parseSync('bench.mjs', source, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) {
@@ -104,18 +110,23 @@ export function compilePresetProgram(
   }
   const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
   if (preset === 'fast') return compileModule(module, { fuse: true });
+  const profile = features.profile ?? mesh.resolveMeshProfile(preset);
+  const chaosEngines = profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name));
+  const chaosPlans = features.chaosPlans ?? runtime.buildChaosPlans(seed, chaosEngines);
   return compileMeshModule(module, {
     fuse: true,
     archetypes: true,
     nodeCount: preset === 'balanced' ? 3 : 4,
-    engines: true,
-    pi: true,
-    integrity: true,
-    chaos: true,
-    chaosMaxHops: preset === 'balanced' ? 1 : 3,
-    ...(features.dynamicSuperops === undefined
-      ? {}
-      : { dynamicSuperops: features.dynamicSuperops }),
+    engines: profile.engines,
+    pi: profile.pi,
+    integrity: profile.integrity,
+    chaos: profile.chaos.enabled,
+    chaosMaxHops: profile.chaos.maxHops,
+    chaosEngines,
+    chaosBudgetBytes: profile.chaos.budgetBytes,
+    boundaryEntanglement: profile.chaos.boundaryEntanglement,
+    chaosPlans,
+    dynamicSuperops: features.dynamicSuperops ?? profile.dynamicSuperops,
     seed,
   });
 }
@@ -320,7 +331,12 @@ export function measurePresetVm(
 ): PresetVmRow[] {
   const rounds = options.rounds ?? 11;
   const iterations = options.iterations ?? 100_000;
-  const program = compilePresetProgram(HOT_SOURCE, preset, seed);
+  const profile = mesh.resolveMeshProfile(preset);
+  const chaosPlans = runtime.buildChaosPlans(
+    seed,
+    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
+  );
+  const program = compilePresetProgram(HOT_SOURCE, preset, seed, { profile, chaosPlans });
   const computeId = 1;
   const scanId = 2;
   const data = createArrayScanInput(iterations);
@@ -336,10 +352,11 @@ export function measurePresetVm(
 
   const rows: PresetVmRow[] = [];
   for (const kernel of kernels) {
-    const counters = new Uint32Array(64);
+    const counters = new Uint32Array(256);
     const run = (withCounters: boolean) => () =>
       runtime.runVm(program, kernel.id, kernel.args, {
         objects: kernel.objects,
+        chaosPlans,
         ...(withCounters ? { counters } : {}),
       });
     const timingRun = run(false);

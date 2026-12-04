@@ -1,5 +1,9 @@
 import { DEFAULT_MAX_CALL_DEPTH } from '../options.js';
-import { dynamicSuperopSpec, type DynamicSuperopSpec } from '../isa/dynamic-superops.js';
+import {
+  dynamicSuperopSpec,
+  type DynamicSuperopArg,
+  type DynamicSuperopSpec,
+} from '../isa/dynamic-superops.js';
 import {
   addAny,
   divideAny,
@@ -211,27 +215,34 @@ function runDynamicSuperop(
   spec: DynamicSuperopSpec,
 ): number {
   const base = pc + 1;
+  let temps: unknown[] | undefined;
+  const read = (arg: DynamicSuperopArg): unknown =>
+    arg.kind === 'temp' ? temps![arg.index] : slots[code[base + arg.index]!];
   for (const step of spec.steps) {
-    const dst = code[base + step.args[0]!]!;
-    const a = code[base + step.args[1]!]!;
+    let value: unknown;
     if (step.op === Op.MOV) {
-      slots[dst] = slots[a]!;
-      continue;
+      value = read(step.inputs[0]!);
+    } else {
+      const left = read(step.inputs[0]!) as number;
+      const right = read(step.inputs[1]!) as number;
+      if (step.op === Op.ADD_I32) value = (left + right) | 0;
+      else if (step.op === Op.SUB_I32) value = (left - right) | 0;
+      else if (step.op === Op.MUL_I32) value = (left * right) | 0;
+      else if (step.op === Op.IMUL32) value = Math.imul(left, right);
+      else if (step.op === Op.BIT_AND) value = left & right;
+      else if (step.op === Op.BIT_OR) value = left | right;
+      else if (step.op === Op.BIT_XOR) value = left ^ right;
+      else if (step.op === Op.SHL) value = left << right;
+      else if (step.op === Op.SHR) value = left >> right;
+      else if (step.op === Op.USHR) value = left >>> right;
+      else throw new RangeError(`unsupported superop step ${String(step.op)}`);
     }
-    const b = code[base + step.args[2]!]!;
-    const left = slots[a] as number;
-    const right = slots[b] as number;
-    if (step.op === Op.ADD_I32) slots[dst] = (left + right) | 0;
-    else if (step.op === Op.SUB_I32) slots[dst] = (left - right) | 0;
-    else if (step.op === Op.MUL_I32) slots[dst] = (left * right) | 0;
-    else if (step.op === Op.IMUL32) slots[dst] = Math.imul(left, right);
-    else if (step.op === Op.BIT_AND) slots[dst] = left & right;
-    else if (step.op === Op.BIT_OR) slots[dst] = left | right;
-    else if (step.op === Op.BIT_XOR) slots[dst] = left ^ right;
-    else if (step.op === Op.SHL) slots[dst] = left << right;
-    else if (step.op === Op.SHR) slots[dst] = left >> right;
-    else if (step.op === Op.USHR) slots[dst] = left >>> right;
-    else throw new RangeError(`unsupported superop step ${String(step.op)}`);
+    if (step.dst.kind === 'temp') {
+      temps ??= [];
+      temps[step.dst.index] = value;
+    } else {
+      slots[code[base + step.dst.index]!] = value as never;
+    }
   }
   return pc + 1 + spec.operands.length;
 }
@@ -378,22 +389,22 @@ function drive(
       }
       for (;;) {
         const rawOp = code[pc]!;
+        const logicalOp =
+          context.engineMaps === undefined
+            ? rawOp
+            : (context.engineMaps[currentEngine]?.[rawOp] ?? rawOp);
         const superop = dynamicSuperopSpec(
           context.superops ?? context.program.superops,
-          rawOp,
+          logicalOp,
         );
         if (superop !== undefined) {
           if (counters !== undefined) {
-            counters[rawOp] = (counters[rawOp] ?? 0) + 1;
+            counters[logicalOp] = (counters[logicalOp] ?? 0) + 1;
           }
           pc = runDynamicSuperop(slots, code, pc, superop);
           continue;
         }
-        const op = (
-          context.engineMaps === undefined
-            ? rawOp
-            : (context.engineMaps[currentEngine]?.[rawOp] ?? rawOp)
-        ) as Opcode;
+        const op = logicalOp as Opcode;
         if (counters !== undefined) {
           counters[op] = (counters[op] ?? 0) + 1;
         }

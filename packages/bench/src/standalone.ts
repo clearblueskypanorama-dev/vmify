@@ -23,6 +23,8 @@ export interface StandalonePresetOptions {
 export interface StandalonePresetRow {
   preset: 'fast' | 'balanced' | 'hardened';
   kernel: string;
+  packaging: 'literal';
+  instructions: number;
   medianMs: number;
   nsPerOp: number;
   checksum: unknown;
@@ -34,7 +36,13 @@ export function standaloneBundle(
   profileOverride?: Parameters<typeof mesh.resolveMeshProfile>[1],
 ): string {
   const profile = mesh.resolveMeshProfile(preset, profileOverride);
+  const chaosPlans = runtime.buildChaosPlans(
+    seed,
+    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
+  );
   const program = compilePresetProgram(HOT_SOURCE, preset, seed, {
+    profile,
+    chaosPlans,
     dynamicSuperops: profile.dynamicSuperops,
   });
   if (preset === 'fast') {
@@ -55,6 +63,7 @@ export function standaloneBundle(
     ...(profile.seal ? { maxResidentNodes: runtime.DEFAULT_MAX_RESIDENT_NODES } : {}),
     analysis,
     maps,
+    chaosPlans,
     seed,
     ...(program.superops === undefined ? {} : { superops: program.superops }),
     ...(profile.handlerMba ? { handlerMba: true } : {}),
@@ -71,14 +80,37 @@ export function measureStandalonePreset(
 ): StandalonePresetRow[] {
   const rounds = options.rounds ?? 21;
   const iterations = options.iterations ?? 100_000;
+  const profile = mesh.resolveMeshProfile(preset, options.profile);
+  const chaosPlans = runtime.buildChaosPlans(
+    seed,
+    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
+  );
   const bundle = standaloneBundle(preset, seed, options.profile);
   const program = compilePresetProgram(HOT_SOURCE, preset, seed, {
-    dynamicSuperops: mesh.resolveMeshProfile(preset, options.profile).dynamicSuperops,
+    profile,
+    chaosPlans,
+    dynamicSuperops: profile.dynamicSuperops,
   });
   const data = createArrayScanInput(iterations);
-  const expected = new Map<string, unknown>([
-    ['k-int-hash', runtime.runVm(program, 1, [iterations, 0x811c9dc5])],
-    ['k-array-scan', runtime.runVm(program, 2, [data])],
+  const hashCounters = new Uint32Array(256);
+  const hashExpected = runtime.runVm(program, 1, [iterations, 0x811c9dc5], {
+    counters: hashCounters,
+    chaosPlans,
+  });
+  const scanCounters = new Uint32Array(256);
+  const scanExpected = runtime.runVm(program, 2, [data], {
+    counters: scanCounters,
+    chaosPlans,
+  });
+  const expected = new Map<string, { checksum: unknown; instructions: number }>([
+    [
+      'k-int-hash',
+      { checksum: hashExpected, instructions: runtime.totalInstructions(hashCounters) },
+    ],
+    [
+      'k-array-scan',
+      { checksum: scanExpected, instructions: runtime.totalInstructions(scanCounters) },
+    ],
   ]);
 
   const dir = mkdtempSync(join(tmpdir(), 'vmify-standalone-'));
@@ -98,16 +130,19 @@ export function measureStandalonePreset(
       checksum: unknown;
     }[];
     return rows.map((row) => {
-      if (row.checksum !== expected.get(row.kernel)) {
+      const ref = expected.get(row.kernel)!;
+      if (row.checksum !== ref.checksum) {
         throw new Error(
-          `${row.kernel} checksum ${String(row.checksum)} != ${String(expected.get(row.kernel))}`,
+          `${row.kernel} checksum ${String(row.checksum)} != ${String(ref.checksum)}`,
         );
       }
       return {
         preset,
         kernel: row.kernel,
+        packaging: 'literal' as const,
+        instructions: ref.instructions,
         medianMs: row.medianMs,
-        nsPerOp: (row.medianMs * 1_000_000) / iterations,
+        nsPerOp: (row.medianMs * 1_000_000) / ref.instructions,
         checksum: row.checksum,
       };
     });
@@ -136,17 +171,24 @@ export function measureStandalonePair(
 ): StandalonePairRow[] {
   const rounds = options.rounds ?? 11;
   const iterations = options.iterations ?? 500_000;
+  const profile = mesh.resolveMeshProfile(preset, options.profile);
+  const chaosPlans = runtime.buildChaosPlans(
+    seed,
+    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
+  );
   const onBundle = standaloneBundle(preset, seed, options.profile);
   const offBundle = standaloneBundle(preset, seed, {
     ...(options.profile ?? {}),
     dynamicSuperops: false,
   });
   const onProgram = compilePresetProgram(HOT_SOURCE, preset, seed, {
-    dynamicSuperops: mesh.resolveMeshProfile(preset, options.profile).dynamicSuperops,
+    profile,
+    chaosPlans,
+    dynamicSuperops: profile.dynamicSuperops,
   });
   const expected = new Map<string, unknown>([
-    ['k-int-hash', runtime.runVm(onProgram, 1, [iterations, 0x811c9dc5])],
-    ['k-array-scan', runtime.runVm(onProgram, 2, [createArrayScanInput(iterations)])],
+    ['k-int-hash', runtime.runVm(onProgram, 1, [iterations, 0x811c9dc5], { chaosPlans })],
+    ['k-array-scan', runtime.runVm(onProgram, 2, [createArrayScanInput(iterations)], { chaosPlans })],
   ]);
 
   const dir = mkdtempSync(join(tmpdir(), 'vmify-standalone-pair-'));

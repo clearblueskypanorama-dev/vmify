@@ -208,7 +208,7 @@ IR Bytecode → Compact Varint 직렬화
    - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
    - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
 
-### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`~`M3.2` 구현 완료, `M3.3` 설계 확정·미착수)
+### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — 구현 완료)
 
 1. **`M3.0` 무회귀 구조화 게이트**:
    - `ChaosEngineRegistry` + 4단계 `MeshPipeline` + `MeshProfileOverride` 이관 후 기존 전체 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal·packed golden SHA-256 완전 불변, 등록된 모든 혼돈 엔진에 대한 자동 `runVm`↔standalone 패리티 하네스 통과.
@@ -230,7 +230,7 @@ IR Bytecode → Compact Varint 직렬화
    - **평문 문자열·정적 프로퍼티 키 노출 0건 (`M3.1`)**: `mode: 'full'`(`HOT_SOURCE`, `KEY_EXPOSURE_FIXTURE`)의 `exposed`가 `literal`/`packed` 모두 **`[]`(0건)**, `mode: 'selective'`는 네이티브 호스트 코드·`buildEnv` 스텁 식별자를 제외한 VM 런타임·상수 풀 내부 노출 `0건`임을 `vitest` CI에서 단정.
    - **2시드 방출 JS AST 구조 유사도 (정확한 정의)**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 전체 및 디스패처 구간별로 산출한다. 1차 실측값을 리포트에 기준선으로 커밋하고, 이후 측정이 기준선 + `0.05`를 넘으면 CI 실패로 판정한다.
    - **Packed 섀넌 엔트로피 (정확한 정의)**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
-   - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`과 `synchrony`를 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트만 커밋한다(CI 게이트 제외).
+   - **Tier 1 자동 역난독화 회귀 코퍼스 (`N-11`, `packages/bench` 격리 스크립트)**: `webcrack`을 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 구성해 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 원본 비즈니스 로직·문자열·제어 흐름 자동 복원 실패 리포트(`reports/m33-deobf.json`)만 커밋한다(CI 게이트 제외). `synchrony`는 npm 배포판이 무관한 패키지라 제외한다.
 
 ---
 

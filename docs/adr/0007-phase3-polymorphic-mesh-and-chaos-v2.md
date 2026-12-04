@@ -1,6 +1,6 @@
 # ADR-0007: Phase 3 (`G-3`) 다형성 메쉬 파이프라인, 플러그인 혼돈 수풀 v2, 그리고 AI 저항성 심화
 
-- **상태**: 채택 (Accepted, 설계 확정 — `M3.0`~`M3.2` 구현 완료(2026-12-04), `M3.3` 설계 확정·미착수)
+- **상태**: 채택 (Accepted, 설계 확정 — `M3.0`~`M3.3` 구현 완료(2026-12-04))
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md) §4.16, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §3.1·§5·§6, [BENCH_GATES.md](../BENCH_GATES.md) §3.6·§4, [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0006](./0006-stack-backend-and-mesh-plugin.md) (Deferred), [vmify_chaos_vm_paradigm_shift_archive.md](../idea-note/vmify_chaos_vm_paradigm_shift_archive.md)
 
@@ -318,4 +318,4 @@ export interface ChaosEnginePlugin {
      - **2시드 AST 구조 유사도**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 계산한다(전체 및 디스패처 구간 별도 보고). 1차 실측값을 리포트에 기준선으로 커밋하고, 이후 측정이 기준선 + `0.05`를 넘으면 CI 실패로 판정한다.
      - **Packed 섀넌 엔트로피**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).
      - **평문 노출 0건**: `full` 모드 `literal`/`packed` 모두 `KEY_EXPOSURE_BASELINES` 노출 `[]`, `selective`는 VM 런타임·상수 풀 내부 노출 `[]`.
-  3. **격리된 Tier 1 역난독화 회귀 스위트 (`packages/bench`)**: `webcrack`/`synchrony`를 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 두어 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 회귀 리포트만 커밋한다(CI 게이트 제외).
+  3. **격리된 Tier 1 역난독화 회귀 스위트 (`packages/bench`)**: `webcrack`을 `packages/bench`의 격리 devDependency·별도 스크립트(`bench:deobf`)로 두어 `@vmify/core` 빌드/CI를 가볍게 유지하고, `M3.3` 종결 시점에 실행한 회귀 리포트(`reports/m33-deobf.json`)를 커밋한다(CI 게이트 제외). `synchrony`는 npm 배포판이 무관한 앱 데이터 패키지라 이번 코퍼스에서 제외하고, 실제 도구가 확인되면 같은 스크립트에 추가한다.

@@ -1424,3 +1424,351 @@ export function buildPerCallHelper(
     ],
   };
 }
+
+export interface NodePoolHelperOptions {
+  readonly maxResidentNodes: number;
+  /** Program table symbol; pool entries live off `P[id].n`. */
+  readonly P: SymId;
+}
+
+/**
+ * Standalone `NodePool` (`V2-7c-2b-4`): lazy spawn, code-only unseal, pin
+ * counts and `pins === 0` LRU wipe. `Map` methods are captured once and called
+ * through `.call`, so patching `Map.prototype` after load does not break it.
+ */
+export function buildNodePoolHelper(
+  fresh: (hint?: string) => SymId,
+  options: NodePoolHelperOptions,
+): RuntimeHelperBuild {
+  const PM = fresh('PM');
+  const mg = fresh('mg');
+  const ms = fresh('ms');
+  const md = fresh('md');
+  const mfe = fresh('mfe');
+  const NM = fresh('NM');
+  const mx = fresh('mx');
+  const nu = fresh('nu');
+  const np = fresh('np');
+  const nv = fresh('nv');
+  const na = fresh('na');
+  const nr = fresh('nr');
+  const ne = fresh('ne');
+  const h = fresh('h');
+  const v = fresh('v');
+  const A = (
+    op: '=' | '+=' | '-=' | '^=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
+  const table = (idsym: SymId): JsExpr => index(id(options.P), id(idsym));
+
+  const nuId = fresh('id');
+  const nuK = fresh('k');
+  const ns = fresh('ns');
+  const nd = fresh('nd');
+  const pd = fresh('pd');
+  const x = fresh('x');
+  const e = fresh('e');
+  const j = fresh('j');
+  const ed = fresh('ed');
+  const hp = fresh('hp');
+  const b = fresh('b');
+  const st = fresh('st');
+  const o = fresh('o');
+  const i = fresh('i');
+  const nuBody: JsStmt[] = [
+    decl(ns, prop(table(nuId), 'n')),
+    decl(nd, index(id(ns), id(nuK))),
+    ifStmt(un('!', prop(id(nd), 'l')), [ret(call(prop(prop(id(nd), 'c'), 'slice'), []))]),
+    decl(pd, lit(FNV_OFFSET_BASIS), 'let'),
+    ifStmt(
+      bin('===', id(nuK), lit(0)),
+      [
+        decl(x, prop(table(nuId), 'x')),
+        ifStmt(bin('!==', id(x), un('void', lit(0))), [
+          A('=', id(pd), call(id(mx), [id(pd), prop(id(x), 'length')])),
+          forRange(e, lit(0), bin('<', id(e), prop(id(x), 'length')), increment(e), [
+            decl(ed, index(id(x), id(e))),
+            A('=', id(pd), call(id(mx), [id(pd), prop(id(ed), 'length')])),
+            forRange(j, lit(0), bin('<', id(j), prop(id(ed), 'length')), increment(j), [
+              decl(hp, index(id(ed), id(j))),
+              A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(0))])),
+              A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(1))])),
+              A('=', id(pd), call(id(mx), [id(pd), prop(index(id(hp), lit(2)), 'length')])),
+              forRange(
+                b,
+                lit(0),
+                bin('<', id(b), prop(index(id(hp), lit(2)), 'length')),
+                increment(b),
+                [
+                  A(
+                    '=',
+                    id(pd),
+                    call(id(mx), [id(pd), index(index(id(hp), lit(2)), id(b))]),
+                  ),
+                ],
+              ),
+            ]),
+          ]),
+        ]),
+      ],
+      [A('=', id(pd), prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'))],
+    ),
+    decl(
+      st,
+      bin('||', call(id(mx), [call(id(mx), [id(pd), id(nuId)]), id(nuK)]), lit(1831565813)),
+      'let',
+    ),
+    decl(o, newExpr(global('Uint16Array'), [prop(prop(id(nd), 'c'), 'length')])),
+    forRange(i, lit(0), bin('<', id(i), prop(prop(id(nd), 'c'), 'length')), increment(i), [
+      A('^=', id(st), bin('<<', id(st), lit(13))),
+      A('^=', id(st), bin('>>>', id(st), lit(17))),
+      A('^=', id(st), bin('<<', id(st), lit(5))),
+      A('=', id(st), bin('>>>', id(st), lit(0))),
+      A(
+        '=',
+        index(id(o), id(i)),
+        bin('^', index(prop(id(nd), 'c'), id(i)), bin('&', id(st), lit(65535))),
+      ),
+    ]),
+    ret(id(o)),
+  ];
+
+  const nvVk = fresh('vk');
+  const nvE = fresh('e');
+  const nvK2 = fresh('k');
+  const nvV = fresh('v');
+  const nvBody: JsStmt[] = [
+    whileStmt(bin('>', prop(id(np), 'size'), id(NM)), [
+      decl(nvVk, un('void', lit(0)), 'let'),
+      expr(call(prop(id(mfe), 'call'), [
+        id(np),
+        fn([nvE, nvK2], [
+          ifStmt(
+            bin(
+              '&&',
+              bin('===', id(nvVk), un('void', lit(0))),
+              bin('===', index(id(nvE), lit(1)), lit(0)),
+            ),
+            [A('=', id(nvVk), id(nvK2))],
+          ),
+        ]),
+      ])),
+      ifStmt(bin('===', id(nvVk), un('void', lit(0))), [ret()]),
+      decl(nvV, call(prop(id(mg), 'call'), [id(np), id(nvVk)])),
+      expr(call(prop(index(id(nvV), lit(0)), 'fill'), [lit(0)])),
+      expr(call(prop(id(md), 'call'), [id(np), id(nvVk)])),
+    ]),
+  ];
+
+  const naId = fresh('id');
+  const naK = fresh('k');
+  const naKey = fresh('key');
+  const naE = fresh('e');
+  const naCode = fresh('code');
+  const naBody: JsStmt[] = [
+    decl(naKey, bin('+', bin('*', id(naId), lit(65536)), id(naK))),
+    decl(naE, call(prop(id(mg), 'call'), [id(np), id(naKey)])),
+    ifStmt(bin('!==', id(naE), un('void', lit(0))), [
+      A('=', index(id(naE), lit(1)), bin('+', index(id(naE), lit(1)), lit(1))),
+      expr(call(prop(id(md), 'call'), [id(np), id(naKey)])),
+      expr(call(prop(id(ms), 'call'), [id(np), id(naKey), id(naE)])),
+      expr(call(id(nv), [])),
+      ret(index(id(naE), lit(0))),
+    ]),
+    decl(naCode, call(id(nu), [id(naId), id(naK)])),
+    expr(call(prop(id(ms), 'call'), [id(np), id(naKey), array([id(naCode), lit(1)])])),
+    expr(call(id(nv), [])),
+    ret(id(naCode)),
+  ];
+
+  const nrId = fresh('id');
+  const nrK = fresh('k');
+  const nrKey = fresh('key');
+  const nrE = fresh('e');
+  const nrBody: JsStmt[] = [
+    decl(nrKey, bin('+', bin('*', id(nrId), lit(65536)), id(nrK))),
+    decl(nrE, call(prop(id(mg), 'call'), [id(np), id(nrKey)])),
+    ifStmt(bin('===', id(nrE), un('void', lit(0))), [ret()]),
+    ifStmt(bin('>', index(id(nrE), lit(1)), lit(0)), [
+      A('=', index(id(nrE), lit(1)), bin('-', index(id(nrE), lit(1)), lit(1))),
+    ]),
+    expr(call(id(nv), [])),
+  ];
+
+  const neId = fresh('id');
+  const neK = fresh('k');
+  const neKey = fresh('key');
+  const neE = fresh('e');
+  const neCode = fresh('code');
+  const neBody: JsStmt[] = [
+    decl(neKey, bin('+', bin('*', id(neId), lit(65536)), id(neK))),
+    decl(neE, call(prop(id(mg), 'call'), [id(np), id(neKey)])),
+    ifStmt(bin('!==', id(neE), un('void', lit(0))), [
+      expr(call(prop(id(md), 'call'), [id(np), id(neKey)])),
+      expr(call(prop(id(ms), 'call'), [id(np), id(neKey), id(neE)])),
+      ret(index(id(neE), lit(0))),
+    ]),
+    decl(neCode, call(id(nu), [id(neId), id(neK)])),
+    expr(call(prop(id(ms), 'call'), [id(np), id(neKey), array([id(neCode), lit(1)])])),
+    ret(id(neCode)),
+  ];
+
+  return {
+    symbols: { _na: na, _nr: nr, _ne: ne },
+    stmts: [
+      decl(PM, global('Map')),
+      decl(mg, prop(prop(global('Map'), 'prototype'), 'get')),
+      decl(ms, prop(prop(global('Map'), 'prototype'), 'set')),
+      decl(md, prop(prop(global('Map'), 'prototype'), 'delete')),
+      decl(mfe, prop(prop(global('Map'), 'prototype'), 'forEach')),
+      decl(NM, lit(options.maxResidentNodes)),
+      decl(mx, fn([h, v], [
+        ret(bin('>>>', call(prop(global('Math'), 'imul'), [
+          bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
+          lit(FNV_PRIME),
+        ]), lit(0))),
+      ])),
+      decl(nu, fn([nuId, nuK], nuBody)),
+      decl(np, newExpr(id(PM), [])),
+      decl(nv, fn([], nvBody, true)),
+      decl(na, fn([naId, naK], naBody)),
+      decl(nr, fn([nrId, nrK], nrBody)),
+      decl(ne, fn([neId, neK], neBody)),
+    ],
+  };
+}
+
+export interface IntegrityHelperOptions {
+  readonly hasChaos: boolean;
+  readonly tamper: 'passive' | 'degrade' | 'trap';
+  /** Program table symbol. */
+  readonly P: SymId;
+}
+
+/**
+ * `INV-C1` verifier (`V2-7c-2b-5`). Folds the chaos edge table (when present)
+ * and every node's engine, code and permutation into one FNV-1a digest.
+ */
+export function buildIntegrityHelper(
+  fresh: (hint?: string) => SymId,
+  options: IntegrityHelperOptions,
+): RuntimeHelperBuild {
+  const V = fresh('V');
+  const vf = fresh('vf');
+  const mx = fresh('mx');
+  const mh = fresh('h');
+  const mv = fresh('v');
+  const idF = fresh('id');
+  const n = fresh('n');
+  const h = fresh('h');
+  const k = fresh('k');
+  const nd = fresh('nd');
+  const y = fresh('y');
+  const i = fresh('i');
+  const x = fresh('x');
+  const e = fresh('e');
+  const j = fresh('j');
+  const ed = fresh('ed');
+  const hp = fresh('hp');
+  const b = fresh('b');
+  const A = (
+    op: '=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
+  const nodeTable = (): JsExpr => prop(index(id(options.P), id(idF)), 'n');
+  const nodeAt = (): JsExpr => prop(index(id(options.P), id(idF)), 'x');
+
+  const body: JsStmt[] = [
+    decl(n, nodeTable()),
+    decl(h, lit(FNV_OFFSET_BASIS), 'let'),
+  ];
+  if (options.hasChaos) {
+    body.push(
+      decl(x, nodeAt()),
+      ifStmt(bin('!==', id(x), un('void', lit(0))), [
+        A('=', id(h), call(id(mx), [id(h), prop(id(x), 'length')])),
+        forRange(e, lit(0), bin('<', id(e), prop(id(x), 'length')), increment(e), [
+          decl(ed, index(id(x), id(e))),
+          A('=', id(h), call(id(mx), [id(h), prop(id(ed), 'length')])),
+          forRange(j, lit(0), bin('<', id(j), prop(id(ed), 'length')), increment(j), [
+            decl(hp, index(id(ed), id(j))),
+            A('=', id(h), call(id(mx), [id(h), index(id(hp), lit(0))])),
+            A('=', id(h), call(id(mx), [id(h), index(id(hp), lit(1))])),
+            A('=', id(h), call(id(mx), [id(h), prop(index(id(hp), lit(2)), 'length')])),
+            forRange(
+              b,
+              lit(0),
+              bin('<', id(b), prop(index(id(hp), lit(2)), 'length')),
+              increment(b),
+              [A('=', id(h), call(id(mx), [id(h), index(index(id(hp), lit(2)), id(b))]))],
+            ),
+          ]),
+        ]),
+      ]),
+    );
+  }
+  body.push(
+    forRange(k, lit(0), bin('<', id(k), prop(id(n), 'length')), increment(k), [
+      decl(nd, index(id(n), id(k))),
+      A('=', id(h), call(id(mx), [id(h), bin('|', prop(id(nd), 'e'), lit(0))])),
+      A('=', id(h), call(id(mx), [id(h), prop(prop(id(nd), 'c'), 'length')])),
+      forRange(i, lit(0), bin('<', id(i), prop(prop(id(nd), 'c'), 'length')), increment(i), [
+        A('=', id(h), call(id(mx), [id(h), index(prop(id(nd), 'c'), id(i))])),
+      ]),
+      decl(y, prop(id(nd), 'y')),
+      A(
+        '=',
+        id(h),
+        call(id(mx), [
+          id(h),
+          cond(
+            bin('===', id(y), un('void', lit(0))),
+            lit(0),
+            prop(id(y), 'length'),
+          ),
+        ]),
+      ),
+      ifStmt(bin('!==', id(y), un('void', lit(0))), [
+        forRange(i, lit(0), bin('<', id(i), prop(id(y), 'length')), increment(i), [
+          A('=', id(h), call(id(mx), [id(h), index(id(y), id(i))])),
+        ]),
+      ]),
+      ...(options.tamper === 'degrade'
+        ? []
+        : [
+            ifStmt(
+              bin(
+                '&&',
+                bin('!==', prop(id(nd), 'd'), un('void', lit(0))),
+                bin('!==', prop(id(nd), 'd'), id(h)),
+              ),
+              [
+                ...(options.tamper === 'trap' ? [{ kind: 'debugger' as const }] : []),
+                throwStmt(
+                  newExpr(global('RangeError'), [
+                    lit('vmify: mesh node integrity check failed'),
+                  ]),
+                ),
+              ],
+            ),
+          ]),
+    ]),
+    A('=', index(id(V), id(idF)), lit(1)),
+  );
+
+  return {
+    symbols: { _V: V, _vf: vf },
+    stmts: [
+      decl(V, newExpr(global('Uint8Array'), [prop(id(options.P), 'length')])),
+      decl(mx, fn([mh, mv], [
+        ret(bin('>>>', call(prop(global('Math'), 'imul'), [
+          bin('>>>', bin('^', id(mh), bin('>>>', id(mv), lit(0))), lit(0)),
+          lit(FNV_PRIME),
+        ]), lit(0))),
+      ])),
+      decl(vf, fn([idF], body)),
+    ],
+  };
+}

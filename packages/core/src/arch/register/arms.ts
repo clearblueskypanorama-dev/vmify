@@ -381,7 +381,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
         nextCode,
         cond(
           bin('!==', id(target), id(previous)),
-          call(rawGlobal('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          call(env.helper('_na'), [prop(id(env.f), 'fid'), id(target)]),
           id(env.c),
         ),
       );
@@ -401,7 +401,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     if (nextCode !== undefined) {
       mesh.push(ifStmt(
         bin('!==', id(target), id(previous)),
-        [expr(call(rawGlobal('_nr'), [
+        [expr(call(env.helper('_nr'), [
           prop(id(env.f), 'fid'),
           id(previous),
         ]))],
@@ -459,7 +459,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
         nextCode,
         cond(
           bin('!==', id(target), id(previous)),
-          call(rawGlobal('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          call(env.helper('_na'), [prop(id(env.f), 'fid'), id(target)]),
           id(env.c),
         ),
       );
@@ -483,7 +483,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     if (nextCode !== undefined) {
       chaos.push(ifStmt(
         bin('!==', id(target), id(previous)),
-        [expr(call(rawGlobal('_nr'), [
+        [expr(call(env.helper('_nr'), [
           prop(id(env.f), 'fid'),
           id(previous),
         ]))],
@@ -1331,7 +1331,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
     if (features.hasNodePool) {
-      b.push(expr(call(rawGlobal('_nr'), [
+      b.push(expr(call(env.helper('_nr'), [
         prop(id(env.f), 'fid'),
         prop(id(env.f), 'nd'),
       ])));
@@ -1350,7 +1350,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     if (features.hasNodePool) {
       b.push(ifStmt(
         bin('!==', prop(prop(id(ca), 'fn'), 'n'), un('void', lit(0))),
-        [expr(assign(prop(id(ca), 'c'), call(rawGlobal('_ne'), [
+        [expr(assign(prop(id(ca), 'c'), call(env.helper('_ne'), [
           prop(id(ca), 'fid'),
           prop(id(ca), 'nd'),
         ])))],

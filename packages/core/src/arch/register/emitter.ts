@@ -10,8 +10,6 @@ import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
-import { emitIntegritySupport } from '../../runtime/codegen/integrity.js';
-import { emitNodePoolSupport } from '../../runtime/codegen/pool.js';
 import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
 import type { MbaOptions } from '../../runtime/codegen/mba.js';
 import { selectMergeGroups } from '../../runtime/codegen/merge.js';
@@ -40,8 +38,10 @@ import {
   buildFiberHelper,
   buildGlobalHelpers,
   buildHandlerHelpers,
+  buildIntegrityHelper,
   buildMeshHelpers,
   buildNumericHelpers,
+  buildNodePoolHelper,
   buildPerCallHelper,
   buildSynthesisHelper,
   buildTdzHelper,
@@ -475,6 +475,23 @@ export function emitRegisterRuntime(
           }),
         ]),
     ...(perCall === undefined ? [] : [buildPerCallHelper(fresh, perCall)]),
+    ...(features.hasNodePool
+      ? [
+          buildNodePoolHelper(fresh, {
+            maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
+            P,
+          }),
+        ]
+      : []),
+    ...(features.hasIntegrity
+      ? [
+          buildIntegrityHelper(fresh, {
+            hasChaos: features.hasChaos,
+            tamper: options.tamper ?? 'passive',
+            P,
+          }),
+        ]
+      : []),
   ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
@@ -530,21 +547,6 @@ export function emitRegisterRuntime(
     );
   }
   const postPrelude: string[] = [];
-  if (features.hasNodePool || features.hasIntegrity) {
-    postPrelude.push(`  const ${rawName('_P')} = ${arena.nameOf(P)};`);
-  }
-  if (features.hasNodePool) {
-    postPrelude.push(
-      ...namespaceRaw(
-        emitNodePoolSupport(options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES, '_mx'),
-      ),
-    );
-  }
-  if (features.hasIntegrity) {
-    postPrelude.push(
-      ...namespaceRaw(emitIntegritySupport(features, options.tamper ?? 'passive', '_mx')),
-    );
-  }
 
   // `_mf` builds a frame from a function table entry.
   const mfId = fresh();
@@ -577,9 +579,9 @@ export function emitRegisterRuntime(
             bin(
               '&&',
               bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
-              bin('===', index(rawGlobal('_V'), id(mfId)), lit(0)),
+              bin('===', index(helper('_V'), id(mfId)), lit(0)),
             ),
-            [expr(call(rawGlobal('_vf'), [id(mfId)]))],
+            [expr(call(helper('_vf'), [id(mfId)]))],
           ),
         ]
       : []),
@@ -594,7 +596,7 @@ export function emitRegisterRuntime(
             mfCode,
             cond(
               bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
-              call(rawGlobal('_na'), [id(mfId), lit(0)]),
+              call(helper('_na'), [id(mfId), lit(0)]),
               prop(id(mfNode), 'c'),
             ),
           ),
@@ -935,7 +937,7 @@ export function emitRegisterRuntime(
                   drCatchCode,
                   cond(
                     bin('!==', id(drCatchNode), id(drCatchPrevious)),
-                    call(rawGlobal('_na'), [
+                    call(helper('_na'), [
                       prop(id(drFrame), 'fid'),
                       id(drCatchNode),
                     ]),
@@ -972,7 +974,7 @@ export function emitRegisterRuntime(
                 ifStmt(
                   bin('!==', id(drCatchNode), id(drCatchPrevious)),
                   [
-                    expr(call(rawGlobal('_nr'), [
+                    expr(call(helper('_nr'), [
                       prop(id(drFrame), 'fid'),
                       id(drCatchPrevious),
                     ])),
@@ -1016,7 +1018,7 @@ export function emitRegisterRuntime(
       : [expr(call(helper('_xl'), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
     ...(features.hasNodePool
-      ? [expr(call(rawGlobal('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
+      ? [expr(call(helper('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
       : []),
     decl(drCaller, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1)))),
     ifStmt(bin('===', id(drCaller), un('void', lit(0))), [throwStmt(id(drError))]),
@@ -1133,7 +1135,7 @@ export function emitRegisterRuntime(
         ? []
         : [expr(call(helper('_xl'), [id(relFrame)]))]),
       ...(features.hasNodePool
-        ? [expr(call(rawGlobal('_nr'), [
+        ? [expr(call(helper('_nr'), [
             prop(id(relFrame), 'fid'),
             prop(id(relFrame), 'nd'),
           ]))]
@@ -1187,7 +1189,7 @@ export function emitRegisterRuntime(
             [
               expr(assign(
                 prop(prop(id(hrR), 'f'), 'c'),
-                call(rawGlobal('_ne'), [
+                call(helper('_ne'), [
                   prop(prop(id(hrR), 'f'), 'fid'),
                   prop(prop(id(hrR), 'f'), 'nd'),
                 ]),
@@ -1225,7 +1227,7 @@ export function emitRegisterRuntime(
             [
               expr(assign(
                 prop(raFrame, 'c'),
-                call(rawGlobal('_ne'), [prop(raFrame, 'fid'), prop(raFrame, 'nd')]),
+                call(helper('_ne'), [prop(raFrame, 'fid'), prop(raFrame, 'nd')]),
               )),
             ],
           ),

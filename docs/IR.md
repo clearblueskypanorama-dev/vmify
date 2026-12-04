@@ -822,6 +822,26 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **출력 기준선**: `fast` literal golden과 v1 `packed` golden은 그대로다. `balanced`는 v2 결정론·크기 예산·G-3 리포트로 판정하며, 기존 v1 바이트 고정은 폐기한다.
 4. **검증**: `preset-mesh`가 `balanced/literal|packed` 코퍼스를 실행하고, `selective`가 balanced를 v2로 표시한다. `size-gate`, `obfuscate`, `prepared`, `v2-hotfix`, `register-*`가 회귀를 막는다. `bench:m4` 리포트를 재생성해 크기 상한을 확인한다.
 
+### 4.29 handler 형태 강화 (`V2-5a`)
+
+> **상태**: 구현 완료(2026-12-04). v2 이미터가 handler MBA, merged handler, Lv.2 synthesis를 옵션으로 지원한다. 공개 `hardened` 컷오버는 `V2-5d`다.
+
+1. **옵션**: `RegisterEmitOptions`에 `handlerMba`, `mergedHandlers`, `runtimeSynthesis`를 추가한다. `prepared.ts`는 v2 경로에서 `profile.handlerMba`/`profile.mergedHandlers`/`profile.runtimeSynthesis`를 그대로 전달한다.
+2. **handler MBA**: `ADD_I32`/`SUB_I32`/`BIT_XOR`의 canonical 식을 시드 기반 비-canonical 항등식으로 바꾼다.
+   - 변형 선택은 `deriveSubSeed(seed, 'mba:<op>')`로 고정한다.
+   - 비트 정확성을 위해 `typeof`·`|0` 가드를 유지하고, BigInt/`-0`/`NaN`/객체 coercion은 canonical 경로로 폴백한다.
+   - 플러그인의 `wrapInt32Binary` 훅은 MBA가 적용된 식을 감싼다.
+3. **merged handlers**: `selectMergeGroups`로 같은 operand signature의 cold op를 2~3개씩 묶고, 하나의 `case` 블록이 `c[pc]`를 한 번 읽어 연산자·`pc` 전진을 공유한다.
+   - 대상은 엔진 0~2이며, `W,R,R`/`W,R`/`W,C`/`W` signature만 병합한다.
+   - `CONST`/`LOAD_GLOBAL`/`TYPEOF_GLOBAL`은 `readConst` 훅을 거치므로 key blinding·per-call과 충돌하지 않는다.
+   - 병합 그룹의 각 물리 case 라벨은 그대로 유일해야 한다.
+4. **Lv.2 synthesis**: `runtimeSynthesis: true`이고 `ADD_I32`/`SUB_I32`/`BIT_XOR` 중 하나가 사용되면 `emitSynthesisSupport`의 마스킹된 `new Function` 소스를 v2 프렐류드에 넣는다.
+   - synthesis가 켜진 세 op는 합성 함수 호출을 우선하고, 나머지는 MBA/canonical 식을 쓴다.
+   - 호스트가 `Function`을 차단하면 정적 식으로 폴백하고 `synthesisMode()`가 `fallback-static`을 돌려준다.
+   - 기본값은 off이며, off 경로는 `eval`/`new Function`/`debugger`를 방출하지 않는다.
+5. **경계**: 세 옵션은 모두 기본 off다. `fast`/`balanced` 프로필은 켜지 않으므로 기존 v2 출력은 변하지 않는다. 바이트코드·wire·ISA는 바뀌지 않는다.
+6. **검증**: `register-shapes`가 MBA 변형의 edge/coercion/BigInt 패리티, merged 그룹의 실행·라벨 유일성·결정론, synthesis의 `new Function` 1회·차단 폴백·정적 경로 CSP를 검사한다.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3` 완료, `V2-5` 진행 중)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -66,6 +66,19 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 - **프레임 정리 이중 pop**: `_re`(NodePool)와 `_xr`(PerCall)가 둘 다 `fs.pop()`으로 배열을 비운다. `_re`가 먼저 실행되면 `_xr`은 아무것도 하지 않아 epoch `refCount`/LUT가 누수되고, 일부 경로는 `_xr` 호출 자체가 없다. 수정은 프레임당 `_xl(f)` → `_nr(f.fid, f.nd)`를 수행하는 단일 `_rel(fs)`로 통일하고, `perCall`만 켜진 비실링 경로에도 `try/catch`를 추가하는 것이다.
 - 두 수정은 와이어·프리셋 시맨틱을 바꾸지 않는다. 회귀 테스트는 `packages/core/test/v2-hotfix.test.ts`가 소유하며, `V2-5`에서 v2 파이프라인에도 같은 테스트를 통과시킨다.
 
+### D45. `V2-5`는 기능 경계로 네 단계 나눈다
+
+`hardened` 개통은 서로 다른 위험을 한 커밋에 섞지 않도록 네 단계로 나눈다.
+
+- **`V2-5a` handler shape**: MBA·merged handler·Lv.2 synthesis. 바이트코드 수명주기나 노드 전환을 건드리지 않는 순수 방출 형태 변경이다.
+- **`V2-5b` boundary entanglement**: cold-block 후행 `Int32` op를 engine 4 `prog`로 옮기는 2-pass. 컴파일 입력이 바뀌므로 파이프라인 재컴파일 경계를 먼저 고정한다.
+- **`V2-5c` runtime lifecycle**: per-call LUT·async hop·fiber slice. 프레임 필드, 노드 pin, 정리 경로가 함께 움직인다.
+- **`V2-5d` cutover**: `hardened` 레시피와 profile 게이트, `INV-T1~T4`, G-3·`V2-0` 회귀.
+
+`V2-5a`~`c`는 내부 옵션과 테스트로만 검증하고, 공개 `hardened` 경로는 `V2-5d`까지 v1을 유지한다. `fast`/`balanced`는 새 옵션의 기본값이 꺼져 있어 출력이 변하지 않는다.
+
+entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 순서를 쓴다. artifact 단계에서 바이트코드를 직접 제거하면 분기·핸들러 오프셋 보정이 필요하고 ISA 변경 없이는 안전하지 않기 때문이다.
+
 ---
 
 ## 계약 유지·폐기 요약
@@ -100,6 +113,10 @@ v2 착수 전에 현재 코드의 실제 결함 2건을 재현 테스트로 고�
 | `V2-4d-2` | Phase E5 | integrity/seal, node pool | tamper 3단계, pool 통계, `V2-0` 회귀 (`V2-4d-2` 구현 완료) |
 | `V2-4d-3` | Phase E5 | `balanced` 공개 컷오버 | `balanced` literal/packed 차분 + G-3 지표 무회귀 (`V2-4d-3` 구현 완료) |
 | `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
+| `V2-5a` | Phase E6a | handler MBA, merged handlers, Lv.2 synthesis | v2 방출 차분, `-0`/`NaN`/BigInt/any 패리티, CSP off/on |
+| `V2-5b` | Phase E6b | boundary entanglement 2-pass, hardened chaos 차분 | engine 2/4·3-hop·hijack 패리티, 실패 시 plain mesh 롤백 |
+| `V2-5c` | Phase E7a | per-call LUT, async hop, fiber slice | LUT 수명·pin 균형·슬라이스 회계, `INV-T1~T4` v2 프리뷰 |
+| `V2-5d` | Phase E7b | `hardened` 공개 컷오버 | recipe·profile 게이트, `INV-T1~T4`, G-3, `V2-0` |
 | `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |
 | `V2-7` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 

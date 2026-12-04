@@ -100,7 +100,6 @@ export interface ExceptionEntry {
 | `SEQ` / `SNEQ` | `dst, a, b` | 호스트 JS 엄격 동등 `===`, `!==` 위임 (`NaN !== NaN`, `-0 === +0`). |
 | `LT` / `LTE` / `GT` / `GTE` | `dst, a, b` | 호스트 JS 관계 비교 위임. |
 | `IN` | `dst, key, obj` | 호스트 JS `slots[key] in slots[obj]` 위임 (프로토타입 체인 탐색, 비객체 시 `TypeError`). |
-| `INSTANCEOF` | `dst, lhs, rhs` | 호스트 JS `slots[lhs] instanceof slots[rhs]` 위임 (`Symbol.hasInstance` 준수). |
 | `NEG` / `POS` / `NOT` / `BIT_NOT` / `TYPEOF` / `VOID` | `dst, src` | 호스트 JS 단항 연산 위임 (`-0`은 `NEG(0)`으로 정확히 생성). `VOID`는 `src`를 평가한 뒤 `dst`에 `undefined`를 쓴다. |
 | `INC` / `DEC` | `target` | `target`을 `ToNumeric`한 뒤 ±1 해서 되쓴다. 전위형이며 식의 값은 새 값이다. `BigInt`는 `BigInt`로 유지하고 `Symbol`은 `TypeError`. |
 | `POST_INC` / `POST_DEC` | `dst, target` | `dst`에 `ToNumeric(old)`를, `target`에 새 값을 쓴다. 변환은 **쓰기 전에** 끝나야 하며, 후위 식의 값은 `dst`다. |
@@ -115,7 +114,6 @@ export interface ExceptionEntry {
 | `GET_PROP` | `dst, obj, key` | `slots[dst] = slots[obj][slots[key]]` (`null`/`undefined` 시 `TypeError`, getter 실행 재진입 안전). |
 | `SET_PROP` | `obj, key, val` | `strict` 모드 런타임에서 `slots[obj][slots[key]] = slots[val]` (읽기 전용·비확장 객체 시 `strict`면 `TypeError`, `sloppy`면 조용히 무시). |
 | `DEL_PROP` | `dst, obj, key` | `slots[dst] = delete slots[obj][slots[key]]` (**반환 boolean 보존**; `null`/`undefined`는 `TypeError`, 원시값은 `Object(target)` 박싱 후 삭제해 `delete (1).a === true`와 `strict` `delete "abc"[0]` `TypeError`를 네이티브와 일치). |
-| `GET_KEYS` | `dst, obj` | `for..in`용 열거 가능 프로퍼티 키 배열 수집 (프로토타입 체인 포함, 중복 제거). |
 
 ### 3.4 함수·호출·컨텍스트
 | Opcode | 피연산자 | 의미 및 엣지 케이스 |
@@ -140,7 +138,6 @@ export interface ExceptionEntry {
 | `REST_ARGS` | `dst, start` | 현재 프레임의 실제 인자 배열을 `start`부터 잘라 배열로 만든다. rest 매개변수 바인딩용. |
 | `ARRAY_REST` | `dst, src, start` | 배열 패턴 rest. `src`를 `start`부터 `length`까지 **숫자 인덱스**로 모은다(이터레이터 아님). |
 | `OBJECT_REST` | `dst, src, exclusions` | 객체 패턴 rest. `src`의 own enumerable 문자열·심볼 키를 복사하되 `exclusions` 배열의 키는 뺀다. `null`/`undefined`는 `TypeError`. |
-| `NEW_TARGET` | `dst` | `slots[dst] = frame.newTarget` (`NEW` 진입 시 생성자, 일반 `CALL`이면 `undefined`). |
 
 ### 3.5 블록 종료자 (`IrTerminator`)
 | Terminator | 피연산자 | 의미 |
@@ -233,19 +230,19 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.8 아키타입별 Opcode·Terminator 완전 분할표 (`P2-10`)
 
-`packages/core/src/isa/spec.ts`의 `OPS` **89개(`id 0..88`, `M2.0`에서 `MESH_JUMP`, `M2.3`에서 `CHAOS_JUMP` 하강)**와 `packages/core/src/ir/types.ts`의 `IrOp`(75개)·`IrTerminator`(7종) 합집합(**총 94개**)을 서로소(disjoint)로 분할한다.
+`packages/core/src/isa/spec.ts`의 `OPS` **89개(`id 0..88`, `M2.0`에서 `MESH_JUMP`, `M2.3`에서 `CHAOS_JUMP` 하강)**와 `packages/core/src/ir/types.ts`의 `IrOp`(72개)·`IrTerminator`(7종) 합집합(**총 91개**)을 서로소(disjoint)로 분할한다.
 
 - **축 분리 규칙**: `OPS`와 `IrTerminator`의 교집합 6종(`JMP`, `JMP_IF_FALSE`, `RET`, `THROW`, `AWAIT`, `MESH_JUMP`)은 중복 계상을 막기 위해 **`IrTerminator` 축에만** 표기한다.
   - 비-종료 `OPS` = **83개** (`OPS` 89 − 교집합 6)
-  - `IrOp` 전용(아직 `OPS` 미하강) = **4개** (`VOID`, `INSTANCEOF`, `GET_KEYS`, `NEW_TARGET`)
+  - `IrOp` 전용(아직 `OPS` 미하강) = **1개** (`VOID`)
   - `IrTerminator` = **7종** (교집합 6 + IR 전용 1 [`END_FINALLY`])
-  - 서로소 합계 = **83 + 4 + 7 = 94** (누락 0, 중복 0)
+  - 서로소 합계 = **83 + 1 + 7 = 91** (누락 0, 중복 0)
 
-| 주 아키타입 | 비-종료 `OPS` (83) | `IrOp` 전용 (4) | `IrTerminator` (7) | 소계 |
+| 주 아키타입 | 비-종료 `OPS` (83) | `IrOp` 전용 (1) | `IrTerminator` (7) | 소계 |
 | :--- | :--- | :--- | :--- | :---: |
 | **`compute`** | `CONST`, `MOV`, `INC`, `DEC`, `POST_INC`, `POST_DEC`, `ADD_I32`, `SUB_I32`, `MUL_I32`, `IMUL32`, `ADD_ANY`, `SUB_ANY`, `MUL_ANY`, `DIV_ANY`, `MOD_ANY`, `POW_ANY`, `BIT_AND`, `BIT_OR`, `BIT_XOR`, `SHL`, `SHR`, `USHR`, `LT`, `LTE`, `GT`, `GTE`, `SEQ`, `EQ`, `NEQ`, `SNEQ`, `NEG`, `POS`, `NOT`, `BIT_NOT`, `TYPEOF`, `LEN`, `LOAD_IDX`, `JLT`, `JGT`, `JSEQ`, `JBITNZ`, `XOR_USHR`, `ROTL`, `ADD_JMP` (44) | `VOID` (1) | `JMP`, `JMP_IF_FALSE` (2) | **47** |
-| **`data`** | `OBJ_NEW`, `ARR_NEW`, `GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`, `ARRAY_REST`, `OBJECT_REST`, `NEW_REGEXP` (11) | `INSTANCEOF`, `GET_KEYS` (2) | *(없음)* (0) | **13** |
-| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS`, `REQUIRE_OBJECT`, `CHAOS_JUMP` (28) | `NEW_TARGET` (1) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **33** |
+| **`data`** | `OBJ_NEW`, `ARR_NEW`, `GET_PROP`, `SET_PROP`, `DEL_PROP`, `IN`, `ARR_PUSH`, `OBJ_SPREAD`, `ARRAY_REST`, `OBJECT_REST`, `NEW_REGEXP` (11) | *(없음)* (0) | *(없음)* (0) | **11** |
+| **`control`** | `CALL_DIRECT`, `CALL`, `CALL_METHOD`, `NEW`, `CALL_ARGS`, `NEW_ARGS`, `SUPER_CALL_ARGS`, `GET_SUPER`, `CALL_SUPER`, `SUPER_CALL`, `MAKE_FUNCTION`, `CELL_NEW`, `CELL_GET`, `CELL_SET`, `MAKE_CLOSURE`, `MAKE_CLASS`, `SET_HOME`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `TYPEOF_GLOBAL`, `LOAD_UNINIT`, `CHECK_TDZ`, `GET_THIS`, `SET_THIS`, `REST_ARGS`, `GET_ARGS`, `REQUIRE_OBJECT`, `CHAOS_JUMP` (28) | *(없음)* (0) | `MESH_JUMP`, `RET`, `THROW`, `END_FINALLY` (4) | **32** |
 | **`async`** | *(없음)* (0) | *(없음)* (0) | `AWAIT` (1) | **1** |
 
 - **프리셋별 적용**:
@@ -628,7 +625,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `IR_OPS: IrOpSpecTable`은 모든 `IrOp` 멤버에 대해 `archetype`/`pure`/`int32Closed`/`readSlots`/`writeSlots`/`contiguousWindow`를 제공한다. `IR_OP_META`는 `satisfies Record<IrOpName, IrOpMeta>`로 총체성을 컴파일 타임에 강제한다.
    - `readSlots`는 레거시 `countSlotReads`와 동일한 슬롯 집계를 내며, `writeSlots`는 `POST_INC`/`POST_DEC`의 `dst`+`target`, `INC`/`DEC`의 `target`, `CELL_SET`의 `cellSlot`을 포함한다. `readTerminatorSlots`/`writeTerminatorSlots`는 `JMP_IF_FALSE`/`RET`/`THROW`/`AWAIT`의 데이터 흐름을 고정한다.
    - `contiguousWindow`는 `ARR_NEW.startSlot+count`, `CALL*`/`NEW`/`CALL_SUPER`/`SUPER_CALL`의 `argStartSlot+argCount`, `MAKE_CLOSURE.cellStartSlot+cellCount`를 반환한다. 그래프 단계의 `fixedSlots`와 `π_k` 선확정은 이 값을 유일한 근거로 삼는다(`V2-2`).
-   - `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 방출하지 않는 **reserved IR op**이다. ISA/wire ID를 바꾸지 않기 위해 `OPS`에는 추가하지 않고, `IR_OPS`에는 `pure`/`int32Closed` 메타데이터와 함께 수록한다.
+   - `VOID`는 lowering이 방출하지 않는 **IR 전용 op**이다(단항 `void`는 `undefined` 상수로 하강). ISA/wire ID를 바꾸지 않기 위해 `OPS`에는 추가하지 않고, `IR_OPS`에는 `pure`/`int32Closed` 메타데이터와 함께 수록한다. `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 `V2-7a`에서 표면에서 제거했다.
 2. **`js-ast/` — 위생적 코드 생성**:
    - `JsExpr`/`JsStmt`는 `kind` 태그드 유니온이며, `global`을 제외한 모든 식별자는 `SymId` 아레나에서 발급한다. 같은 시드는 같은 이름을, 다른 심볼은 절대 충돌하지 않는 이름을 만든다.
    - 프린터는 `precedence.ts`의 표만으로 괄호를 결정한다. `??`와 `||`/`&&`의 혼용, `**` 좌항 단항식, 우결합 연산, 음수 리터럴 멤버 접근을 명시적으로 처리한다.
@@ -674,14 +671,14 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `buildFrameEnter`/`buildFrameRelease`는 플러그인 훅을 플러그인 순서로 이어 붙인다. 플러그인은 단일 `frameSym` 정리 문장만 반환한다.
    - `buildReleaseFunction`은 `release(frame)` 함수를 만들고, `buildReleaseFrames`는 `fs.length > 0` 루프에서 `release(top)` → `fs.pop()`을 정확히 한 번씩 수행한다. `fs`를 파괴적으로 비우는 코드는 이곳에만 존재한다(`V2-0` 계약).
 3. **`pipeline/runner.ts`**: `requires`(하드 의존)와 `runAfter`(활성 플러그인 사이의 소프트 순서)로 위상 정렬하고, 준비 집합을 id 사전순으로 소진해 결정론을 보장한다. 중복 id·누락 의존·사이클은 즉시 오류다. `composeReadConst`/`composeInt32Binary`는 나중에 등록된 플러그인을 가장 바깥에 둔다.
-4. **`arch/register/spec.ts`**: 정적 슈퍼오퍼 7종의 id·opcode 이름을 단일 테이블(`STATIC_SUPEROP_META`)로 모으고, 동적 슈퍼오퍼 범위(`128..135`)와 `registerDefinitionOf`/`registerInstructionSize`를 노출한다. 레거시 `backends/superops.ts`도 이 테이블을 쓴다.
+4. **`arch/register/spec.ts`**: 정적 슈퍼오퍼 7종의 id·opcode 이름을 단일 테이블(`STATIC_SUPEROP_META`)로 모으고, 동적 슈퍼오퍼 범위(`128..135`)와 `registerDefinitionOf`/`registerInstructionSize`를 노출한다.
 5. **`arch/register/peephole.ts`**: 정적 퓨전과 핫 블록 동적 마이닝을 한 번의 스캔으로 확정해 블록당 단일 `MatchedSpan[]`을 만든다.
    - 정적 규칙: `JLT`/`JGT`/`JSEQ`/`JBITNZ`(분기 말미), `ADD_JMP`, `XOR_USHR`, `ROTL`. `ROTL`은 두 시프트 상수가 모두 존재하고 `k1 + k2 === 32`일 때만 성립한다. `JBITNZ`는 상수 0이 확인될 때만 성립한다.
    - 동적 윈도우(길이 2~3)는 `isHotLoop === true`인 블록에서, 정적 스팬과 말미 예약 구간을 제외한 빈 구간에만 마이닝한다. 따라서 정적 퓨전을 가리는 동적 사이트가 할당되지 않는다.
    - 동적 슈퍼오퍼 id는 모듈 전체 빈도와 시드로 정렬해 최대 8개만 할당한다. 같은 시드는 같은 스팬·스펙을 만든다.
-   - 슬롯 읽기 수는 `IrOpSpec.readSlotsOf`/`readTerminatorSlots`에서만 계산한다(`countBlockReads`). 레거시 `countSlotReads`는 이 함수에 위임한다.
-6. **`arch/register/emit.ts`**: `IrOp` → 워드 인코딩의 단일 스위치다. 레거시 `backends/emit-blocks.ts`가 이 모듈을 re-export하고, 새 컴파일러도 같은 함수를 쓴다.
-   - `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 만들지 않고 ISA에 opcode가 없는 죽은 IR이므로 명시적으로 `UnsupportedIrError`를 던진다. `default`는 `satisfies never`로 막아 새 `IrOp` 추가 시 컴파일 오류가 나게 한다.
+   - 슬롯 읽기 수는 `IrOpSpec.readSlotsOf`/`readTerminatorSlots`에서만 계산한다(`countBlockReads`).
+6. **`arch/register/emit.ts`**: `IrOp` → 워드 인코딩의 단일 스위치다. v2 register 컴파일러가 이 함수를 쓴다.
+   - `default`는 `satisfies never`로 막아 새 `IrOp` 추가 시 컴파일 오류가 나게 한다. 죽은 IR 3종(`INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`)은 `V2-7a`에서 표면에서 제거했다.
 7. **`arch/register/compiler.ts`**: `MeshModuleGraph`를 함수별 노드 뷰로 정규화한 뒤, 노드마다 `Assembler`로 어셈블한다.
    - `RegionNode.sourceBlockIds`로 원본 블록 id를 복원하고, 노드 밖으로 나가는 `JMP`는 `MESH_JUMP`, 조건/`AWAIT`/`END_FINALLY`는 노드 로컬 브릿지 블록으로 바꾼다. 예외 엔트리는 노드별 연속 구간으로 다시 나누고, 다른 노드의 catch는 `catchNode`로 기록한다.
    - 퓨전 스팬은 **정규화된** 블록(로컬 타깃)에서 계산한다. 스팬이 원본 타깃을 들고 있으면 로컬 라벨과 어긋나기 때문이다.
@@ -919,6 +916,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - v1 전용 ISA·컴파일러·mesh·pool·fiber·per-call 테스트는 삭제하고, 해당 계약은 `register-*`·`preset-mesh`·`prepared`·`bench:m4`가 맡는다.
 4. **경계 수정**: async sealed entry는 cleanup 경로가 프레임 참조를 잃지 않도록 프레임 지역 변수를 `try` 밖에 선언한다. `runOracle`은 regexp 리터럴을 평가할 때마다 새 인스턴스를 만들어 `lastIndex` 공유를 막는다.
 5. **검증**: `npx tsc -b` clean, core 배치 전체 green, bench 21/21, `bench:m4` 재통과(`summary.ok = true`), v1 import 0.
+
+### 4.36 capability 기반 entanglement와 dead IR 제거 (`V2-7a`)
+
+> **상태**: 구현 완료(2026-12-05). 경계 납치가 엔진 capability를 따르고, 죽은 IR 3종을 표면에서 제거했다.
+
+1. **capability 판정**: `mesh/chaos.ts`와 `pipeline/register.ts`는 마지막 홉 엔진이 `supportsEntanglement`를 제공하는지만 확인한다. `engine === 4` 하드코딩이 사라져 신규 카오스 엔진이 경계 납치에 자동 참여한다.
+2. **dead IR 제거**: `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`을 `IrOp`·`IR_OP_META`·`readSlotsOf`/`writeSlotsOf`·`ir/oracle.ts`·`arch/register/emit.ts`에서 제거했다. lowering은 원래 이 op를 방출하지 않았고 ISA opcode도 없었다. `VOID`는 IR 전용으로 남긴다.
+3. **불변식**: `IrOp` 75→72, §4.8 서로소 분할 94→91 (`83 + 1 + 7`). `default`의 `satisfies never`가 새 IR op 누락을 계속 컴파일 타임에 막는다.
+4. **검증**: `archetypes`, `ir-spec`, `register-compiler`, `register-chaos`, `invertible-dag`, `register-mesh` 배치 green, `npx tsc -b` clean.
 
 ---
 

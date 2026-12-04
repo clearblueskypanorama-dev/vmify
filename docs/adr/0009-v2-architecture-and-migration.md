@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3` 완료, `V2-5` 진행 중)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`·`V2-1`·`V2-2`·`V2-3a`·`V2-3b-1`·`V2-3b-2`·`V2-4a`·`V2-4b`·`V2-4c`·`V2-4d-1`·`V2-4d-2`·`V2-4d-3`·`V2-5` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -112,11 +112,11 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-4d-1` | Phase E4 | chaos canopy artifact plugin, `CHAOS_JUMP`, `_ch` | hop 차분·강제 엔진 패리티·결정론 (`V2-4d-1` 구현 완료) |
 | `V2-4d-2` | Phase E5 | integrity/seal, node pool | tamper 3단계, pool 통계, `V2-0` 회귀 (`V2-4d-2` 구현 완료) |
 | `V2-4d-3` | Phase E5 | `balanced` 공개 컷오버 | `balanced` literal/packed 차분 + G-3 지표 무회귀 (`V2-4d-3` 구현 완료) |
-| `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green |
+| `V2-5` | Phase E6~E7 | fiber/async-hop/per-call/mba/synthesis | `hardened` 차분 + `INV-T1~T4` + `V2-0` 회귀 green (`V2-5` 완료) |
 | `V2-5a` | Phase E6a | handler MBA, merged handlers, Lv.2 synthesis | v2 방출 차분, `-0`/`NaN`/BigInt/any 패리티, CSP off/on |
 | `V2-5b` | Phase E6b | boundary entanglement 2-pass, hardened chaos 차분 | engine 2/4·3-hop·hijack 패리티, 실패 시 plain mesh 롤백 (`V2-5b` 구현 완료) |
 | `V2-5c` | Phase E7a | per-call LUT, async hop, fiber slice | LUT 수명·pin 균형·슬라이스 회계, `INV-T1~T4` v2 프리뷰 (`V2-5c` 구현 완료) |
-| `V2-5d` | Phase E7b | `hardened` 공개 컷오버 | recipe·profile 게이트, `INV-T1~T4`, G-3, `V2-0` |
+| `V2-5d` | Phase E7b | `hardened` 공개 컷오버 | recipe·profile 게이트, `INV-T1~T4`, G-3, `V2-0` (`V2-5d` 구현 완료) |
 | `V2-6` | Phase E8 | 레거시 삭제, export/bench/cli 전환 | bench·`bench:m4` 재통과 |
 | `V2-7` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 

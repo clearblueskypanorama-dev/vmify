@@ -708,11 +708,11 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.22 `fast` v2 end-to-end (`V2-3b-2`)
 
-> **상태**: 구현 완료(2026-12-04, `V2-4d-3`에서 `balanced` 컷오버). `fast` literal과 `balanced` literal/packed가 v2 그래프 → register 컴파일러 → JsAst 이미터 경로를 쓴다. `hardened`는 `V2-5`까지 v1 경로를 유지한다.
+> **상태**: 구현 완료(2026-12-04, `V2-4d-3`에서 `balanced`, `V2-5d`에서 `hardened` 컷오버). 세 프리셋 모두 v2 그래프 → register 컴파일러 → JsAst 이미터 경로를 쓴다. `fast` packed만 v1 코덱을 유지한다.
 
 1. **`pipeline/presets.ts`**: 빌드 방식만 결정하는 선언형 레시피다. `mesh/profile.ts`가 기능을 정하고 이 표가 파이프라인을 정한다.
    - `fast` 레시피: `nodeCount: 1`, 정적 `fuse: true`, `dynamicSuperops: false`. 병합 핸들러·MBA·seal·chaos는 `mesh/profile.ts`가 `fast`에서 이미 꺼 두므로 레시피가 다시 선언하지 않는다.
-   - `v2PipelineRecipe(preset, packaging)`는 `fast` + `literal`, `balanced` + `literal|packed`에서 레시피를 돌려준다. `hardened`는 `V2-5`까지 `undefined`다.
+   - `v2PipelineRecipe(preset, packaging)`는 `fast` + `literal`, `balanced`/`hardened` + `literal|packed`에서 레시피를 돌려준다.
    - `PIPELINE_VERSION`은 컷오버 롤백 스위치다. `1`이면 모든 요청이 v1 경로로 돌아간다.
    - `fast`의 `nodeCount` 옵션은 범위 검사만 하고 레시피가 항상 1을 쓴다. 공개 동작을 바꾸지 않기 위한 호환 처리다.
 2. **`prepared.ts` 배선**
@@ -810,12 +810,12 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.28 `balanced` 공개 컷오버 (`V2-4d-3`)
 
-> **상태**: 구현 완료(2026-12-04). `balanced` literal/packed가 v2 파이프라인으로 이동했다. `hardened`는 `V2-5`까지 v1이다.
+> **상태**: 구현 완료(2026-12-04). `balanced` literal/packed가 v2 파이프라인으로 이동했다. `hardened`는 `V2-5d`에서 v2로 이동했다.
 
 1. **`pipeline/presets.ts`**: 레시피가 `nodeCount`·`slotPermutation`·`engines`·`chaos`를 함께 결정한다.
    - `fast`: nodeCount 1, π/engine/chaos off, literal만 v2.
    - `balanced`: 기본 nodeCount 3, π·engine·chaos·dynamic superop on, literal과 packed 모두 v2.
-   - `hardened`: 레시피 없음 → v1.
+   - `hardened`: 기본 nodeCount 4, `balanced`와 같은 기능 + MBA·merged·async hop·fiber, literal과 packed 모두 v2 (`V2-5d`).
 2. **`prepared.ts`**: `balanced` 요청의 `nodeCount`를 존중하고, recipe 기능과 profile override를 교집합으로 적용한다.
    - chaos가 켜져 있으면 `chaosCanopyPlugin`을 artifact 단계에 넣는다.
    - profile의 `seal/integrity/pi/engines`가 꺼지면 해당 빌드 기능도 함께 꺼진다.
@@ -876,6 +876,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `fiberStats()`는 마지막 실행의 `business`/`maintenance`/`decoy` step을 돌려준다.
 4. **경계**: 세 옵션 모두 기본 off다. `fast`/`balanced` 프로필은 per-call·fiber·async hop을 켜지 않으며, `hardened`만 `V2-5d`에서 기본으로 켠다.
 5. **검증**: `register-lifecycle`이 literal/packed per-call decode·epoch 해제·WTF-8, async hop 결과·기본 off, fiber 슬라이스·decoy 상한·기본 off를 검사한다.
+
+### 4.32 `hardened` 공개 컷오버 (`V2-5d`)
+
+> **상태**: 구현 완료(2026-12-04). `hardened` literal/packed가 v2 파이프라인으로 이동했고, `V2-5`가 종료됐다.
+
+1. **`pipeline/presets.ts`**: `HARDENED_RECIPE`가 nodeCount 4, fuse, dynamic superops, `π`, engines, chaos를 켠다. `v2PipelineRecipe`는 `fast` literal을 제외한 모든 프리셋·패키징에 레시피를 돌려준다.
+2. **profile 게이트**: `prepared.ts`는 `handlerMba`, `mergedHandlers`, `runtimeSynthesis`, `perCall`, `asyncHops`, `fiber`를 profile에서 그대로 전달한다. `hardened` 기본값은 MBA·merged·async hop·fiber ON, synthesis·per-call OFF다.
+3. **출력 기준선**: `fast` literal·packed golden은 그대로다. `balanced`는 V2-4d-3 기준의 결정론·크기 예산을 유지하고, async 오류 정리 경로만 보강됐다. `hardened`는 v1 바이트 고정 대신 결정론·G-3 리포트로 판정한다.
+4. **검증**: `async-contract`가 native/v1 mesh/v2 mesh/v2 emitted 4자 패리티로 `INV-T1~T4`를 통과한다. `preset-mesh`, `selective`, `prepared`, `obfuscate`, `v2-hotfix`, `register-*`, `size-gate`가 회귀를 막고, `bench:m4`가 hardened v2 지표를 재생성한다.
 
 ---
 

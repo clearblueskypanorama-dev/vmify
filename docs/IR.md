@@ -953,6 +953,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **정리**: `runtime/codegen/fiber.ts`를 삭제했다. fiber가 꺼진 번들은 헬퍼를 포함하지 않는다.
 4. **검증**: `register-lifecycle`(business/decoy slices, off 기본값), `register-hardening`, `async-contract`, `register-emitter`, `preset-mesh`, `register-counters` 124개 green. `size-gate` 5개, `bench:m4` ok (`hardened` gzip 11,830→11,828).
 
+### 4.40 runtime synthesis의 JsAst 전환 (`V2-7c-2b-1`)
+
+> **상태**: 구현 완료(2026-12-05). synthesis support가 helper map으로 들어갔다.
+
+1. **`buildSynthesisHelper`**: `_sy` IIFE가 `try/catch`로 `new Function`을 시도하고, 실패하면 같은 JsAst 식으로 만든 정적 화살표를 반환한다. 마스킹된 소스는 JsAst 프린터 출력에서 만들어 두 경로의 식이 일치한다.
+2. **헬퍼 맵**: `synthesis`가 활성일 때만 `helperGroups`에 등록되고, `synthesisCallExpr`는 `helper('_sy')`를 쓴다. `runtime/codegen/synthesis.ts`는 `hasSynthesisTarget`/`SynthesisOptions`만 남겼다.
+3. **불변**: synthesis는 opt-in이라 fast/balanced/hardened 기본 크기는 바뀌지 않는다.
+4. **검증**: `register-shapes`(synthesized/fallback-static, seed·MBA 변형), `register-emitter`, `preset-mesh`, `pack` 105개 green. `size-gate` 5개, `bench:m4` ok.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

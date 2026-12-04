@@ -47,6 +47,8 @@ export interface RegisterCompileOptions {
   readonly dynamicSuperops?: boolean;
   /** Apply each node's graph `slotLayout` and record it as `π_k` (`V2-4b`). */
   readonly slotPermutation?: boolean;
+  /** Record archetype engine ids for per-engine ISA dispatch (`V2-4c`). */
+  readonly engines?: boolean;
   readonly seed?: number;
   /** Run whole-program validation after assembly. Default: true. */
   readonly validate?: boolean;
@@ -341,6 +343,7 @@ function compileFunction(
   plan: RegisterPeepholePlan,
   superops: readonly DynamicSuperopSpec[],
   slotPermutation: boolean,
+  engines: boolean,
 ): {
   readonly fnId: number;
   readonly vm: VmFunction;
@@ -474,6 +477,7 @@ function compileFunction(
       ...(permutations === undefined
         ? {}
         : { permutation: permutations[nodeIndex]! }),
+      ...(engines ? { engine: views[nodeIndex]!.source.engineVariant } : {}),
     };
   });
 
@@ -506,6 +510,7 @@ function compileFunction(
     handlers: vmNodes[0]!.handlers,
     isAsync: fn.isAsync,
     isArrow: fn.isArrow,
+    ...(engines ? { engine: vmNodes[0]!.engine ?? 0 } : {}),
     ...(permutations !== undefined || vmNodes.length > 1 ? { nodes: vmNodes } : {}),
   };
   return { fnId: fn.fnId, vm, nodes: compiledNodes };
@@ -541,7 +546,15 @@ export function compileRegisterModule(
   const superops = plan.superops;
 
   const compiled = normalized.map(({ fn, views }) =>
-    compileFunction(fn, views, graph, plan, superops, options.slotPermutation === true),
+    compileFunction(
+      fn,
+      views,
+      graph,
+      plan,
+      superops,
+      options.slotPermutation === true,
+      options.engines === true,
+    ),
   );
   const program: VmProgram = {
     functions: compiled.map((entry) => entry.vm),

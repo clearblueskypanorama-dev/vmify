@@ -246,6 +246,9 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       mesh.assign(prop(id(env.f), 'sl'), id(env.s));
     }
     mesh.assign(prop(id(env.f), 'nd'), id(target));
+    if (env.features.hasEngines) {
+      mesh.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
+    }
     mesh.assign(prop(id(env.f), 'c'), prop(id(node), 'c'));
     mesh.assign(prop(id(env.f), 'k'), prop(id(node), 'k'));
     mesh.assign(id(env.c), prop(id(node), 'c'));

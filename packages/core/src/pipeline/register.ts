@@ -43,6 +43,8 @@ export interface RegisterPipelineOptions {
   readonly nodeCount?: number;
   /** Apply each node's graph `slotLayout` as `π_k` (`V2-4b`). */
   readonly slotPermutation?: boolean;
+  /** Record archetype engines for per-engine ISA dispatch (`V2-4c`). */
+  readonly engines?: boolean;
 }
 
 export interface RegisterPipelineResult {
@@ -73,6 +75,7 @@ export function runRegisterPipeline(
     fuse: recipe.fuse,
     dynamicSuperops,
     slotPermutation: options.slotPermutation === true,
+    engines: options.engines === true,
   });
   const artifact: BundleArtifact = {
     nodes: compilation.functions.flatMap((fn) => fn.nodes),

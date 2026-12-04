@@ -391,16 +391,33 @@ function emitRuntime(
   chaosPlans?: ReadonlyMap<number, unknown>,
   hooks?: readonly RuntimeHooks[],
 ): string {
+  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
   if (pipelineVersion === 'v2') {
+    if (profile.seal || profile.integrity || profile.chaos.enabled) {
+      throw new RangeError(
+        'v2 seal/integrity/chaos arrive with V2-4d; disable them in the profile for now',
+      );
+    }
+    const v2Packed =
+      packaging === 'packed'
+        ? packProgram(program, {
+            seed,
+            ...(stringBlinding === undefined ? {} : { stringBlinding }),
+          })
+        : undefined;
     return emitRegisterRuntime(program, {
       runtimeFnName,
       maxCallDepth,
+      seed,
       ...(envBridge ? { envBridge: true } : {}),
       ...(hooks === undefined || hooks.length === 0 ? {} : { hooks }),
+      ...(analysis === undefined ? {} : { analysis }),
+      ...(maps === undefined ? {} : { maps }),
+      ...(v2Packed === undefined ? {} : { packed: v2Packed }),
+      ...(stringBlinding === undefined ? {} : { stringBlinding }),
     });
   }
   const sealed = profile.seal ? sealProgramNodes(program) : program;
-  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
   const packed =
     packaging === 'packed'
       ? packProgram(sealed, {

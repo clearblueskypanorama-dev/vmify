@@ -1,3 +1,16 @@
+import { deriveSubSeed } from '../../mutation/seed.js';
+import { createSeededPrng } from '../../mutation/prng.js';
+import { base64Encode } from '../../pack/base64.js';
+import {
+  buildBlindedStringTable,
+  maskedStringBytes,
+  type StringBlindingMode,
+} from '../../pack/blind.js';
+import type { PackedProgram } from '../../pack/index.js';
+import type { EngineMaps } from '../../isa/maps.js';
+import type { ProgramAnalysis } from '../../runtime/analysis.js';
+import { emitStringBlindSupport } from '../../runtime/emit/blind.js';
+import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
 import type { VmFunction, VmNodeCode, VmProgram } from '../../runtime/types.js';
 import { collectUsedOpcodes } from '../../runtime/used.js';
@@ -47,6 +60,15 @@ export interface RegisterEmitOptions {
   readonly envBridge?: boolean;
   /** Runtime hooks contributed by enabled `FeaturePlugin`s, in pipeline order. */
   readonly hooks?: readonly RuntimeHooks[];
+  /** Pre-remap logical opcode view; required when `program` is physical. */
+  readonly analysis?: ProgramAnalysis;
+  /** Per-engine ISA maps; required when `program` is physical. */
+  readonly maps?: readonly EngineMaps[];
+  readonly seed?: number;
+  /** Packed function table; literal function objects are then omitted. */
+  readonly packed?: PackedProgram;
+  /** Key blinding for literal constants, or the packed decoder mode. */
+  readonly stringBlinding?: StringBlindingMode;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -182,23 +204,54 @@ function handlerArray(handlers: NonNullable<VmFunction['handlers']>): JsExpr {
   );
 }
 
-function nodeExpr(node: VmNodeCode): JsExpr {
+function shuffleInPlace<T>(values: T[], seed: number): void {
+  const prng = createSeededPrng(seed);
+  for (let index = values.length - 1; index > 0; index--) {
+    const swap = prng.nextInt(index + 1);
+    const value = values[index]!;
+    values[index] = values[swap]!;
+    values[swap] = value;
+  }
+}
+
+function fallbackEngineSets(
+  program: VmProgram,
+  used: ReadonlySet<number>,
+): Map<number, Set<number>> {
+  const sets = new Map<number, Set<number>>();
+  for (const fn of program.functions) {
+    if (fn.nodes !== undefined && fn.nodes.length > 0) {
+      for (const node of fn.nodes) {
+        const engine = node.engine ?? fn.engine ?? 0;
+        sets.set(engine, new Set(used));
+      }
+    } else {
+      sets.set(fn.engine ?? 0, new Set(used));
+    }
+  }
+  return sets;
+}
+
+type ConstEmitter = (value: unknown) => JsExpr;
+
+function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
   const props: { key: string; value: JsExpr }[] = [
     {
       key: 'c',
       value: newExpr(global('Uint16Array'), [array(Array.from(node.code).map((word) => lit(word)))]),
     },
-    { key: 'k', value: array(node.consts.map(constExpr)) },
+    { key: 'k', value: array(node.consts.map(emitConst)) },
   ];
   if (node.permutation !== undefined) {
     props.push({ key: 'y', value: array(node.permutation.map((slot) => lit(slot))) });
   }
+  if (node.engine !== undefined) props.push({ key: 'e', value: lit(node.engine) });
   if (node.blocks.length > 0) props.push({ key: 'b', value: blockArray(node.blocks) });
   if (node.handlers.length > 0) props.push({ key: 'h', value: handlerArray(node.handlers) });
   return object(props);
 }
 
-function functionExpr(entry: VmFunction): JsExpr {
+function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
   const hasNodes = entry.nodes !== undefined && entry.nodes.length > 0;
   const props: { key: string; value: JsExpr }[] = hasNodes
     ? [
@@ -210,7 +263,7 @@ function functionExpr(entry: VmFunction): JsExpr {
           key: 'c',
           value: newExpr(global('Uint16Array'), [array(Array.from(entry.code).map((word) => lit(word)))]),
         },
-        { key: 'k', value: array(entry.consts.map(constExpr)) },
+        { key: 'k', value: array(entry.consts.map(emitConst)) },
         { key: 's', value: lit(entry.slotCount) },
         { key: 'p', value: lit(entry.paramCount) },
       ];
@@ -218,7 +271,7 @@ function functionExpr(entry: VmFunction): JsExpr {
     props.push({ key: 'u', value: array(entry.capturedSlots.map((slot) => lit(slot))) });
   }
   if (hasNodes) {
-    props.push({ key: 'n', value: array(entry.nodes!.map(nodeExpr)) });
+    props.push({ key: 'n', value: array(entry.nodes!.map((node) => nodeExpr(node, emitConst))) });
   } else {
     if (entry.blocks !== undefined && entry.blocks.length > 0) {
       props.push({ key: 'b', value: blockArray(entry.blocks) });
@@ -229,36 +282,35 @@ function functionExpr(entry: VmFunction): JsExpr {
   }
   if (entry.isAsync === true) props.push({ key: 'a', value: lit(1) });
   if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
+  if (entry.engine !== undefined) props.push({ key: 'e', value: lit(entry.engine) });
   return object(props);
 }
 
 function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void {
-  if (
-    features.hasChaos ||
-    features.hasNodePool ||
-    features.hasIntegrity ||
-    features.hasEngines
-  ) {
+  if (features.hasChaos || features.hasNodePool || features.hasIntegrity) {
     throw new RangeError(
-      'the register runtime still rejects chaos/pool/integrity/engines; they arrive with V2-4c..V2-4d',
+      'the register runtime still rejects chaos/pool/integrity; they arrive with V2-4d',
     );
   }
   for (const entry of program.functions) {
-    if (entry.physical === true) {
-      throw new RangeError('the register runtime expects logical opcodes until V2-4c');
-    }
     if (entry.chaos !== undefined && entry.chaos.length > 0) {
       throw new RangeError('the register runtime does not emit chaos edges yet');
     }
   }
 }
 
-/** Emits the standalone runtime source for one compiled single-node program. */
+/** Emits the standalone runtime source for one compiled program. */
 export function emitRegisterRuntime(
   program: VmProgram,
   options: RegisterEmitOptions = {},
 ): string {
-  const used = collectUsedOpcodes(program);
+  const physical = program.functions.some((fn) => fn.physical === true);
+  if (physical && (options.analysis === undefined || options.maps === undefined)) {
+    throw new RangeError(
+      'emitRegisterRuntime requires analysis and maps for a program with physical opcodes',
+    );
+  }
+  const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
   const features = detectRuntimeFeatures(program, used);
   rejectUnsupported(program, features);
 
@@ -303,6 +355,41 @@ export function emitRegisterRuntime(
     }
   }
   const release = buildRelease(hooks, buildContext);
+  const seed = options.seed ?? 0;
+  const blinded =
+    options.packed === undefined && options.stringBlinding !== undefined
+      ? {
+          table: buildBlindedStringTable(program, seed),
+          mode: options.stringBlinding,
+        }
+      : undefined;
+  const emitConst: ConstEmitter = (value) => {
+    if (blinded !== undefined && typeof value === 'string') {
+      const entry = blinded.table.get(value);
+      if (entry !== undefined) {
+        return call(global('_bs'), [
+          lit(base64Encode(maskedStringBytes(value, entry.maskSeed, blinded.mode))),
+          lit(entry.maskSeed),
+        ]);
+      }
+    }
+    return constExpr(value);
+  };
+  const functionTable = options.packed === undefined
+    ? program.functions.map((entry) => functionExpr(entry, emitConst))
+    : [];
+  const rawPrelude: string[] =
+    options.packed !== undefined
+      ? emitUnpackDecoder(
+          options.packed.compressed,
+          false,
+          false,
+          options.stringBlinding,
+          false,
+        )
+      : blinded === undefined || blinded.table.size === 0
+        ? []
+        : emitStringBlindSupport(blinded.mode);
 
   // `_mf` builds a frame from a function table entry.
   const mfId = fresh();
@@ -372,6 +459,9 @@ export function emitRegisterRuntime(
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
       ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
+      ...(features.hasEngines
+        ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
+        : []),
       ...extraFrameProps,
     ])),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
@@ -472,12 +562,22 @@ export function emitRegisterRuntime(
     ...buildNativeArmMap(armEnv),
     ...buildNativeSuperopArms(program.superops, used, armEnv),
   ]);
-  const cases = [...armBodies.entries()]
-    .filter(([opcode]) => used.has(opcode))
-    .map(([opcode, body]) => ({
-      tests: [lit(opcode)],
-      body: [...body, breakStmt],
-    }));
+  const engineSets = features.hasEngines
+    ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
+    : undefined;
+  const makeCases = (logical: ReadonlySet<number>, engine?: number): readonly { tests: readonly JsExpr[]; body: readonly JsStmt[] }[] => {
+    const entries = [...armBodies.entries()].filter(([opcode]) => logical.has(opcode));
+    if (options.maps !== undefined && engine !== undefined) {
+      shuffleInPlace(entries, deriveSubSeed(seed, `arm-order:${String(engine)}`));
+    }
+    return entries.map(([opcode, body]) => {
+      const label =
+        options.maps === undefined || engine === undefined
+          ? opcode
+          : (options.maps[engine]?.enc[opcode] ?? opcode);
+      return { tests: [lit(label)], body: [...body, breakStmt] };
+    });
+  };
   const includedHelpers = helperGroups.filter((build) =>
     Object.keys(build.symbols).some((name) => neededHelpers.has(name)),
   );
@@ -486,12 +586,37 @@ export function emitRegisterRuntime(
   const badOp = throwStmt(
     newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
   );
-  const switchStmt: JsStmt = {
-    kind: 'switch',
-    disc: index(id(drCode), id(drPc)),
-    cases,
-    defaultBody: [badOp],
-  };
+  const switchStmt: JsStmt =
+    engineSets === undefined
+      ? {
+          kind: 'switch',
+          disc: index(id(drCode), id(drPc)),
+          cases: makeCases(used),
+          defaultBody: [badOp],
+        }
+      : {
+          kind: 'switch',
+          disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
+          cases: [...engineSets.keys()].sort((left, right) => left - right).map((engine) => ({
+            tests: [lit(engine)],
+            body: [
+              {
+                kind: 'switch',
+                disc: index(id(drCode), id(drPc)),
+                cases: makeCases(engineSets.get(engine) ?? used, engine),
+                defaultBody: [badOp],
+              },
+              breakStmt,
+            ],
+          })),
+          defaultBody: [
+            throwStmt(
+              newExpr(global('RangeError'), [
+                bin('+', lit('Bad engine '), prop(id(drFrame), 'en')),
+              ]),
+            ),
+          ],
+        };
 
   const enterBody: JsStmt[] = [
     ifStmt(bin('>=', prop(id(drFs), 'length'), id(D)), [
@@ -762,7 +887,12 @@ export function emitRegisterRuntime(
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
   let outer: readonly JsStmt[] = [
-    decl(P, array(program.functions.map(functionExpr))),
+    decl(
+      P,
+      options.packed === undefined
+        ? array(functionTable)
+        : call(global('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
+    ),
     decl(D, lit(maxDepth)),
     ...prelude,
     ...session.topStatements(),
@@ -781,6 +911,8 @@ export function emitRegisterRuntime(
     }
   }
 
-  const body = printStatements(outer, arena, 1);
+  const printed = printStatements(outer, arena, 1);
+  const body =
+    rawPrelude.length === 0 ? printed : `${rawPrelude.join('\n')}\n${printed}`;
   return `const ${fnName} = (() => {\n${body}\n})();`;
 }

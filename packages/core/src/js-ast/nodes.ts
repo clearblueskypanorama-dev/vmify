@@ -71,9 +71,18 @@ export interface JsNew {
 export interface JsFn {
   readonly kind: 'fn';
   readonly params: readonly SymId[];
+  readonly rest?: SymId;
+  readonly name?: string;
   readonly body: readonly JsStmt[];
   readonly isArrow?: boolean;
   readonly isGenerator?: boolean;
+}
+export interface JsFnDecl {
+  readonly kind: 'fn_decl';
+  readonly name: string;
+  readonly params: readonly SymId[];
+  readonly rest?: SymId;
+  readonly body: readonly JsStmt[];
 }
 export interface JsSeq {
   readonly kind: 'seq';
@@ -179,6 +188,7 @@ export interface JsEmpty {
 
 export type JsStmt =
   | JsDecl
+  | JsFnDecl
   | JsExprStmt
   | JsBlock
   | JsIf

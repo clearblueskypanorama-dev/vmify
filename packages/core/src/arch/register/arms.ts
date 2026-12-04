@@ -1,6 +1,6 @@
 import type { DynamicSuperopArg, DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
 import { Op } from '../../isa/spec.js';
-import type { RuntimeFeatures } from '../../runtime/features.js';
+import type { ProgramFeatures } from '../../runtime/analysis.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
 
 /**
@@ -22,7 +22,7 @@ export interface NativeArmEnvironment {
   readonly ctx: SymId;
   readonly ex: SymId;
   readonly enter: SymId;
-  readonly features: RuntimeFeatures;
+  readonly features: ProgramFeatures;
   readonly fresh: () => SymId;
   /** Resolves a runtime helper name and records that it is used. */
   readonly helper: (name: string) => JsExpr;

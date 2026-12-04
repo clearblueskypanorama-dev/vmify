@@ -3,9 +3,9 @@ import { emitRegisterRuntime } from './arch/register/emitter.js';
 import {
   pickFreshIdentifier,
   selectVmifyTargets,
-  STUB_LOCAL_RESERVED,
   TOP_LEVEL_RUNTIME_BINDINGS,
 } from './frontend/selector.js';
+import { buildStub } from './frontend/stub-emitter.js';
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
@@ -112,8 +112,6 @@ export interface PreparedModule {
 
 const SCHEMA_VERSION = 3;
 const RUNTIME_BINDING_NAME = TOP_LEVEL_RUNTIME_BINDINGS[0];
-const STUB_REST_NAME = STUB_LOCAL_RESERVED[0];
-const STUB_SETTER_VALUE = STUB_LOCAL_RESERVED[1];
 
 function encodeConstant(constant: ConstantValue): PreparedConstant {
   if (constant.kind !== 'number') return constant;
@@ -294,85 +292,6 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
     targets: preparedTargets,
     maxCallDepth,
   };
-}
-
-interface StubTarget {
-  readonly kind: 'declaration' | 'expression' | 'arrow';
-  readonly name: string;
-  readonly paramCount: number;
-  readonly capturedOuter: readonly PreparedOuterBinding[];
-}
-
-/**
- * Builds the live `env` bridge. Accessors use arrows because a method getter
- * would bind its own empty `arguments`, breaking an outer `arguments` capture.
- * The object is rebuilt on every stub call so `export`ed and hoisted
- * declarations keep observing the same native bindings.
- */
-function buildEnv(target: StubTarget, taken: Set<string>): string {
-  if (target.capturedOuter.length === 0) return 'void 0';
-  const valueName = pickFreshIdentifier(STUB_SETTER_VALUE, taken);
-  taken.add(valueName);
-  const entries = target.capturedOuter.map(({ name, assignable }) => {
-    const setter = assignable ? `, set: (${valueName}) => { ${name} = ${valueName}; }` : '';
-    return `${JSON.stringify(name)}: { get: () => ${name}${setter}, enumerable: true, configurable: false }`;
-  });
-  return `Object.defineProperties(Object.create(null), { ${entries.join(', ')} })`;
-}
-
-/**
- * Metadata parameters must not shadow captured names or other stub-local
- * identifiers, otherwise env getters would read stub params instead of outer
- * bindings.
- */
-function buildParams(target: StubTarget, preserveMetadata: boolean, taken: Set<string>): string {
-  if (!preserveMetadata) return '';
-  const reserved = new Set<string>([...taken, ...STUB_LOCAL_RESERVED]);
-  const params: string[] = [];
-  for (let index = 0; index < target.paramCount; index++) {
-    const param = pickFreshIdentifier(`_${String(index)}`, reserved);
-    reserved.add(param);
-    taken.add(param);
-    params.push(param);
-  }
-  return params.join(', ');
-}
-
-function buildStub(
-  target: StubTarget,
-  entryFnId: number,
-  runtimeFnName: string,
-  preserveMetadata: boolean,
-): string {
-  const taken = new Set<string>([
-    runtimeFnName,
-    ...target.capturedOuter.map((binding) => binding.name),
-  ]);
-  const params = buildParams(target, preserveMetadata, taken);
-  const restName =
-    target.kind === 'arrow'
-      ? pickFreshIdentifier(STUB_REST_NAME, new Set<string>([...taken, STUB_SETTER_VALUE]))
-      : undefined;
-  if (restName !== undefined) taken.add(restName);
-  const envArg = buildEnv(target, taken);
-  const callExpr = (argsExpr: string): string =>
-    target.capturedOuter.length === 0
-      ? `${runtimeFnName}(${String(entryFnId)}, ${argsExpr}, this)`
-      : `${runtimeFnName}(${String(entryFnId)}, ${argsExpr}, this, ${envArg})`;
-
-  if (target.kind === 'declaration') {
-    const fnName = target.name ? ` ${target.name}` : '';
-    return `function${fnName}(${params}) { return ${callExpr('arguments')}; }`;
-  }
-  if (target.kind === 'expression') {
-    const fnName = preserveMetadata && target.name ? ` ${target.name}` : '';
-    return `function${fnName}(${params}) { return ${callExpr('arguments')}; }`;
-  }
-  const arrow = `((...${restName!}) => ${callExpr(restName!)})`;
-  if (preserveMetadata && target.paramCount > 0) {
-    return `Object.defineProperty(${arrow}, "length", { value: ${String(target.paramCount)}, configurable: true })`;
-  }
-  return arrow;
 }
 
 function emitRuntime(

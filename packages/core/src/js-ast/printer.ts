@@ -189,17 +189,23 @@ function expression(expr: JsExpr, names: NameResolver, ctx?: ExprContext): strin
       return wrapped(`new ${callee}(${args.join(', ')})`, PREC.call, ctx);
     }
     case 'fn': {
-      const params = expr.params.map((param) => names.nameOf(param)).join(', ');
+      const params = [
+        ...expr.params.map((param) => names.nameOf(param)),
+        ...(expr.rest === undefined ? [] : [`...${names.nameOf(expr.rest)}`]),
+      ];
+      const rendered = params.join(', ');
       const body = expr.body.length === 0 ? '' : `\n${printStatements(expr.body, names, 1)}\n`;
       if (expr.isArrow === true) {
-        const head = expr.params.length === 1 ? names.nameOf(expr.params[0]!) : `(${params})`;
+        const head =
+          params.length === 1 && expr.rest === undefined ? params[0]! : `(${rendered})`;
         if (expr.body.length === 1 && expr.body[0]!.kind === 'return' && expr.body[0]!.arg !== undefined) {
           return `${head} => ${expression(expr.body[0]!.arg, names, { parentPrec: PREC.assign, equal: 'left' })}`;
         }
         return `${head} => {${body}}`;
       }
       const star = expr.isGenerator === true ? '*' : '';
-      return wrapped(`function${star}(${params}) {${body}}`, PREC.assign, ctx);
+      const name = expr.name === undefined ? '' : ` ${expr.name}`;
+      return wrapped(`function${name}${star}(${rendered}) {${body}}`, PREC.assign, ctx);
     }
     case 'seq': {
       const parts = expr.exprs.map((item) =>
@@ -247,6 +253,14 @@ export function printStatements(
       case 'expr': {
         const text = expression(stmt.expr, names, { parentPrec: 0, equal: 'left' });
         lines.push(`${indent}${statementNeedsParens(stmt.expr) ? `(${text})` : text};`);
+        break;
+      }
+      case 'fn_decl': {
+        const params = [
+          ...stmt.params.map((param) => names.nameOf(param)),
+          ...(stmt.rest === undefined ? [] : [`...${names.nameOf(stmt.rest)}`]),
+        ].join(', ');
+        lines.push(`${indent}function ${stmt.name}(${params}) ${printBlock(stmt.body, names, depth)}`);
         break;
       }
       case 'block':

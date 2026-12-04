@@ -17,7 +17,7 @@ import {
   hasSynthesisTarget,
   type SynthesisOptions,
 } from '../../runtime/codegen/synthesis.js';
-import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
+import { analyzeProgramFeatures, type ProgramFeatures } from '../../runtime/analysis.js';
 import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {
   AsyncHopPolicy,
@@ -393,7 +393,7 @@ export function emitRegisterRuntime(
     );
   }
   const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
-  const features = detectRuntimeFeatures(program, used);
+  const features = analyzeProgramFeatures(program, used);
 
   const seed = options.seed ?? 0;
   const hooks = options.hooks ?? [];

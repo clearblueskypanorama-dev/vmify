@@ -10,6 +10,8 @@ const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 export interface SymbolArena {
   fresh(hint?: string): SymId;
+  /** Registers a fixed, source-level name (stub parameters and setters). */
+  reserve(name: string): SymId;
   nameOf(sym: SymId): string;
 }
 
@@ -47,6 +49,14 @@ export function createSymbolArena(seed = 0, prefix = '_'): SymbolArena {
       do {
         name = `${prefix}${encode(next++, alphabet)}`;
       } while (used.has(name));
+      used.add(name);
+      names.push(name);
+      return (names.length - 1) as SymId;
+    },
+    reserve(name: string): SymId {
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || used.has(name)) {
+        throw new RangeError(`cannot reserve symbol ${name}`);
+      }
       used.add(name);
       names.push(name);
       return (names.length - 1) as SymId;

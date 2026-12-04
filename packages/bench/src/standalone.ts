@@ -69,6 +69,9 @@ export function standaloneBundle(
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(profile.keyBlinding ? { stringBlinding: profile.keyBlindingMode } : {}),
+    ...(profile.asyncMeshHopping
+      ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+      : {}),
   });
   return `${code}\nexport { __vmify_run };`;
 }
@@ -92,15 +95,20 @@ export function measureStandalonePreset(
     dynamicSuperops: profile.dynamicSuperops,
   });
   const data = createArrayScanInput(iterations);
+  const hopOptions = profile.asyncMeshHopping
+    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    : {};
   const hashCounters = new Uint32Array(256);
   const hashExpected = runtime.runVm(program, 1, [iterations, 0x811c9dc5], {
     counters: hashCounters,
     chaosPlans,
+    ...hopOptions,
   });
   const scanCounters = new Uint32Array(256);
   const scanExpected = runtime.runVm(program, 2, [data], {
     counters: scanCounters,
     chaosPlans,
+    ...hopOptions,
   });
   const expected = new Map<string, { checksum: unknown; instructions: number }>([
     [
@@ -186,9 +194,21 @@ export function measureStandalonePair(
     chaosPlans,
     dynamicSuperops: profile.dynamicSuperops,
   });
+  const hopOptions = profile.asyncMeshHopping
+    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    : {};
   const expected = new Map<string, unknown>([
-    ['k-int-hash', runtime.runVm(onProgram, 1, [iterations, 0x811c9dc5], { chaosPlans })],
-    ['k-array-scan', runtime.runVm(onProgram, 2, [createArrayScanInput(iterations)], { chaosPlans })],
+    [
+      'k-int-hash',
+      runtime.runVm(onProgram, 1, [iterations, 0x811c9dc5], { chaosPlans, ...hopOptions }),
+    ],
+    [
+      'k-array-scan',
+      runtime.runVm(onProgram, 2, [createArrayScanInput(iterations)], {
+        chaosPlans,
+        ...hopOptions,
+      }),
+    ],
   ]);
 
   const dir = mkdtempSync(join(tmpdir(), 'vmify-standalone-pair-'));

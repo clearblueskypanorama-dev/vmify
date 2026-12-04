@@ -25,6 +25,7 @@ import { remapSlots } from './slots.js';
 import {
   TDZ,
   type AsyncCapability,
+  type AwaitSuspendRecord,
   type Cell,
   type Execution,
   type ExecutionOutcome,
@@ -187,6 +188,8 @@ export function runVm(
     ...(options.engineMaps === undefined ? {} : { engineMaps: options.engineMaps }),
     ...(options.chaosPlans === undefined ? {} : { chaosPlans: options.chaosPlans }),
     ...(options.superops === undefined ? {} : { superops: options.superops }),
+    ...(options.asyncHops === undefined ? {} : { asyncHops: options.asyncHops }),
+    ...(options.onAsyncHop === undefined ? {} : { onAsyncHop: options.onAsyncHop }),
   };
   const entry = program.functions[entryFnId];
   if (entry?.isAsync === true) {
@@ -304,6 +307,55 @@ function makeFrame(
     home,
     ctorClass,
     superCalled: false,
+    awaited: false,
+    hops: 0,
+    visitedNodes: 1,
+  };
+}
+
+/**
+ * Cross-node async handoff (`M4.2`). Only async frames that already executed an
+ * `AWAIT` may hop, and only on the first visit to a node so loop back-edges and
+ * repeated state-machine entries stay on the synchronous trampoline.
+ */
+function canHop(
+  context: RuntimeContext,
+  execution: Execution,
+  frame: Frame,
+  targetNode: number,
+): boolean {
+  const policy = context.asyncHops;
+  if (policy === undefined || execution.capability === null) return false;
+  if (frame.fn.isAsync !== true || frame.awaited !== true) return false;
+  if ((frame.hops ?? 0) >= policy.budget) return false;
+  if (targetNode === frame.nodeIndex || targetNode < 0 || targetNode >= 32) return false;
+  return (((frame.visitedNodes ?? 1) >>> targetNode) & 1) === 0;
+}
+
+function markNodeVisited(frame: Frame, nodeIndex: number): void {
+  if (nodeIndex >= 0 && nodeIndex < 32) {
+    frame.visitedNodes = ((frame.visitedNodes ?? 1) | (1 << nodeIndex)) >>> 0;
+  }
+}
+
+function suspendHop(
+  context: RuntimeContext,
+  execution: Execution,
+  frame: Frame,
+  fromNode: number,
+): ExecutionOutcome {
+  const policy = context.asyncHops!;
+  frame.hops = (frame.hops ?? 0) + 1;
+  context.onAsyncHop?.(frame.fnId, fromNode, frame.nodeIndex);
+  const mechanism = ((frame.hops + policy.seed) & 1) as 0 | 1;
+  return {
+    kind: 'suspend',
+    record: {
+      kind: 'hop',
+      frames: execution.frames,
+      capability: execution.capability!,
+      mechanism,
+    },
   };
 }
 
@@ -377,6 +429,7 @@ function drive(
     code = nextCode;
     consts = node.consts;
     currentEngine = engineOf(target);
+    if (context.asyncHops !== undefined) markNodeVisited(target, index);
     if (pool !== undefined) pool.release(target.fnId, previousIndex);
   };
 
@@ -963,8 +1016,12 @@ function drive(
           case Op.MESH_JUMP: {
             const targetNode = code[pc + 1]!;
             const targetPc = code[pc + 2]!;
+            const fromNode = frame.nodeIndex;
+            const hop = canHop(context, execution, frame, targetNode);
             switchNode(frame, targetNode);
+            frame.pc = targetPc;
             pc = targetPc;
+            if (hop) return suspendHop(context, execution, frame, fromNode);
             break;
           }
           case Op.CHAOS_JUMP: {
@@ -993,6 +1050,7 @@ function drive(
               throw new RangeError(`Empty chaos target node ${String(targetIndex)}`);
             }
             const previousIndex = frame.nodeIndex;
+            const hop = canHop(context, execution, frame, targetIndex);
             const pool = context.pool;
             const crossNode = targetIndex !== previousIndex;
             const nextCode = !crossNode
@@ -1010,8 +1068,11 @@ function drive(
             code = nextCode;
             consts = target.consts;
             currentEngine = engineOf(frame);
+            if (context.asyncHops !== undefined) markNodeVisited(frame, targetIndex);
             if (pool !== undefined && crossNode) pool.release(frame.fnId, previousIndex);
             pc = (route & 0xffff) % target.code.length;
+            frame.pc = pc;
+            if (hop) return suspendHop(context, execution, frame, previousIndex);
             break;
           }
           case Op.JMP_IF_FALSE: {
@@ -1103,9 +1164,11 @@ function drive(
               throw new TypeError('await outside an async function');
             }
             frame.pc = resumePc;
+            frame.awaited = true;
             return {
               kind: 'suspend',
               record: {
+                kind: 'await',
                 frames,
                 frame,
                 dst,
@@ -1371,6 +1434,15 @@ function drive(
 }
 
 function scheduleResume(context: RuntimeContext, record: SuspendRecord): void {
+  if (record.kind === 'hop') {
+    const resume = () => resumeHop(context, record);
+    if (record.mechanism === 0 && typeof queueMicrotask === 'function') {
+      queueMicrotask(resume);
+    } else {
+      Promise.resolve().then(resume);
+    }
+    return;
+  }
   Promise.resolve(record.promise).then(
     (value) => {
       resumeAsync(context, record, true, value);
@@ -1381,9 +1453,21 @@ function scheduleResume(context: RuntimeContext, record: SuspendRecord): void {
   );
 }
 
+/** Re-enters a suspended execution after an async mesh handoff (`M4.2`). */
+function resumeHop(context: RuntimeContext, record: SuspendRecord & { kind: 'hop' }): void {
+  const execution: Execution = { frames: record.frames, capability: record.capability };
+  try {
+    const outcome = drive(context, execution);
+    if (outcome.kind === 'suspend') scheduleResume(context, outcome.record);
+  } catch (error) {
+    releaseExecution(context.pool, record.frames);
+    record.capability.reject(error);
+  }
+}
+
 function resumeAsync(
   context: RuntimeContext,
-  record: SuspendRecord,
+  record: AwaitSuspendRecord,
   fulfilled: boolean,
   value: unknown,
 ): void {

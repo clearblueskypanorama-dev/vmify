@@ -237,7 +237,7 @@ IR Bytecode → Compact Varint 직렬화
 1. **`INV-T1~T4` 시맨틱 (CI 필수, `M4.1` 구현 완료)**:
    - **T1 동기 큐 삽입 0건**: 동기 함수 실행 중 `queueMicrotask`/`Promise.resolve().then`/`MessageChannel` 삽입 `0`, 동기 `throw`는 동기 예외로 전파. 네이티브 API fire-and-forget은 완료를 기다리지 않는다.
    - **T2 `finally` 로그**: mesh 경계·`MESH_JUMP`/`CHAOS_JUMP`·교차 `catch`를 지나도 `finally` 실행 횟수·순서·`return`/`throw` 우선순위가 native와 100% 동일하다.
-   - **T3 첫 `await` 경계**: async 함수의 동기 프렐류드가 동기로 실행되고, 첫 `await` 이전 hop은 `allowPreludeHop` opt-in 없이는 0건이다.
+   - **T3 첫 `await` 경계**: async 함수의 동기 프렐류드가 동기로 실행되고, 첫 `await` 이전 hop은 `allowPreludeHop` opt-in 없이는 0건이다. `hardened` 기본 hop은 호출당 예산 내에서만 실행되며 `runVm`과 standalone이 같은 순서를 낸다(`async-hop.test.ts`, `M4.2` 구현 완료).
    - **T4 재진입**: `Array.prototype.map`/`sort`/`Promise.all`/재귀/동시 async 호출에서 실행 상태 간섭이 0건이다. native/`runVm`/mesh `runVm`/standalone 4자 비교(`async-contract.test.ts`)를 사용한다.
 2. **3프리셋 시맨틱·성능 (CI 결정론)**:
    - `fast`/`balanced`/`hardened` × `async/await` + 파이버 + 호핑 + `perCallDecode` 대표 코퍼스가 standalone 체크섬과 `runVm` 체크섬에서 일치한다.

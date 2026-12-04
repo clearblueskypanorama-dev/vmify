@@ -161,8 +161,8 @@ describe('MeshProfile validation (M3.0)', () => {
 });
 
 describe('MeshProfile Phase 4 defaults (M4.0)', () => {
-  it('keeps Phase 4 features off until their milestone wires behavior', () => {
-    for (const preset of ['fast', 'balanced', 'hardened'] as const) {
+  it('keeps Phase 4 defaults per milestone', () => {
+    for (const preset of ['fast', 'balanced'] as const) {
       expect(MESH_PROFILES[preset]).toMatchObject({
         asyncMeshHopping: false,
         asyncHopBudget: 0,
@@ -175,6 +175,32 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
         tamperResponse: 'passive',
       });
     }
+    expect(MESH_PROFILES.hardened).toMatchObject({
+      asyncMeshHopping: true,
+      asyncHopBudget: 8,
+      fiberInterleaving: false,
+      fiberSliceBudget: 128,
+      decoyRatio: 0,
+      perCallDecode: false,
+      runtimeSynthesis: false,
+      allowPreludeHop: false,
+      tamperResponse: 'passive',
+    });
+  });
+
+  it('allows async hopping on hardened by default and as balanced opt-in', () => {
+    expect(resolveMeshProfile('hardened').asyncMeshHopping).toBe(true);
+    expect(resolveMeshProfile('hardened').asyncHopBudget).toBe(8);
+    expect(
+      resolveMeshProfile('balanced', { asyncMeshHopping: true }).asyncHopBudget,
+    ).toBe(8);
+    expect(
+      resolveMeshProfile('hardened', { asyncMeshHopping: false }).asyncHopBudget,
+    ).toBe(0);
+    expect(
+      resolveMeshProfile('balanced', { asyncMeshHopping: true, asyncHopBudget: 3 })
+        .asyncHopBudget,
+    ).toBe(3);
   });
 
   it('records the Phase 4 fields in metadata', () => {
@@ -183,7 +209,6 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
   });
 
   it('rejects Phase 4 features until their milestone lands', () => {
-    expect(() => resolveMeshProfile('hardened', { asyncMeshHopping: true })).toThrow(/M4\.2/);
     expect(() => resolveMeshProfile('hardened', { fiberInterleaving: true })).toThrow(/M4\.3/);
     expect(() => resolveMeshProfile('hardened', { perCallDecode: true })).toThrow(/M4\.4/);
     expect(() => resolveMeshProfile('hardened', { runtimeSynthesis: true })).toThrow(/M4\.5/);
@@ -194,7 +219,7 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
   it('validates Phase 4 budgets, caps and couplings before the milestone gate', () => {
     expect(() => resolveMeshProfile('hardened', { asyncHopBudget: -1 })).toThrow(/0\.\.8/);
     expect(() => resolveMeshProfile('hardened', { asyncHopBudget: 9 })).toThrow(/0\.\.8/);
-    expect(() => resolveMeshProfile('hardened', { asyncHopBudget: 4 })).toThrow(
+    expect(() => resolveMeshProfile('balanced', { asyncHopBudget: 4 })).toThrow(
       /asyncMeshHopping/,
     );
     expect(() =>
@@ -224,7 +249,7 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
     expect(() => resolveMeshProfile('hardened', { decoyRatio: 0.1 })).toThrow(
       /fiberInterleaving/,
     );
-    expect(() => resolveMeshProfile('hardened', { allowPreludeHop: true })).toThrow(
+    expect(() => resolveMeshProfile('balanced', { allowPreludeHop: true })).toThrow(
       /asyncMeshHopping/,
     );
     expect(() =>

@@ -25,7 +25,7 @@ import type { MbaOptions } from './emit/mba.js';
 import { emitUnpackDecoder } from './emit/unpack.js';
 import { DEFAULT_MAX_RESIDENT_NODES, plainNodeCodes } from './pool.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
-import type { ChaosEngineId, VmProgram } from './types.js';
+import type { ChaosEngineId, AsyncHopPolicy, VmProgram } from './types.js';
 import { collectUsedOpcodes, usedOpcodesOfCode } from './used.js';
 
 export interface EmitRuntimeOptions {
@@ -61,6 +61,8 @@ export interface EmitRuntimeOptions {
   handlerMba?: boolean;
   /** Merge cold data/control handler arms (`M3.3b`). */
   mergedHandlers?: boolean;
+  /** Async mesh handoff (`M4.2`). Omit to keep every cross-node jump synchronous. */
+  asyncHops?: AsyncHopPolicy;
 }
 
 /**
@@ -98,6 +100,10 @@ export function emitStandaloneRuntime(
   // Structural flags must come from the final (possibly sealed) program; only
   // the opcode sets are carried over from the pre-remap analysis.
   const features = detectRuntimeFeatures(program, used);
+  const hops =
+    options.asyncHops !== undefined && features.hasAsync && features.hasMesh
+      ? options.asyncHops
+      : undefined;
   const mba: MbaOptions | undefined =
     options.handlerMba === true ? { enabled: true, seed: options.seed ?? 0 } : undefined;
   const engines = collectEngineCases(
@@ -109,6 +115,7 @@ export function emitStandaloneRuntime(
     superops,
     mba,
     options.mergedHandlers === true,
+    hops,
   );
 
   const lines: string[] = [];
@@ -144,6 +151,9 @@ export function emitStandaloneRuntime(
     );
   }
   lines.push(`  const _D = ${String(maxCallDepth)};`);
+  if (hops !== undefined) {
+    lines.push(`  const _HOP = { b: ${String(hops.budget)}, s: ${String(hops.seed)} };`);
+  }
   const chaosEngines = collectChaosEngines(program);
   if (chaosEngines.includes(4) && options.chaosPlans?.get(4) === undefined) {
     throw new RangeError('emitStandaloneRuntime requires chaosPlans for chaos engine 4');
@@ -169,15 +179,16 @@ export function emitStandaloneRuntime(
       engines === undefined
         ? {
             cases: [
-              ...buildOpcodeCases(used, features, mba),
+              ...buildOpcodeCases(used, features, mba, hops),
               ...buildSuperopArms(superops, used),
             ],
+            ...(hops === undefined ? {} : { hops }),
           }
-        : { engines },
+        : { engines, ...(hops === undefined ? {} : { hops }) },
     ),
   );
-  lines.push(...emitAsyncSupport(features));
-  lines.push(...emitEntryPoint(features));
+  lines.push(...emitAsyncSupport(features, hops));
+  lines.push(...emitEntryPoint(features, hops));
   lines.push('})();');
 
   return lines.join('\n');
@@ -200,10 +211,11 @@ function collectEngineCases(
   superops?: readonly DynamicSuperopSpec[],
   mba?: MbaOptions,
   mergedHandlers?: boolean,
+  hops?: AsyncHopPolicy,
 ): EngineCases[] | undefined {
   if (!features.hasEngines) return undefined;
   const sets = analysis?.engineOpcodes ?? scanEngineOpcodes(program, superops);
-  const bodies = buildOpcodeArmMap(features, mba);
+  const bodies = buildOpcodeArmMap(features, mba, hops);
   return [...sets.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([id, opcodes]) => {

@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.1` 구현 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.2` 구현 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -34,6 +34,7 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 - **기본값**: `hardened` **기본 ON**(호출당 hop 상한 `8`), `balanced`는 opt-in(`profile.asyncMeshHopping: true`, 상한 `1..8`), `fast`는 비활성이다. `asyncHopBudget`은 `0..8` 범위 정수(`MAX_ASYNC_HOP_BUDGET = 8`)이며, `asyncMeshHopping: true`일 때는 `1..8`(생략 시 기본 `8`)을 요구한다.
 - **적용 범위**: `isAsync === true`인 함수/엔트리에서, `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 다음 노드 진입을 마이크로태스크로 넘긴다. **첫 `await` 이전에는 hop하지 않는다**(`INV-T3` 규칙 2). `allowPreludeHop: true`를 명시한 경우에만 예외를 허용하고 `metadata.profile.allowPreludeHop`에 표식한다.
+- **노드 첫 방문 규칙**: 한 호출에서 이미 방문한 노드로 돌아가는 전이는 hop하지 않는다. 이 규칙이 루프 back-edge를 동기 트램펄린에 붙잡아 두므로, 핫 루프 내부 hop은 0건이고 호출당 hop은 `min(asyncHopBudget, 서로 다른 노드 수 - 1)`로 제한된다.
 - **핸드오프 수단 (마이크로태스크 전용)**: 시드로 `queueMicrotask`와 `Promise.resolve().then`만 교차 선택하고, 네이티브 참조는 런타임 초기화 시 클로저로 1회 캡처한다(§4 CSP·네이티브 캡처 규약). 매크로태스크 큐(`MessageChannel`)는 `setTimeout` 상대 순서 왜곡 및 Node.js 미종료 핸들(`ref`) 위험을 피하기 위해 제외한다.
 - **금지**: 핫 루프 내부 hop, 호출당 상한 초과, 동기 함수의 hop. `runVm`과 standalone emitter는 같은 hop 수·순서를 내야 한다.
 
@@ -107,7 +108,7 @@ export interface MeshProfile {
 | :--- | :--- | :--- |
 | **M4.0** | 본 ADR, 프로필 스키마, 옵션 계약, `SPEC`/`RUNTIME_CONTRACT`/`IR`/`BENCH_GATES` 갱신 | `tsc`, 프로필·옵션 테스트, `fast` golden 불변 |
 | **M4.1** | `INV-T1~T4` 계약 스위트 + async/standalone 패리티 | 4블록 전 항목 통과, 기존 differential 무회귀 (`M4.1` 구현 완료) |
-| **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 |
+| **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
 | **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 |
 | **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 |

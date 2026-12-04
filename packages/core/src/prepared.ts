@@ -470,6 +470,9 @@ function emitRuntime(
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
+    ...(profile.asyncMeshHopping
+      ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+      : {}),
     seed,
   });
 }

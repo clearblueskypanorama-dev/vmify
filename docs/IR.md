@@ -592,7 +592,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0` 설계 확정, `D32`~`D38`)
 
-> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
+> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트, `M4.2` async hopping 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
 
 1. **`M4.0` 프로필 스키마 (`MeshProfile`)**:
    - `asyncMeshHopping: boolean`, `asyncHopBudget: number` (`M4.2`, `0..8`), `fiberInterleaving: boolean`, `fiberSliceBudget: number`, `decoyRatio: number` (`M4.3`), `perCallDecode: boolean` (`M4.4`), `runtimeSynthesis: boolean`, `allowPreludeHop: boolean`, `tamperResponse: 'passive' | 'degrade' | 'trap'` (`M4.5`).
@@ -603,7 +603,8 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - 마이크로태스크 삽입 지점·순서, `finally` 로그, 동기 throw vs async rejection, 콜백 재진입(`Array.prototype.map`, `Array.prototype.sort`, `Promise.all`)을 native/`runVm`/mesh `runVm`/standalone 4자 비교로 고정한다(`async-contract.test.ts`, `M4.1` 구현 완료).
 3. **`M4.2` 비동기 메쉬 호핑 (Mode B)**:
    - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만 async 호출을 다음 노드로 핸드오프한다. 첫 `await` 이전 hop은 금지하고, `allowPreludeHop` 명시 시에만 예외를 둔다.
-   - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하며, 호출당 `asyncHopBudget`(`1..8`)을 넘지 않는다. 핫 루프 내부 hop은 0건이어야 한다.
+   - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하며, 호출당 `asyncHopBudget`(`1..8`)을 넘지 않는다. 한 호출에서 이미 방문한 노드로의 전이는 hop하지 않아 루프 back-edge hop이 0건이다.
+   - 런타임 주입점은 `VmRunOptions.asyncHops`/`EmitRuntimeOptions.asyncHops = { budget, seed }`이며, 프로필은 `profile.asyncMeshHopping`/`asyncHopBudget`에서 이를 만든다. `runVm`과 standalone emitter는 같은 hop 수·순서·체크섬을 내야 한다(`async-hop.test.ts`, `M4.2` 구현 완료).
 4. **`M4.3` 동기 파이버 + Decoy**:
    - 단일 비즈니스 호출이 `fiberSliceBudget`(기본 `128` VM 명령) 단위로 safe point에서 maintenance/decoy 보조 슬라이스를 동기 인터리빙한다. wire v5 유지를 위해 정적 핫 노드 및 런타임 `handlers` try-범위 내부에서는 양보하지 않는다.
    - maintenance 슬라이스(에폭 키 갱신·무결성)와 decoy 슬라이스(전용 scratch 순수 `Int32`)는 business 슬롯을 읽지 않는다. `decoyRatio` 상한은 `hardened 0.35`/opt-in `balanced 0.15`/`fast 0`이다.

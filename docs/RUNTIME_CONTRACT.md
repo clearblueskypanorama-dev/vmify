@@ -249,7 +249,8 @@ interface CallFrame {
    - 슬라이스 전환은 고정 레지스터/scratch 참조 교체로만 수행하고 슬라이스마다 새 배열·객체를 만들지 않는다.
 2. **비동기 메쉬 호핑 (`asyncMeshHopping`, `M4.2`)**:
    - `MESH_JUMP`/`CHAOS_JUMP` 경계에서만, `isAsync === true` 함수/엔트리에 한해 핸드오프한다. 첫 `await` 이전 hop은 금지하며, `allowPreludeHop: true` 명시 시에만 예외를 허용하고 프로필에 표식한다(`INV-T3`).
-   - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하고 네이티브 참조를 1회 캡처한다(`MessageChannel`은 매크로태스크 순서 왜곡 및 Node.js 핸들 누수 방지를 위해 제외). 호출당 상한(`asyncHopBudget`, 최대 `8`)을 넘기지 않으며 핫 루프 내부에서는 hop하지 않는다.
+   - 핸드오프 수단은 **마이크로태스크 전용(`queueMicrotask` / `Promise.resolve().then`)**으로 시드 교차 선택하고 네이티브 참조를 1회 캡처한다(`MessageChannel`은 매크로태스크 순서 왜곡 및 Node.js 핸들 누수 방지를 위해 제외). 호출당 상한(`asyncHopBudget`, 최대 `8`)을 넘기지 않으며, 한 호출에서 이미 방문한 노드로의 전이는 hop하지 않아 루프 back-edge hop이 0건이다.
+   - `runVm`은 `VmRunOptions.asyncHops`, standalone은 `EmitRuntimeOptions.asyncHops`(`{ budget, seed }`)를 받고, 같은 정책에서 같은 hop 수·순서·체크섬을 내야 한다. hop은 `CallFrame.awaited`/`hops`/`visitedNodes` 런타임 상태만 사용하며 와이어 v5를 바꾸지 않는다(`M4.2` 구현 완료).
    - `runVm`과 standalone emitter는 같은 hop 수·순서·체크섬을 내야 한다.
 3. **`perCallDecode`와 epoch wipe (`M4.4`)**:
    - `perCallDecode`는 opt-in 전용이다. `perCallDecode: false`(기본)는 기존 `M3.1` 언팩 시 1회 평문 디코드를 유지하고, `perCallDecode: true`일 때만 언팩 단계에서 `TAG_BLINDED_STRING`/`TAG_BLINDED_STRING_WTF8`을 블라인딩 바이트 레코드로 보존한다.

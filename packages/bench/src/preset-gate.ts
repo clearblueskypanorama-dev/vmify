@@ -337,6 +337,9 @@ export function measurePresetVm(
     profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
   );
   const program = compilePresetProgram(HOT_SOURCE, preset, seed, { profile, chaosPlans });
+  const hopOptions = profile.asyncMeshHopping
+    ? { asyncHops: { budget: profile.asyncHopBudget, seed } }
+    : {};
   const computeId = 1;
   const scanId = 2;
   const data = createArrayScanInput(iterations);
@@ -357,6 +360,7 @@ export function measurePresetVm(
       runtime.runVm(program, kernel.id, kernel.args, {
         objects: kernel.objects,
         chaosPlans,
+        ...hopOptions,
         ...(withCounters ? { counters } : {}),
       });
     const timingRun = run(false);

@@ -158,8 +158,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dynamicSuperops: true,
     handlerMba: true,
     mergedHandlers: true,
-    asyncMeshHopping: false,
-    asyncHopBudget: 0,
+    asyncMeshHopping: true,
+    asyncHopBudget: DEFAULT_ASYNC_HOP_BUDGET,
     fiberInterleaving: false,
     fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
     decoyRatio: 0,
@@ -191,7 +191,6 @@ type BooleanProfileField = (typeof BOOLEAN_FIELDS)[number];
 
 /** Phase 4 fields that stay rejected until their milestone supplies behavior. */
 const PHASE4_UNIMPLEMENTED: readonly (readonly [BooleanProfileField, string])[] = [
-  ['asyncMeshHopping', 'M4.2'],
   ['fiberInterleaving', 'M4.3'],
   ['perCallDecode', 'M4.4'],
   ['runtimeSynthesis', 'M4.5'],
@@ -249,7 +248,9 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
   }
   if (rest.asyncHopBudget !== undefined) {
     merged.asyncHopBudget = rest.asyncHopBudget;
-  } else if (merged.asyncMeshHopping && merged.asyncHopBudget === 0) {
+  } else if (!merged.asyncMeshHopping) {
+    merged.asyncHopBudget = 0;
+  } else if (merged.asyncHopBudget === 0) {
     merged.asyncHopBudget = DEFAULT_ASYNC_HOP_BUDGET;
   }
   if (rest.fiberSliceBudget !== undefined) merged.fiberSliceBudget = rest.fiberSliceBudget;

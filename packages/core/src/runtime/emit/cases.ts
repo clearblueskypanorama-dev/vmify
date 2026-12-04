@@ -1,4 +1,5 @@
 import { Op } from '../../isa/spec.js';
+import type { AsyncHopPolicy } from '../types.js';
 import type { RuntimeFeatures } from '../features.js';
 import { int32Expression, type MbaOptions } from './mba.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
@@ -51,18 +52,40 @@ function emitArithmetic(add: Add, mba?: MbaOptions): void {
   add(Op.SEQ, 's[c[pc+1]] = s[c[pc+2]] === s[c[pc+3]]; pc += 4;');
 }
 
-function emitControlFlow(add: Add, features: RuntimeFeatures): void {
+function emitControlFlow(
+  add: Add,
+  features: RuntimeFeatures,
+  hops?: AsyncHopPolicy,
+): void {
   add(Op.JMP, 'pc = c[pc+1];');
   add(Op.JMP_IF_FALSE, 'pc = s[c[pc+1]] ? pc + 3 : c[pc+2];');
   if (features.hasMesh) {
     const remap = slotRemapStatement(features);
+    const guard =
+      hops === undefined
+        ? ''
+        : 'const _hp = ex.cap !== null && f.fn.a && f.aw && f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;';
+    const commit =
+      hops === undefined
+        ? ''
+        : 'if (_nd < 32) f.vn |= 1 << _nd; if (_hp) { f.pc = pc; f.hc++; return { k: 2, r: { fs, f, hk: 1, mc: (f.hc + ctx.hop.s) & 1, cap: ex.cap } }; }';
     add(
       Op.MESH_JUMP,
       `const _nd = c[pc+1], np = c[pc+2], _nn = f.fn.n[_nd];
-       ${emitNodeTransition(features, { before: remap, tail: 'pc = np;' })}`,
+       ${guard}
+       ${emitNodeTransition(features, { before: remap, tail: 'pc = np;' })}
+       ${commit}`,
     );
   }
   if (features.hasChaos) {
+    const guard =
+      hops === undefined
+        ? ''
+        : 'const _hp = ex.cap !== null && f.fn.a && f.aw && f.hc < ctx.hop.b && _nd !== f.nd && _nd < 32 && ((f.vn >>> _nd) & 1) === 0;';
+    const commit =
+      hops === undefined
+        ? ''
+        : 'if (_nd < 32) f.vn |= 1 << _nd; if (_hp) { f.pc = pc; f.hc++; return { k: 2, r: { fs, f, hk: 1, mc: (f.hc + ctx.hop.s) & 1, cap: ex.cap } }; }';
     add(
       Op.CHAOS_JUMP,
       `const _ce = f.fn.x[c[pc+1]], _csa = c[pc+2] >>> 0;
@@ -72,7 +95,9 @@ function emitControlFlow(add: Add, features: RuntimeFeatures): void {
          _cs = _cres.s; _cr = _cres.o;
        }
        const _nd = (_cr >>> 16) % f.fn.n.length, _nn = f.fn.n[_nd];
-       ${emitNodeTransition(features, { before: 'f.sl = _cs; s = _cs;', tail: 'pc = (_cr & 65535) % c.length;' })}`,
+       ${guard}
+       ${emitNodeTransition(features, { before: 'f.sl = _cs; s = _cs;', tail: 'pc = (_cr & 65535) % c.length;' })}
+       ${commit}`,
     );
   }
   add(Op.JLT, 'pc = s[c[pc+1]] < s[c[pc+2]] ? pc + 4 : c[pc+3];');
@@ -240,7 +265,11 @@ function emitClasses(add: Add, features: RuntimeFeatures): void {
   );
 }
 
-function emitFrames(add: Add, features: RuntimeFeatures): void {
+function emitFrames(
+  add: Add,
+  features: RuntimeFeatures,
+  hops?: AsyncHopPolicy,
+): void {
   const { hasAsync, hasNodePool } = features;
 
   add(
@@ -268,7 +297,7 @@ function emitFrames(add: Add, features: RuntimeFeatures): void {
   if (hasAsync) {
     add(
       Op.AWAIT,
-      'const d = c[pc+1], pr = s[c[pc+2]], rp = c[pc+3]; if (ex.cap === null) throw new TypeError("await outside async"); f.pc = rp; return { k: 2, r: { fs, f, dst: d, ap: pc, rp, pr, cap: ex.cap } };',
+      `const d = c[pc+1], pr = s[c[pc+2]], rp = c[pc+3]; if (ex.cap === null) throw new TypeError("await outside async"); ${hops === undefined ? '' : 'f.aw = 1; '}f.pc = rp; return { k: 2, r: { fs, f, dst: d, ap: pc, rp, pr, cap: ex.cap } };`,
     );
   }
 }
@@ -333,17 +362,18 @@ function emitAnyValues(add: Add, features: RuntimeFeatures): void {
 export function buildOpcodeArmMap(
   features: RuntimeFeatures,
   mba?: MbaOptions,
+  hops?: AsyncHopPolicy,
 ): Map<number, string> {
   const arms = new Map<number, string>();
   const add: Add = (opcode, body) => {
     if (!arms.has(opcode)) arms.set(opcode, body);
   };
   emitArithmetic(add, mba);
-  emitControlFlow(add, features);
+  emitControlFlow(add, features, hops);
   emitCalls(add, features);
   emitCells(add);
   emitClasses(add, features);
-  emitFrames(add, features);
+  emitFrames(add, features, hops);
   emitAnyValues(add, features);
   return arms;
 }
@@ -358,9 +388,10 @@ export function buildOpcodeCases(
   used: ReadonlySet<number>,
   features: RuntimeFeatures,
   mba?: MbaOptions,
+  hops?: AsyncHopPolicy,
 ): string[] {
   const arms: string[] = [];
-  for (const [opcode, body] of buildOpcodeArmMap(features, mba)) {
+  for (const [opcode, body] of buildOpcodeArmMap(features, mba, hops)) {
     if (used.has(opcode)) arms.push(formatOpcodeArm(opcode, body));
   }
   return arms;

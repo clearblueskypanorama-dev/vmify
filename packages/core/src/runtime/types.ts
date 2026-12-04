@@ -166,6 +166,19 @@ export interface VmRunOptions {
    * Defaults to `program.superops`.
    */
   superops?: readonly DynamicSuperopSpec[];
+  /**
+   * Async mesh-boundary handoff (`M4.2`). Omit to keep every cross-node jump
+   * synchronous; the hop budget is per call and must be `1..8`.
+   */
+  asyncHops?: AsyncHopPolicy;
+  /** Test hook invoked once per executed handoff (`M4.2`). */
+  onAsyncHop?: (fnId: number, fromNode: number, toNode: number) => void;
+}
+
+/** Deterministic async mesh handoff policy (`M4.2`, `ADR-0008` `D33`). */
+export interface AsyncHopPolicy {
+  readonly budget: number;
+  readonly seed: number;
 }
 
 /** A VM function value: a native callable carrying metadata in `CLOSURE_META`. */
@@ -220,6 +233,12 @@ export interface Frame {
   ctorClass: VmClassInstance | null;
   /** Guards against calling `super()` twice in one constructor. */
   superCalled: boolean;
+  /** True after this frame executed an `AWAIT` (`M4.2` hop gate). */
+  awaited?: boolean;
+  /** Cross-node handoffs already taken by this frame (`M4.2`). */
+  hops?: number;
+  /** Bitmask of visited mesh nodes, used to skip loop back-edges (`M4.2`). */
+  visitedNodes?: number;
 }
 
 export interface AsyncCapability {
@@ -237,7 +256,8 @@ export interface Execution {
   readonly capability: AsyncCapability | null;
 }
 
-export interface SuspendRecord {
+export interface AwaitSuspendRecord {
+  readonly kind: 'await';
   readonly frames: Frame[];
   readonly frame: Frame;
   readonly dst: number;
@@ -247,6 +267,17 @@ export interface SuspendRecord {
   readonly promise: unknown;
   readonly capability: AsyncCapability;
 }
+
+/** Suspension at an async mesh boundary (`M4.2`); no promise or value is involved. */
+export interface HopSuspendRecord {
+  readonly kind: 'hop';
+  readonly frames: Frame[];
+  readonly capability: AsyncCapability;
+  /** 0 = `queueMicrotask`, 1 = `Promise.resolve().then`. */
+  readonly mechanism: 0 | 1;
+}
+
+export type SuspendRecord = AwaitSuspendRecord | HopSuspendRecord;
 
 export type ExecutionOutcome =
   | { kind: 'return'; value: unknown }
@@ -269,6 +300,10 @@ export interface RuntimeContext {
   chaosPlans?: ReadonlyMap<number, unknown>;
   /** Fused handler table (`M3.3`); defaults to `program.superops`. */
   superops?: readonly DynamicSuperopSpec[];
+  /** Async mesh handoff policy (`M4.2`); absent keeps all jumps synchronous. */
+  asyncHops?: AsyncHopPolicy;
+  /** Test hook invoked once per handoff (`M4.2`). */
+  onAsyncHop?: (fnId: number, fromNode: number, toNode: number) => void;
 }
 
 /** Sentinel for a `let`/`const` binding that exists but is not initialized yet. */

@@ -1,4 +1,5 @@
 import type { RuntimeFeatures } from '../features.js';
+import type { AsyncHopPolicy } from '../types.js';
 import { emitNodeTransition, slotRemapStatement } from './transition.js';
 
 export interface EngineCases {
@@ -11,12 +12,15 @@ export interface FrameEmitOptions {
   readonly cases?: readonly string[];
   /** One entry per archetype engine present in the program. */
   readonly engines?: readonly EngineCases[];
+  /** Async mesh handoff policy (`M4.2`); absent keeps jumps synchronous. */
+  readonly hops?: AsyncHopPolicy;
 }
 
 /** Frame construction plus the threaded dispatch loop. */
 export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions): string[] {
   const { hasAsync, hasMesh, hasHandlers, hasEngines, hasPermutation, needsSlotRemap, hasIntegrity } =
     features;
+  const hops = options.hops;
   const hasNodePool = features.hasNodePool;
   const lines: string[] = [];
 
@@ -45,7 +49,7 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
     );
   }
   lines.push(
-    `    return { fn, sl, pc: 0, c: ${hasNodePool ? '_gc' : 'g.c'}, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''}${hasNodePool ? ', fid: id' : ''} };`,
+    `    return { fn, sl, pc: 0, c: ${hasNodePool ? '_gc' : 'g.c'}, k: g.k, rd, tv, a, ao: void 0, ct, hm, cc: cc || null, sc: false${hasMesh ? ', nd: 0' : ''}${hasEngines ? ', en: g.e | 0' : ''}${hasNodePool ? ', fid: id' : ''}${hops === undefined ? '' : ', aw: 0, hc: 0, vn: 1'} };`,
   );
   lines.push('  };');
 
@@ -133,17 +137,29 @@ export function emitFrame(features: RuntimeFeatures, options: FrameEmitOptions):
 }
 
 /** Resume plumbing for async calls: settle, store the result, re-enter. */
-export function emitAsyncSupport(features: RuntimeFeatures): string[] {
+export function emitAsyncSupport(features: RuntimeFeatures, hops?: AsyncHopPolicy): string[] {
   if (!features.hasAsync) return [];
   const pool = features.hasNodePool;
+  const hopBranch =
+    hops === undefined
+      ? ''
+      : 'if (r.hk) { const _h = () => _hr(ctx, r); if (r.mc === 0 && typeof queueMicrotask === "function") queueMicrotask(_h); else Promise.resolve().then(_h); return; } ';
   if (!pool) {
     return [
-      '  const _sr = (ctx, r) => { Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };',
+      `  const _sr = (ctx, r) => { ${hopBranch}Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };`,
       '  const _ra = (ctx, r, ok, v) => {',
       '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
       '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
       '    catch (e) { r.cap.rj(e); }',
       '  };',
+      ...(hops === undefined
+        ? []
+        : [
+            '  const _hr = (ctx, r) => {',
+            '    try { const o = _dr(ctx, { fs: r.fs, cap: r.cap }); if (o.k === 2) _sr(ctx, o.r); }',
+            '    catch (e) { r.cap.rj(e); }',
+            '  };',
+          ]),
       '  const _sa = (ctx, id, a, cells, tv, hm) => {',
       '    let rs, rj; const p = new Promise((a1, a2) => { rs = a1; rj = a2; });',
       '    const cap = { p, rs, rj };',
@@ -154,13 +170,22 @@ export function emitAsyncSupport(features: RuntimeFeatures): string[] {
     ];
   }
   return [
-    '  const _sr = (ctx, r) => { Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };',
+    `  const _sr = (ctx, r) => { ${hopBranch}Promise.resolve(r.pr).then((v) => _ra(ctx, r, true, v), (e) => _ra(ctx, r, false, e)); };`,
     '  const _ra = (ctx, r, ok, v) => {',
     '    if (ok) { r.f.pc = r.rp; r.f.sl[r.dst] = v; } else { r.f.pc = r.ap; }',
     '    if (r.f.fn.n !== void 0) r.f.c = _ne(r.f.fid, r.f.nd);',
     '    try { const o = ok ? _dr(ctx, { fs: r.fs, cap: r.cap }) : _dr(ctx, { fs: r.fs, cap: r.cap }, { v }); if (o.k === 2) _sr(ctx, o.r); }',
     '    catch (e) { _re(r.fs); r.cap.rj(e); }',
     '  };',
+    ...(hops === undefined
+      ? []
+      : [
+          '  const _hr = (ctx, r) => {',
+          '    if (r.f.fn.n !== void 0) r.f.c = _ne(r.f.fid, r.f.nd);',
+          '    try { const o = _dr(ctx, { fs: r.fs, cap: r.cap }); if (o.k === 2) _sr(ctx, o.r); }',
+          '    catch (e) { _re(r.fs); r.cap.rj(e); }',
+          '  };',
+        ]),
     '  const _sa = (ctx, id, a, cells, tv, hm) => {',
     '    let rs, rj; const p = new Promise((a1, a2) => { rs = a1; rj = a2; });',
     '    const cap = { p, rs, rj };',
@@ -173,10 +198,10 @@ export function emitAsyncSupport(features: RuntimeFeatures): string[] {
 }
 
 /** The value the host calls: `(fnId, args, thisValue, env?) => result`. */
-export function emitEntryPoint(features: RuntimeFeatures): string[] {
+export function emitEntryPoint(features: RuntimeFeatures, hops?: AsyncHopPolicy): string[] {
   const lines: string[] = [];
   lines.push('  return (id, a, tv, env) => {');
-  lines.push('    const ctx = { env };');
+  lines.push(`    const ctx = { env${hops === undefined ? '' : ', hop: _HOP'} };`);
   lines.push('    const args = a ? Array.from(a) : [];');
   if (features.hasAsync) {
     lines.push('    if (_P[id].a) return _sa(ctx, id, args, [], tv, void 0);');

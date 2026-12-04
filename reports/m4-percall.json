@@ -1,0 +1,72 @@
+{
+  "measuredAt": "2026-12-04",
+  "seed": 1,
+  "node": "v26.13.0",
+  "iterations": 500,
+  "rows": [
+    {
+      "preset": "balanced",
+      "fixture": "string-fold",
+      "baseline": {
+        "nsPerOp": 3863.8000000064494
+      },
+      "perCall": {
+        "nsPerOp": 19458.599999998114,
+        "calls": 502,
+        "decodes": 1002,
+        "bytes": 12036,
+        "refCount": 0,
+        "activeLuts": 0,
+        "wipes": 1
+      },
+      "standalone": {
+        "nsPerOp": 2819.4000000075903,
+        "calls": 502,
+        "decodes": 1002,
+        "bytes": 12036,
+        "refCount": 0,
+        "activeLuts": 0,
+        "wipes": 1
+      },
+      "endState": {
+        "refCount": 0,
+        "activeLuts": 0
+      },
+      "ok": true
+    },
+    {
+      "preset": "hardened",
+      "fixture": "string-fold",
+      "baseline": {
+        "nsPerOp": 4572.199999995064
+      },
+      "perCall": {
+        "nsPerOp": 4185.400000002119,
+        "calls": 502,
+        "decodes": 1002,
+        "bytes": 12036,
+        "refCount": 0,
+        "activeLuts": 0,
+        "wipes": 1
+      },
+      "standalone": {
+        "nsPerOp": 2503.6000000109198,
+        "calls": 502,
+        "decodes": 1002,
+        "bytes": 12036,
+        "refCount": 0,
+        "activeLuts": 0,
+        "wipes": 1
+      },
+      "endState": {
+        "refCount": 0,
+        "activeLuts": 0
+      },
+      "ok": true
+    }
+  ],
+  "summary": {
+    "ok": true,
+    "failures": []
+  }
+}

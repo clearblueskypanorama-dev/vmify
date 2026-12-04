@@ -11,6 +11,7 @@
     "spike:dispatcher": "tsx src/spike-dispatcher.ts",
     "bench:preset": "tsx src/run-preset-gate.ts",
     "bench:m33": "tsx src/run-m33-gates.ts",
+    "bench:m4": "tsx src/run-m4-gates.ts",
     "bench:deobf": "tsx src/run-deobf.ts",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },

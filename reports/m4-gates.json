@@ -1,0 +1,282 @@
+{
+  "measuredAt": "2026-12-04",
+  "seed": 1,
+  "node": "v26.13.0",
+  "presets": {
+    "fast": {
+      "vm": [
+        {
+          "preset": "fast",
+          "kernel": "k-int-hash",
+          "medianMs": 161.00960000000032,
+          "nsPerOp": 33.54354786660137,
+          "instructions": 4800017,
+          "checksum": 1147287307
+        },
+        {
+          "preset": "fast",
+          "kernel": "k-array-scan",
+          "medianMs": 154.53830000000016,
+          "nsPerOp": 46.831065089654004,
+          "instructions": 3299910,
+          "checksum": 785788092
+        }
+      ],
+      "size": {
+        "rawBytes": 7637,
+        "minifiedBytes": 5368,
+        "minGzipBytes": 2112,
+        "ciCapBytes": 5120,
+        "docCapBytes": 5120,
+        "ok": true
+      },
+      "standalone": {
+        "rows": [
+          {
+            "kernel": "k-int-hash",
+            "checksum": 3861297124,
+            "instructions": 480017
+          },
+          {
+            "kernel": "k-array-scan",
+            "checksum": 3117710020,
+            "instructions": 329996
+          }
+        ],
+        "parity": true
+      },
+      "fiber": {
+        "off": {
+          "slices": 0,
+          "business": 0,
+          "maintenance": 0,
+          "decoy": 0
+        },
+        "on": null,
+        "hotLoopSlices": 0,
+        "decoyCap": 0,
+        "ok": true
+      },
+      "hopping": {
+        "offHops": 0,
+        "onHops": 0,
+        "preludeDefault": 0,
+        "preludeOn": 0,
+        "parity": true,
+        "standaloneParity": true,
+        "ok": true
+      },
+      "csp": {
+        "eval": 0,
+        "newFunction": 0,
+        "timeoutString": 0,
+        "dynamicImport": 0,
+        "debugger": 0
+      },
+      "tamper": {
+        "passiveDebugger": 0,
+        "degradeDebugger": 0,
+        "trapDebugger": 0,
+        "trapSupported": false,
+        "ok": true
+      },
+      "synthesis": {
+        "supported": false,
+        "ok": true
+      }
+    },
+    "balanced": {
+      "vm": [
+        {
+          "preset": "balanced",
+          "kernel": "k-int-hash",
+          "medianMs": 369.1870999999992,
+          "nsPerOp": 92.29635966638129,
+          "instructions": 4000018,
+          "checksum": 1147287307
+        },
+        {
+          "preset": "balanced",
+          "kernel": "k-array-scan",
+          "medianMs": 224.79720000000088,
+          "nsPerOp": 74.93462306048443,
+          "instructions": 2999911,
+          "checksum": 785788092
+        }
+      ],
+      "size": {
+        "rawBytes": 24099,
+        "minifiedBytes": 15590,
+        "minGzipBytes": 7323,
+        "ciCapBytes": 10240,
+        "docCapBytes": 12288,
+        "ok": true
+      },
+      "standalone": {
+        "rows": [
+          {
+            "kernel": "k-int-hash",
+            "checksum": 3861297124,
+            "instructions": 400018
+          },
+          {
+            "kernel": "k-array-scan",
+            "checksum": 3117710020,
+            "instructions": 299997
+          }
+        ],
+        "parity": true
+      },
+      "fiber": {
+        "off": {
+          "slices": 0,
+          "business": 0,
+          "maintenance": 0,
+          "decoy": 0
+        },
+        "on": {
+          "slices": 3,
+          "business": 402,
+          "maintenance": 12,
+          "decoy": 60,
+          "share": 0.12658227848101267
+        },
+        "hotLoopSlices": 1,
+        "decoyCap": 0.15,
+        "ok": true
+      },
+      "hopping": {
+        "offHops": 0,
+        "onHops": 2,
+        "preludeDefault": 0,
+        "preludeOn": 2,
+        "parity": true,
+        "standaloneParity": true,
+        "ok": true
+      },
+      "csp": {
+        "eval": 0,
+        "newFunction": 0,
+        "timeoutString": 0,
+        "dynamicImport": 0,
+        "debugger": 0
+      },
+      "tamper": {
+        "passiveDebugger": 0,
+        "degradeDebugger": 0,
+        "trapDebugger": 0,
+        "trapSupported": false,
+        "ok": true
+      },
+      "synthesis": {
+        "supported": true,
+        "newFunction": 1,
+        "mode": "synthesized",
+        "fallbackMode": "fallback-static",
+        "ok": true
+      }
+    },
+    "hardened": {
+      "vm": [
+        {
+          "preset": "hardened",
+          "kernel": "k-int-hash",
+          "medianMs": 376.7794999999969,
+          "nsPerOp": 94.19445112496916,
+          "instructions": 4000018,
+          "checksum": 1147287307
+        },
+        {
+          "preset": "hardened",
+          "kernel": "k-array-scan",
+          "medianMs": 255.712099999997,
+          "nsPerOp": 85.23989545023069,
+          "instructions": 2999911,
+          "checksum": 785788092
+        }
+      ],
+      "size": {
+        "rawBytes": 31381,
+        "minifiedBytes": 20801,
+        "minGzipBytes": 10473,
+        "ciCapBytes": 20480,
+        "docCapBytes": 20480,
+        "ok": true
+      },
+      "standalone": {
+        "rows": [
+          {
+            "kernel": "k-int-hash",
+            "checksum": 3861297124,
+            "instructions": 400018
+          },
+          {
+            "kernel": "k-array-scan",
+            "checksum": 3117710020,
+            "instructions": 299997
+          }
+        ],
+        "parity": true
+      },
+      "fiber": {
+        "off": {
+          "slices": 0,
+          "business": 0,
+          "maintenance": 0,
+          "decoy": 0
+        },
+        "on": {
+          "slices": 3,
+          "business": 402,
+          "maintenance": 12,
+          "decoy": 140,
+          "share": 0.2527075812274368
+        },
+        "hotLoopSlices": 1,
+        "decoyCap": 0.35,
+        "ok": true
+      },
+      "hopping": {
+        "offHops": 0,
+        "onHops": 2,
+        "preludeDefault": 0,
+        "preludeOn": 2,
+        "parity": true,
+        "standaloneParity": true,
+        "ok": true
+      },
+      "csp": {
+        "eval": 0,
+        "newFunction": 0,
+        "timeoutString": 0,
+        "dynamicImport": 0,
+        "debugger": 0
+      },
+      "tamper": {
+        "passiveDebugger": 0,
+        "degradeDebugger": 0,
+        "trapDebugger": 1,
+        "trapSupported": true,
+        "ok": true
+      },
+      "synthesis": {
+        "supported": true,
+        "newFunction": 1,
+        "mode": "synthesized",
+        "fallbackMode": "fallback-static",
+        "ok": true
+      }
+    }
+  },
+  "summary": {
+    "ok": true,
+    "failures": []
+  },
+  "references": {
+    "invariants": [
+      "async-contract.test.ts (INV-T1~T4)"
+    ],
+    "fastGolden": "size-gate.test.ts",
+    "wireV5": "wire-vector.test.ts"
+  }
+}

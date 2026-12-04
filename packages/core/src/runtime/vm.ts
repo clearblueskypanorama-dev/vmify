@@ -33,6 +33,7 @@ import { remapSlots } from './slots.js';
 import {
   TDZ,
   type AsyncCapability,
+  type AsyncHopPolicy,
   type AwaitSuspendRecord,
   type Cell,
   type Execution,
@@ -75,6 +76,7 @@ import {
 export {
   VmClass,
   totalInstructions,
+  type AsyncHopPolicy,
   type Cell,
   type FiberPolicy,
   type FiberSliceInfo,

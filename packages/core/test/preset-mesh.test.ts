@@ -120,8 +120,7 @@ describe('preset-driven mesh synthesis (M2.2)', () => {
     });
     expect(result.metadata.pipelineVersion).toBe('v2');
     expect(result.code).toMatch(/y:\s*\[/);
-    expect(result.code).toContain('_$V');
-    expect(result.code).toContain('_$vf');
+    expect(result.code).toMatch(/\bd:\s*\d+/);
   });
 
   it('changes the permutation with the seed but keeps execution stable', () => {

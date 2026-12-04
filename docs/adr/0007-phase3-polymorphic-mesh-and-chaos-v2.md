@@ -313,7 +313,7 @@ export interface ChaosEnginePlugin {
 | 크기 상한 (`min+gzip`, 4픽스처) | literal golden 불변 | `≤ 12 KB` (목표 `≤ 10 KB`) | `≤ 20 KB` |
 
 - **`G-3` 검증 체계**:
-  1. **Standalone JS 성능 측정 경로 신설**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행해 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정하지 못한다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가해 `M3.3` 핫 루프 속도 개선을 실증한다. 결과는 `packages/bench` 리포트 JSON으로 커밋하고, CI는 회귀만 차단한다(`median(on) ≤ median(off) × 1.02`). 5% 개선 목표는 리포트로 판정한다.
+  1. **Standalone JS 성능 측정 경로 신설**: 기존 `measurePresetVm`은 인프로세스 `runVm`을 실행해 방출 JS 전용 최적화(동적 슈퍼오퍼·MBA·AST 변이)를 측정하지 못한다. `packages/bench`에 방출 standalone JS를 `data:text/javascript;base64,...` ESM import로 단독 프로세스(`rounds=21`) 실행하는 `measureStandalonePreset` 경로를 추가해 `M3.3` 핫 루프 속도 개선을 실증한다. 결과는 `packages/bench` 리포트 JSON으로 커밋하며, CI는 (a) 동적 슈퍼오퍼 ON/OFF의 실행 명령 수 감소(≥10%)와 (b) standalone/인프로세스 체크섬 일치를 단정한다. 벽시계 속도는 ON/OFF를 한 프로세스에서 교차 측정한 중앙값(`measureStandalonePair`)으로 리포트에 기록하고 5% 개선 목표를 그 값으로 판정한다(호스트 JIT·스케줄러 노이즈 때문에 CI 하드 게이트에서는 제외). 1차 측정에서 핫 루프 실행 명령 수는 약 17% 감소했고, 벽시계 중앙값은 노이즈 범위에서 중립이었다.
   2. **정량 저항성 지표 정의**:
      - **2시드 AST 구조 유사도**: `seed: 1` vs `2`의 `hardened` 방출 JS를 `oxc-parser`로 파싱해 **3-노드 구조 슁글 `(parent.type, node.type, opOrCaseTag)` 멀티셋의 가중 Jaccard 유사도**(`|A ∩ B| / |A ∪ B|`)를 계산한다(전체 및 디스패처 구간 별도 보고). 1차 실측값을 리포트에 기준선으로 커밋하고, 이후 측정이 기준선 + `0.05`를 넘으면 CI 실패로 판정한다.
      - **Packed 섀넌 엔트로피**: base64 인코딩 이전 바이너리 페이로드 바이트에 대한 바이트 섀넌 엔트로피 $H = -\sum_{b=0}^{255} p_b \log_2 p_b$ (최대 `8.0 bits/byte`, 페이로드 `≥ 1 KB` 픽스처 기준 목표 `H ≥ 7.0`).

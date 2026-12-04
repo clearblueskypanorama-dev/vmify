@@ -1,0 +1,70 @@
+{
+  "measuredAt": "2026-12-04",
+  "seed": 1,
+  "standalone": {
+    "balancedOn": [
+      {
+        "preset": "balanced",
+        "kernel": "k-int-hash",
+        "medianMs": 428.0009,
+        "nsPerOp": 428.0009,
+        "checksum": 3206402928
+      },
+      {
+        "preset": "balanced",
+        "kernel": "k-array-scan",
+        "medianMs": 230.29019999999946,
+        "nsPerOp": 230.29019999999946,
+        "checksum": 1437096774
+      }
+    ],
+    "balancedOff": [
+      {
+        "preset": "balanced",
+        "kernel": "k-int-hash",
+        "medianMs": 415.5100000000002,
+        "nsPerOp": 415.5100000000002,
+        "checksum": 3206402928
+      },
+      {
+        "preset": "balanced",
+        "kernel": "k-array-scan",
+        "medianMs": 262.95960000000014,
+        "nsPerOp": 262.95960000000014,
+        "checksum": 1437096774
+      }
+    ],
+    "speedup": {
+      "k-int-hash": 0.9598472720573059,
+      "k-array-scan": 1.066697655709514
+    },
+    "pair": [
+      {
+        "preset": "balanced",
+        "kernel": "k-int-hash",
+        "onMs": 218.1918999999998,
+        "offMs": 209.4309000000003,
+        "speedup": 0.9598472720573059,
+        "checksum": 272352416
+      },
+      {
+        "preset": "balanced",
+        "kernel": "k-array-scan",
+        "onMs": 119.82729999999901,
+        "offMs": 127.8194999999996,
+        "speedup": 1.066697655709514,
+        "checksum": 1195408308
+      }
+    ]
+  },
+  "ast": {
+    "overall": 0.9507306349411613,
+    "dispatcher": 0.9576399394856279
+  },
+  "entropy": 7.949860679802552,
+  "instructions": {
+    "on": 800018,
+    "off": 960019,
+    "reduction": 0.16666440976689
+  }
+}

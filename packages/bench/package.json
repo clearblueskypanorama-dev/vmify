@@ -10,6 +10,7 @@
     "spike:oxc": "tsx src/spike-oxc-scope.ts",
     "spike:dispatcher": "tsx src/spike-dispatcher.ts",
     "bench:preset": "tsx src/run-preset-gate.ts",
+    "bench:m33": "tsx src/run-m33-gates.ts",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },
   "dependencies": {

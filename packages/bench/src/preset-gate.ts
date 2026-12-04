@@ -96,6 +96,7 @@ export function compilePresetProgram(
   source: string,
   preset: 'fast' | 'balanced' | 'hardened',
   seed: number,
+  features: { dynamicSuperops?: boolean } = {},
 ): runtime.VmProgram {
   const parsed = parseSync('bench.mjs', source, { sourceType: 'module', preserveParens: false });
   if (parsed.errors.length > 0) {
@@ -112,6 +113,9 @@ export function compilePresetProgram(
     integrity: true,
     chaos: true,
     chaosMaxHops: preset === 'balanced' ? 1 : 3,
+    ...(features.dynamicSuperops === undefined
+      ? {}
+      : { dynamicSuperops: features.dynamicSuperops }),
     seed,
   });
 }

@@ -8,16 +8,16 @@
         {
           "preset": "fast",
           "kernel": "k-int-hash",
-          "medianMs": 33.95730000000003,
-          "nsPerOp": 7.074412444789265,
+          "medianMs": 30.660300000000007,
+          "nsPerOp": 6.3875398774629355,
           "instructions": 4800017,
           "checksum": 1147287307
         },
         {
           "preset": "fast",
           "kernel": "k-array-scan",
-          "medianMs": 27.09810000000016,
-          "nsPerOp": 8.2117694118931,
+          "medianMs": 23.16910000000007,
+          "nsPerOp": 7.021130879327034,
           "instructions": 3299910,
           "checksum": 785788092
         }
@@ -90,16 +90,16 @@
         {
           "preset": "balanced",
           "kernel": "k-int-hash",
-          "medianMs": 37.585999999999785,
-          "nsPerOp": 9.396457715940224,
+          "medianMs": 38.86250000000018,
+          "nsPerOp": 9.715581279884285,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "balanced",
           "kernel": "k-array-scan",
-          "medianMs": 27.276100000000042,
-          "nsPerOp": 9.092303071657806,
+          "medianMs": 34.84860000000026,
+          "nsPerOp": 11.616544624157271,
           "instructions": 2999911,
           "checksum": 785788092
         }
@@ -107,7 +107,7 @@
       "size": {
         "rawBytes": 34928,
         "minifiedBytes": 18415,
-        "minGzipBytes": 8565,
+        "minGzipBytes": 8564,
         "ciCapBytes": 10240,
         "docCapBytes": 12288,
         "ok": true
@@ -181,16 +181,16 @@
         {
           "preset": "hardened",
           "kernel": "k-int-hash",
-          "medianMs": 46.41830000000027,
-          "nsPerOp": 11.60452277964756,
+          "medianMs": 45.317299999999705,
+          "nsPerOp": 11.329274018266844,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "hardened",
           "kernel": "k-array-scan",
-          "medianMs": 40.942700000000514,
-          "nsPerOp": 13.647971556489681,
+          "medianMs": 34.07719999999972,
+          "nsPerOp": 11.359403662308553,
           "instructions": 2999911,
           "checksum": 785788092
         }
@@ -198,7 +198,7 @@
       "size": {
         "rawBytes": 43105,
         "minifiedBytes": 23999,
-        "minGzipBytes": 11836,
+        "minGzipBytes": 11838,
         "ciCapBytes": 20480,
         "docCapBytes": 20480,
         "ok": true

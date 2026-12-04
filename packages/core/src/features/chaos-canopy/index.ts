@@ -1,6 +1,7 @@
 import { applyChaosPatches, planChaosEdges } from '../../mesh/chaos.js';
 import type { EntangleCandidate } from '../../mesh/entangle.js';
 import type { ChaosEngineId, VmNodeCode } from '../../runtime/types.js';
+import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';
 
 /**
@@ -54,6 +55,19 @@ function stripLayout(node: VmNodeCode): VmNodeCode {
 export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<ChaosCanopyOptions> {
   return {
     id: 'chaos-canopy',
+    createRuntimeHooks(_options, artifact) {
+      const program = artifact.program;
+      if (program === undefined) return {};
+      const engines = collectChaosEngineIds(program);
+      if (engines.length === 0) return {};
+      return {
+        emitRawRuntimeSupport: () =>
+          emitChaosSupport(engines, {
+            seed: options.seed,
+            ...(options.plans === undefined ? {} : { plans: options.plans }),
+          }),
+      };
+    },
     transformArtifact(artifact, _options, ctx) {
       const program = artifact.program;
       if (program === undefined) return artifact;

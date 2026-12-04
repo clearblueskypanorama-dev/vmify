@@ -9,7 +9,7 @@ import {
 import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
-import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
+import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
 import type { MbaOptions } from '../../runtime/codegen/mba.js';
 import { selectMergeGroups } from '../../runtime/codegen/merge.js';
@@ -287,16 +287,6 @@ function shuffleInPlace<T>(values: T[], seed: number): void {
   }
 }
 
-function collectChaosEngineIds(program: VmProgram): ChaosEngineId[] {
-  const ids = new Set<number>();
-  for (const fn of program.functions) {
-    for (const edge of fn.chaos ?? []) {
-      for (const hop of edge.hops) ids.add(hop.engine);
-    }
-  }
-  return [...ids].sort((left, right) => left - right) as ChaosEngineId[];
-}
-
 function fallbackEngineSets(
   program: VmProgram,
   used: ReadonlySet<number>,
@@ -531,7 +521,13 @@ export function emitRegisterRuntime(
           ),
         )
       : [];
-  if (features.hasChaos) {
+  const rawHookSupport = hooks.flatMap(
+    (hook) => hook.emitRawRuntimeSupport?.(buildContext) ?? [],
+  );
+  if (rawHookSupport.length > 0) {
+    rawPrelude.push(...namespaceRaw(rawHookSupport));
+  } else if (features.hasChaos) {
+    // Direct emitter callers that do not pass pipeline hooks keep the support.
     rawPrelude.push(
       ...namespaceRaw(
         emitChaosSupport(collectChaosEngineIds(program), {

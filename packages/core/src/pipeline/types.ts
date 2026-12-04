@@ -87,6 +87,11 @@ export interface RuntimeHooks {
   emitTopLevelInit?(ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Support code that must exist before the program table is built (`V2-7c`). */
   emitRuntimeSupport?(ctx: RuntimeBuildContext): readonly JsStmt[];
+  /**
+   * Legacy engine-body escape hatch (`V2-7c-2b-6`). The text is namespaced and
+   * emitted before the program table; only performance-tuned engine arms use it.
+   */
+  emitRawRuntimeSupport?(ctx: RuntimeBuildContext): readonly string[];
   wrapConstRead?(
     next: (f: FrameSymbols, idx: JsExpr) => JsExpr,
   ): (f: FrameSymbols, idx: JsExpr) => JsExpr;

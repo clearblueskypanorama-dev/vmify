@@ -1,4 +1,4 @@
-import type { ChaosEngineId } from '../types.js';
+import type { ChaosEngineId, VmProgram } from '../types.js';
 import { chaosEngineFor } from '../chaos/registry.js';
 
 /**
@@ -14,6 +14,17 @@ export interface ChaosEmitOptions {
   readonly seed?: number;
   /** Per-engine build plans (`chaosPlans` sidecar); never serialized. */
   readonly plans?: ReadonlyMap<number, unknown>;
+}
+
+/** Engine ids referenced by any function's chaos edge table, sorted. */
+export function collectChaosEngineIds(program: VmProgram): ChaosEngineId[] {
+  const ids = new Set<number>();
+  for (const fn of program.functions) {
+    for (const edge of fn.chaos ?? []) {
+      for (const hop of edge.hops) ids.add(hop.engine);
+    }
+  }
+  return [...ids].sort((left, right) => left - right) as ChaosEngineId[];
 }
 
 export function emitChaosSupport(

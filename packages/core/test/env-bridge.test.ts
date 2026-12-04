@@ -269,7 +269,7 @@ describe('M2.5 selective env bridge', () => {
     `).code;
     expect(code).toContain('Object.defineProperties(Object.create(null)');
     expect(code).toContain('enumerable: true, configurable: false');
-    expect(code).toContain('set: (');
+    expect(code).toMatch(/set:\s*[^\n]+=>/);
   });
 
   it('rejects with statements that enclose a target and direct eval inside a target', () => {

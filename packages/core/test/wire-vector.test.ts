@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { base64Encode, xorStream } from '../src/pack/index.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
-import { emitUnpackDecoder } from '../src/runtime/emit/unpack.js';
+import { emitUnpackDecoder } from '../src/runtime/codegen/unpack.js';
 import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../src/runtime/types.js';
 
 /**

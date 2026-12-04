@@ -12,7 +12,7 @@ import {
   type UnaryAtom,
 } from '../src/runtime/chaos/invertible.js';
 import { runChaosHop, synthesizeChaosHop } from '../src/runtime/chaos/index.js';
-import { emitChaosSupport } from '../src/runtime/emit/chaos.js';
+import { emitChaosSupport } from '../src/runtime/codegen/chaos.js';
 import { remapSlots } from '../src/runtime/slots.js';
 import type { SlotFile } from '../src/runtime/types.js';
 

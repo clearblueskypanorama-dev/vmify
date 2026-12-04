@@ -6,8 +6,8 @@ import {
   runCombinatorSpine,
 } from '../src/runtime/chaos/combinator.js';
 import { runChaosHop, synthesizeChaosHop } from '../src/runtime/chaos/index.js';
-import { emitChaosSupport } from '../src/runtime/emit/chaos.js';
-import { emitCombinatorSpineArm } from '../src/runtime/emit/chaos-arms.js';
+import { emitChaosSupport } from '../src/runtime/codegen/chaos.js';
+import { emitCombinatorSpineArm } from '../src/runtime/codegen/chaos-arms.js';
 import { remapSlots } from '../src/runtime/slots.js';
 import type { SlotFile } from '../src/runtime/types.js';
 

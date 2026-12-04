@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emitChaosSupport } from '../src/runtime/emit/chaos.js';
+import { emitChaosSupport } from '../src/runtime/codegen/chaos.js';
 import {
   runChaosEngine,
   runChaosHop,

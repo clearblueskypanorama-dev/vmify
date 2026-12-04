@@ -66,24 +66,23 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
 ];
 
 /**
- * v1 `packed` byte baselines. The `V2-3b-2` cutover moved `fast` literal output
- * onto the v2 register pipeline, so literal bytes are no longer pinned; packed
- * output stays on the v1 payload codec and keeps its exact baselines until
- * `V2-5`. Both pairs are tied to the pinned esbuild (lockfile) because the
+ * v2 `packed` byte baselines (`V2-6a`). Both `fast` literal and packed run the
+ * v2 register pipeline; literal bytes are not pinned, while packed output keeps
+ * a deterministic SHA-256 pair tied to the pinned esbuild (lockfile) because the
  * minified text comes from `minifyCode`.
  */
 const FAST_GOLDEN: Readonly<Record<string, { packed: string; packedMin: string }>> = {
   empty: {
-    packed: '82b941eb8323c46b366b31352930256766659ed3b20b30341473ac9b4096513a',
-    packedMin: 'c7965d90a7f09fc76a6e2dcbdbeb6ed8d2d22dce704d088a4bb23dad27feed5b',
+    packed: '23c772db6c0f016be6b91cb0ab5800972008751f9c6bf6ec1041f8fb4df462dc',
+    packedMin: '4b50dd7758ac907b2d45a005de3245695f832fb26e8d830ae29410dfcadf252d',
   },
   small: {
-    packed: '4148b926c530966892e8886df70da272bb7b1548b22778726aa7c84d60b1de8f',
-    packedMin: 'df07a5bb2c624937384cec46bc88be4106a5a66bf02ef4f8c451dfc61adb04f2',
+    packed: '5eb9febca07a85f402812d3cb452fc2e53dcf7e284cd6f40b2bcd87a873675a7',
+    packedMin: '139200531174c879eaedfd4a4dd4bf8206faae21ead5178de0ad60f3ca69323a',
   },
   medium: {
-    packed: '6ed3a17d3630e70d2c28cd597fdd819a10b7424cfe6a7561ad8e18b3aee9c827',
-    packedMin: '8398c3cf53cd6c97dcf4766fde02417521fe085f534c010305e54d6475540da9',
+    packed: 'f99f76322dc024fd8f6f5abf16657bab187ab046c7fda27de8a70b0af9cfc301',
+    packedMin: 'bfef0f686538e33f50ed96f1e6af1675f327020acfbbbb693e9732042c2362dc',
   },
 };
 
@@ -124,7 +123,7 @@ describe('G-2 size gate: fixed fixtures', () => {
     });
   }
 
-  it('keeps v2 fast output deterministic and the v1 packed baselines byte-identical', () => {
+  it('keeps v2 fast output deterministic and the packed baselines byte-identical', () => {
     for (const fixture of FIXTURES) {
       const compiled = () =>
         obfuscate(fixture.code, {
@@ -147,7 +146,7 @@ describe('G-2 size gate: fixed fixtures', () => {
         seed: 1,
         packaging: 'packed',
       });
-      expect(packed.metadata.pipelineVersion).toBe('legacy');
+      expect(packed.metadata.pipelineVersion).toBe('v2');
       expect(sha256(packed.code), `${fixture.name} packed`).toBe(golden.packed);
       expect(sha256(minifyCode(packed.code)), `${fixture.name} packed min`).toBe(
         golden.packedMin,
@@ -169,7 +168,17 @@ describe('G-2 size gate: fixed fixtures', () => {
     const fastB = run('fast', 12);
     expect(fastA).toBe(fastB);
 
-    expect(run('fast', 1, 'packed')).toContain('_u(');
-    expect(run('balanced', 1, 'literal')).not.toContain('_u(');
+    const fastPacked = obfuscate(SMALL, {
+      preset: 'fast',
+      mode: 'full',
+      seed: 1,
+      packaging: 'packed',
+    });
+    expect(fastPacked.metadata.packaging).toBe('packed');
+    expect(fastPacked.code).not.toBe(run('fast', 1, 'literal'));
+    expect(
+      obfuscate(SMALL, { preset: 'balanced', mode: 'full', seed: 1, packaging: 'literal' })
+        .metadata.packaging,
+    ).toBe('literal');
   });
 });

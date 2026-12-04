@@ -53,6 +53,8 @@ export interface DynamicSuperopPlan {
   readonly superops: readonly DynamicSuperopSpec[];
   /** Per-function sites keyed by block id, in original op indices. */
   readonly sites: ReadonlyMap<number, DynamicSuperopSites>;
+  /** Cached slot-read counts reused by node assembly. */
+  readonly reads: ReadonlyMap<number, ReadonlyMap<number, number>>;
 }
 
 interface Draft {
@@ -67,6 +69,7 @@ interface Draft {
 interface FunctionDraft {
   readonly drafts: readonly Draft[];
   readonly chains: ReadonlyMap<string, readonly AllowedOp[]>;
+  readonly reads: ReadonlyMap<number, number>;
 }
 
 export function buildDynamicSuperopPlan(
@@ -74,6 +77,7 @@ export function buildDynamicSuperopPlan(
   seed: number,
 ): DynamicSuperopPlan {
   const perFunction = new Map<number, FunctionDraft>();
+  const reads = new Map<number, ReadonlyMap<number, number>>();
   const counts = new Map<string, number>();
   const chains = new Map<string, readonly AllowedOp[]>();
 
@@ -81,6 +85,7 @@ export function buildDynamicSuperopPlan(
     const draft = mineFunction(fn);
     if (draft.drafts.length === 0) continue;
     perFunction.set(fn.id, draft);
+    reads.set(fn.id, draft.reads);
     for (const [chain, ops] of draft.chains) {
       chains.set(chain, ops);
     }
@@ -88,7 +93,7 @@ export function buildDynamicSuperopPlan(
       counts.set(entry.chain, (counts.get(entry.chain) ?? 0) + 1);
     }
   }
-  if (chains.size === 0) return { sites: new Map(), superops: [] };
+  if (chains.size === 0) return { sites: new Map(), superops: [], reads };
 
   const ranked = [...chains.keys()]
     .sort((left, right) => {
@@ -125,10 +130,13 @@ export function buildDynamicSuperopPlan(
     if (byBlock.size > 0) sites.set(fnId, byBlock);
   }
 
-  return { sites, superops: specs };
+  return { sites, superops: specs, reads };
 }
 
 function mineFunction(fn: FunctionIR): FunctionDraft {
+  if (!fn.blocks.some((block) => block.isHotLoop === true)) {
+    return { drafts: [], chains: new Map(), reads: new Map() };
+  }
   const reads = countSlotReads(fn);
   const drafts: Draft[] = [];
   const chains = new Map<string, readonly AllowedOp[]>();
@@ -168,7 +176,7 @@ function mineFunction(fn: FunctionIR): FunctionDraft {
     }
   }
 
-  return { drafts, chains };
+  return { drafts, chains, reads };
 }
 
 /** Static tail fusion reserves the last ops of a block before its terminator. */

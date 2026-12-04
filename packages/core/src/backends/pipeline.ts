@@ -69,6 +69,8 @@ export interface MeshSynthesisOptions {
   dynamicSites?: DynamicSuperopSites;
   /** Pass B: original op indices removed by `removeOps`, keyed by block id. */
   dynamicRemoved?: ReadonlyMap<number, ReadonlySet<number>>;
+  /** Cached slot reads from dynamic mining, reused by node assembly. */
+  dynamicReads?: ReadonlyMap<number, number>;
   /** Test hook: skip pass B and keep the atomic pass-A result. */
   meshDisablePassB?: boolean;
   /** Per-function chaos byte budget; exceeding it collapses hops, then chaos. */
@@ -150,6 +152,7 @@ export function compileMeshFunction(
     enabledSuperops,
     synthesis.dynamicSites,
     synthesis.dynamicRemoved,
+    synthesis.dynamicReads,
   );
 
   // Stage 2b: π_k slot permutation.
@@ -201,6 +204,7 @@ function assembleNodePass(
   enabledSuperops: ReadonlySet<string>,
   dynamicSites?: DynamicSuperopSites,
   dynamicRemoved?: ReadonlyMap<number, ReadonlySet<number>>,
+  dynamicReads?: ReadonlyMap<number, number>,
 ): PassA {
   const sites = rebaseSites(dynamicSites, dynamicRemoved);
   const siteMaps: DynamicSuperopSites[] = views.map((view) => {
@@ -222,7 +226,8 @@ function assembleNodePass(
     for (const block of view.fn.blocks) labels.set(block.id, assembler.label());
     return labels;
   });
-  const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
+  const reads =
+    dynamicReads ?? (enabledSuperops.size > 0 ? countSlotReads(fn) : undefined);
 
   views.forEach((view, nodeIndex) => {
     emitBlocks({

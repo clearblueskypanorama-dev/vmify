@@ -118,13 +118,15 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
       ...(options.archetypes !== undefined ? { archetypes: options.archetypes } : {}),
     });
     const dynamicSites = dynamicPlan?.sites.get(fn.id);
+    const dynamicReads = dynamicPlan?.reads.get(fn.id);
     const functionSynthesis: MeshSynthesisOptions = {
       ...synthesis,
       ...(dynamicPlan === undefined ? {} : { dynamicSuperopSpecs: dynamicPlan.superops }),
       ...(dynamicSites === undefined ? {} : { dynamicSites }),
+      ...(dynamicReads === undefined ? {} : { dynamicReads }),
     };
     if (plan.nodeCount <= 1) {
-      const compiled = compileFunction(module, fn, enabled, dynamicSites);
+      const compiled = compileFunction(module, fn, enabled, dynamicSites, dynamicReads);
       if (synthesis.engines !== true) return compiled;
       return { ...compiled, engine: plan.nodeArchetypes?.[0] ?? 0 };
     }
@@ -357,6 +359,7 @@ function compileFunction(
   fn: FunctionIR,
   enabledSuperops: ReadonlySet<string>,
   dynamicSites?: DynamicSuperopSites,
+  dynamicReads?: ReadonlyMap<number, number>,
 ): VmFunction {
   if (fn.localCount < fn.totalParams) {
     throw new Error(
@@ -366,7 +369,8 @@ function compileFunction(
   const assembler = new Assembler(fn.localCount, fn.totalParams, fn.capturedCells);
   const labels = new Map<number, number>();
   for (const block of fn.blocks) labels.set(block.id, assembler.label());
-  const reads = enabledSuperops.size > 0 ? countSlotReads(fn) : undefined;
+  const reads =
+    dynamicReads ?? (enabledSuperops.size > 0 ? countSlotReads(fn) : undefined);
 
   emitBlocks({
     module,

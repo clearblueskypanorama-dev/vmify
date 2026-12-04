@@ -1,5 +1,7 @@
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
 import type { StringBlindingMode } from '../pack/blind.js';
+import { deriveSubSeed } from '../mutation/seed.js';
+import type { FiberPolicy } from '../runtime/types.js';
 
 /**
  * Runtime prelude helpers (`V2-3b-1`).
@@ -851,4 +853,111 @@ export function emitChaosEdgeFoldLines(
     `${indent}  }`,
     `${indent}}`,
   ];
+}
+
+/** Fixed-point scale for the emitted fiber slice ratio (16.16). */
+const FIBER_RATIO_SCALE = 0x10000;
+
+/**
+ * Cooperative fiber scheduler (`V2-7c-2`). This used to be a raw string
+ * emitter; it is now a `RuntimeHelperDef` so the dispatch arms can reference
+ * the symbol through the helper map and tree-shake it with the rest.
+ */
+export function buildFiberHelper(
+  fresh: (hint?: string) => SymId,
+  policy: FiberPolicy,
+): RuntimeHelperBuild {
+  const seed = deriveSubSeed(policy.seed >>> 0, 'fiber');
+  const ratioQ = Math.min(
+    FIBER_RATIO_SCALE,
+    Math.max(0, Math.round(policy.ratio * FIBER_RATIO_SCALE)),
+  );
+  const fb = fresh('fb');
+  const fq = fresh('fq');
+  const fk = fresh('fk');
+  const fs = fresh('fs');
+  const ex = fresh('ex');
+  const n = fresh('n');
+  const st = fresh('st');
+  const m = fresh('m');
+  const t = fresh('t');
+  const d = fresh('d');
+  const k = fresh('k');
+  const r = fresh('r');
+  const i = fresh('i');
+  const j = fresh('j');
+  const slots = (): JsExpr => prop(id(st), 's');
+  const slotIndex = (): JsExpr => bin('&', bin('>>>', id(k), lit(0)), lit(15));
+  const assignOp = (
+    op: '=' | '+=' | '-=' | '|=' | '^=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
+
+  const init = object([
+    { key: 'a', value: lit(0) },
+    { key: 'm', value: lit(0) },
+    { key: 'd', value: lit(0) },
+    { key: 'n', value: lit(0) },
+    { key: 'k', value: id(fk) },
+    { key: 'r', value: bin('|', bin('^', id(fk), lit(0x9e3779b9)), lit(0)) },
+    { key: 's', value: newExpr(global('Int32Array'), [lit(16)]) },
+  ]);
+
+  const body: JsStmt[] = [
+    decl(st, bin('||', prop(id(ex), 'f'), assign(prop(id(ex), 'f'), init))),
+    assignOp('+=', prop(id(st), 'a'), id(n)),
+    decl(m, bin('||', bin('>>', id(fb), lit(5)), lit(1))),
+    decl(
+      t,
+      cond(
+        bin('===', id(fq), lit(0)),
+        prop(id(st), 'd'),
+        call(prop(global('Math'), 'floor'), [
+          bin('/', bin('*', prop(id(st), 'a'), id(fq)), lit(65536)),
+        ]),
+      ),
+      'let',
+    ),
+    decl(d, bin('-', id(t), prop(id(st), 'd')), 'let'),
+    ifStmt(bin('<', id(d), lit(0)), [assignOp('=', id(d), lit(0))]),
+    ifStmt(bin('>', id(d), id(fb)), [assignOp('=', id(d), id(fb))]),
+    decl(k, prop(id(st), 'k'), 'let'),
+    forRange(i, lit(0), bin('<', id(i), id(m)), increment(i), [
+      assignOp('^=', id(k), bin('>>>', id(k), lit(15))),
+      assignOp('=', id(k), call(prop(global('Math'), 'imul'), [id(k), lit(0x2c1b3c6d)])),
+      assignOp('^=', id(k), bin('>>>', id(k), lit(12))),
+      assignOp('^=', index(slots(), slotIndex()), id(k)),
+    ]),
+    assignOp('=', prop(id(st), 'k'), id(k)),
+    decl(r, prop(id(st), 'r'), 'let'),
+    forRange(i, lit(0), bin('<', id(i), id(d)), increment(i), [
+      assignOp(
+        '=',
+        id(r),
+        bin('|', bin('+', call(prop(global('Math'), 'imul'), [id(r), lit(1664525)]), lit(1013904223)), lit(0)),
+      ),
+      decl(j, bin('&', bin('>>>', id(r), lit(28)), lit(15))),
+      assignOp(
+        '=',
+        index(slots(), id(j)),
+        bin('|', bin('+', index(slots(), id(j)), bin('^', id(r), bin('>>>', id(r), lit(13)))), lit(0)),
+      ),
+    ]),
+    assignOp('=', prop(id(st), 'r'), id(r)),
+    assignOp('+=', prop(id(st), 'm'), id(m)),
+    assignOp('+=', prop(id(st), 'd'), id(d)),
+    assignOp('+=', prop(id(st), 'n'), lit(1)),
+    ret(id(fb)),
+  ];
+
+  return {
+    symbols: { _fs: fs },
+    stmts: [
+      decl(fb, lit(policy.budget)),
+      decl(fq, lit(ratioQ)),
+      decl(fk, lit(seed | 0)),
+      decl(fs, fn([ex, n], body)),
+    ],
+  };
 }

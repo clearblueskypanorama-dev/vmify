@@ -11,7 +11,6 @@ import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitStringBlindSupport } from '../../runtime/codegen/blind.js';
 import { emitChaosSupport } from '../../runtime/codegen/chaos.js';
-import { emitFiberSupport } from '../../runtime/codegen/fiber.js';
 import { emitIntegritySupport } from '../../runtime/codegen/integrity.js';
 import { emitNodePoolSupport } from '../../runtime/codegen/pool.js';
 import { emitPerCallSupport } from '../../runtime/codegen/percall.js';
@@ -40,6 +39,7 @@ import {
   buildArgsHelpers,
   buildClassHelpers,
   buildClosureHelpers,
+  buildFiberHelper,
   buildGlobalHelpers,
   buildHandlerHelpers,
   buildMeshHelpers,
@@ -447,6 +447,7 @@ export function emitRegisterRuntime(
     buildHandlerHelpers(fresh, { mesh: features.hasMesh }),
     buildClassHelpers(fresh),
     buildMeshHelpers(fresh),
+    ...(fiber === undefined ? [] : [buildFiberHelper(fresh, fiber)]),
   ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
@@ -518,9 +519,6 @@ export function emitRegisterRuntime(
   }
   if (perCall !== undefined) {
     rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall, '_mx')));
-  }
-  if (fiber !== undefined) {
-    rawPrelude.push(...namespaceRaw(emitFiberSupport(fiber)));
   }
   const postPrelude: string[] = [];
   if (features.hasNodePool || features.hasIntegrity) {

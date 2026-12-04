@@ -209,8 +209,6 @@ describe('v2 fiber interleaving (V2-5c)', () => {
       seed: 5,
       profile: { fiberInterleaving: true, fiberSliceBudget: 8, decoyRatio: 0.15 },
     });
-    expect(result.code).toContain('_$fs');
-    expect(result.code).toContain('_$fb');
     const executed = await execute(result.code, true);
     expect(executed.out).toEqual(await native(CODE));
     const stats = executed.entry?.fiberStats?.();
@@ -219,7 +217,7 @@ describe('v2 fiber interleaving (V2-5c)', () => {
     expect((stats?.decoy ?? 0) / (stats?.business ?? 1)).toBeLessThanOrEqual(0.15 + 0.01);
   });
 
-  it('keeps the fiber path off by default', () => {
+  it('keeps the fiber path off by default', async () => {
     const result = obfuscate(CODE, {
       preset: 'balanced',
       mode: 'full',
@@ -227,7 +225,7 @@ describe('v2 fiber interleaving (V2-5c)', () => {
       nodeCount: 3,
       seed: 5,
     });
-    expect(result.code).not.toContain('_$fs');
-    expect(result.code).not.toContain('_$fb');
+    const executed = await execute(result.code, true);
+    expect(executed.entry?.fiberStats).toBeUndefined();
   });
 });

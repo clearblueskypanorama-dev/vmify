@@ -317,7 +317,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     const frame = id(env.f);
     const slice = expr(assign(
       id(env.fiber.left),
-      call(rawGlobal('_fs'), [
+      call(env.helper('_fs'), [
         id(env.ex),
         bin('-', lit(env.fiber.budget), id(env.fiber.left)),
       ]),

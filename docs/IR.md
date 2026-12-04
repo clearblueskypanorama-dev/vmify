@@ -620,6 +620,29 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ---
 
+### 4.18 v2 기반 계층: `IrOpSpec`, 위생적 `JsAst`, IR 오라클 (`V2-1`)
+
+> **상태**: `ir/spec.ts`와 `js-ast/` 구현 완료(2026-12-04), `ir/oracle.ts` 구현 대기. 결정 근거는 [ADR-0009](./adr/0009-v2-architecture-and-migration.md) `D39`~`D41`이다.
+
+1. **`ir/spec.ts` — IR 단일 정본 메타데이터**:
+   - `IR_OPS: IrOpSpecTable`은 모든 `IrOp` 멤버에 대해 `archetype`/`pure`/`int32Closed`/`readSlots`/`writeSlots`/`contiguousWindow`를 제공한다. `IR_OP_META`는 `satisfies Record<IrOpName, IrOpMeta>`로 총체성을 컴파일 타임에 강제한다.
+   - `readSlots`는 레거시 `countSlotReads`와 동일한 슬롯 집계를 내며, `writeSlots`는 `POST_INC`/`POST_DEC`의 `dst`+`target`, `INC`/`DEC`의 `target`, `CELL_SET`의 `cellSlot`을 포함한다. `readTerminatorSlots`/`writeTerminatorSlots`는 `JMP_IF_FALSE`/`RET`/`THROW`/`AWAIT`의 데이터 흐름을 고정한다.
+   - `contiguousWindow`는 `ARR_NEW.startSlot+count`, `CALL*`/`NEW`/`CALL_SUPER`/`SUPER_CALL`의 `argStartSlot+argCount`, `MAKE_CLOSURE.cellStartSlot+cellCount`를 반환한다. 그래프 단계의 `fixedSlots`와 `π_k` 선확정은 이 값을 유일한 근거로 삼는다(`V2-2`).
+   - `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 방출하지 않는 **reserved IR op**이다. ISA/wire ID를 바꾸지 않기 위해 `OPS`에는 추가하지 않고, `IR_OPS`에는 `pure`/`int32Closed` 메타데이터와 함께 수록한다.
+2. **`js-ast/` — 위생적 코드 생성**:
+   - `JsExpr`/`JsStmt`는 `kind` 태그드 유니온이며, `global`을 제외한 모든 식별자는 `SymId` 아레나에서 발급한다. 같은 시드는 같은 이름을, 다른 심볼은 절대 충돌하지 않는 이름을 만든다.
+   - 프린터는 `precedence.ts`의 표만으로 괄호를 결정한다. `??`와 `||`/`&&`의 혼용, `**` 좌항 단항식, 우결합 연산, 음수 리터럴 멤버 접근을 명시적으로 처리한다.
+   - 객체 리터럴의 `__proto__` 키는 계산된 프로퍼티(`["__proto__"]`)로 방출해 프로토타입 설정자와 데이터 프로퍼티를 구분한다. `undefined`는 `void 0`, `-0`/`NaN`/`Infinity`/`BigInt`는 원형을 보존한다.
+   - `RuntimeBuildContext`는 `freshSym`, `captureIntrinsic`(경로당 1회 캡처), `useHelper`(의존성 위상 정렬·1회 방출), `subSeed`를 제공한다. `readConst`/`emitInt32Binary` 인터셉터는 모든 핸들러·병합 팔·슈퍼오퍼가 공유하는 유일한 상수/Int32 생성 경로다.
+3. **`ir/oracle.ts` — Canonical ModuleIR 오라클 (구현 예정)**:
+   - 물리 opcode 역변환·실링·카오스·파이버·per-call LUT 없이 `ModuleIR`의 블록을 직접 실행한다. `runtime/coerce.ts`와 `runtime/values.ts`를 재사용해 연산자·전역·클래스·arguments 의미를 네이티브와 맞춘다.
+   - `lower → compile → runVm`(레거시)과 `lower → oracle`의 출력·예외 타입/메시지·`await`/`finally` 순서를 기존 코퍼스에서 차분 비교한다. 프로덕션 경로가 아니라 프론트엔드·그래프 변환의 디버깅 기준선이다.
+4. **적용 규칙**:
+   - 새 런타임 핸들러는 문자열을 직접 조립하지 않는다. 상수는 `ctx.readConst`, Int32 이항 연산은 `ctx.emitInt32Binary`를 통과한다.
+   - 프레임 배열(`fs`)을 파괴적으로 비우는 코드는 `pipeline/lifecycle.ts`만 생성한다. 플러그인은 단일 프레임 정리 문장만 반환한다(`V2-3`).
+
+---
+
 ## 5. `VmBackend` 플러그인 인터페이스 계약
 
 ### 5.1 백엔드 ISA 정의와 구조 검증

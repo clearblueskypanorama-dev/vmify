@@ -590,13 +590,13 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ---
 
-### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0` 설계 확정, `D32`~`D38`)
+### 4.17 Phase 4 (`G-4`) 비동기 호핑·동기 파이버·Opt-in 하드닝 계약 (`M4.0`~`M4.6` 구현 완료, `D32`~`D38`)
 
-> **상태**: `M4.0` 설계·프로필 배선, `M4.1` 계약 스위트, `M4.2` async hopping, `M4.3` 동기 파이버, `M4.4` per-call 디코드 완료, `M4.5` 설계 확정(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. `AWAIT` IR/`startAsync`/`resumeAsync`/standalone `_sa`·`_ra`는 이미 구현되어 있으므로, Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5)** 순으로 확장한다.
+> **상태**: `M4.0` 프로필 배선, `M4.1` 계약 스위트, `M4.2` async hopping, `M4.3` 동기 파이버, `M4.4` per-call 디코드, `M4.5` opt-in 하드닝, `M4.6` `G-4` 리포트·종결까지 완료(2026-12-04). 아키텍처 근거와 마일스톤은 [ADR-0008](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md)을 따른다. Phase 4는 **계약 고정(M4.1) → 호핑(M4.2) → 파이버(M4.3) → per-call(M4.4) → opt-in 하드닝(M4.5) → G-4 종결(M4.6)** 순으로 확장했다.
 
 1. **`M4.0` 프로필 스키마 (`MeshProfile`)**:
    - `asyncMeshHopping: boolean`, `asyncHopBudget: number` (`M4.2`, `0..8`), `fiberInterleaving: boolean`, `fiberSliceBudget: number`, `decoyRatio: number` (`M4.3`), `perCallDecode: boolean` (`M4.4`), `runtimeSynthesis: boolean`, `allowPreludeHop: boolean`, `tamperResponse: 'passive' | 'degrade' | 'trap'` (`M4.5`).
-   - `profile`이 단일 정본이며 최상위 `ObfuscateOptions` 별칭과 충돌 시 거부한다. `M4.0` 기본값은 모든 프리셋에서 `false`/`0`/`128`/`'passive'`다. 동작이 아직 없는 필드를 켜면 `RangeError`가 마일스톤(`M4.2`~`M4.5`)을 명시해 거부한다.
+   - `profile`이 단일 정본이며 최상위 `ObfuscateOptions` 별칭과 충돌 시 거부한다. `M4.0` 기본값은 모든 프리셋에서 `false`/`0`/`128`/`'passive'`다. `M4.0` 당시 동작이 없던 필드는 마일스톤 태그와 함께 `RangeError`로 거부했고, `M4.5`에서 `runtimeSynthesis`/`allowPreludeHop`/`tamperResponse`까지 모두 배선됐다.
    - **wire v5 불변**: 파이버·호핑·per-call key는 `CallFrame` 런타임 상태이며 와이어 필드가 아니다. 새 ISA opcode도 추가하지 않는다.
 2. **`M4.1` `AWAIT`/`finally` 계약 (`INV-T1~T4`)**:
    - `AWAIT`는 `frame.pc = resumePc`로 정지하고, rejection은 `awaitPc`로 재개해 같은 프레임의 `try/catch`가 관측한다. settle 시 `CallFrame.slots[dst]` 기록과 `finallyStack`/`abruptKind` 전이는 네이티브와 동일해야 한다.
@@ -612,11 +612,11 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 5. **`M4.4` `perCallDecode` + epoch refCount**:
    - `perCallDecode: true`일 때만 packed `_u`/literal `_bs`가 블라인딩 문자열을 `{ masked bytes, maskSeed }` 레코드로 유지하고, `perCallKey = KDF(epochKey, epochId, fnId, callSeq)`와 함께 접근 시 현재 `CallFrame`의 노드 로컬 LUT로 지연 디코드한다(기본 OFF 경로는 `M3.1` 1회 평문 디코드 불변). wire v5 불변.
    - `perCallKey`는 호출별 LUT 도메인을 분리한다. 노드 전이·프레임 종료 시 LUT를 `fill(0)`하고, `EpochState.refCount`(프레임 단위)가 `0`이면 등록 LUT 전체를 소거한다. 정지 프레임은 계수에 남고, `NodePool`의 pinned `node.code`는 건드리지 않는다. `VmRunOptions.perCallStats`/standalone `perCallStats()`로 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 계측한다(`percall.test.ts`, `M4.4` 구현 완료).
-6. **`M4.5` Opt-in 하드닝**:
+6. **`M4.5` Opt-in 하드닝 (구현 완료)**:
    - Lv.2 `runtimeSynthesis`는 세션/에폭당 1회 `new Function` 조립, CSP 기본 경로 제외. M4.5에서는 **MBA 대상 산술 핸들러 3종(`ADD_I32`, `SUB_I32`, `BIT_XOR`)**만 합성하고 디스패처 골격은 static으로 유지한다. 소스는 마스킹 문자열로 방출하고 차단된 타깃에서는 inline 식 static 폴백 + 런타임 진단 상태(`synthesisMode: 'synthesized' | 'fallback-static'`)를 기록한다.
    - `tamperResponse` 기본은 `passive`다. `passive`는 `INV-C1` 불일치 시 통제된 `RangeError`로 중단하고 `debugger`·무한 루프가 없다. `degrade`는 검증을 무시하고 변조 코드를 실행하며, `trap`은 `debugger;` 후 `RangeError`를 던진다. `degrade`/`trap`은 `hardened` opt-in 전용이고 상호 배타다.
    - `allowPreludeHop`은 `asyncMeshHopping: true`에서만 허용하며 첫 `await` 이전 hop을 예외 허용하고 `metadata.profile`에 표식한다(`INV-T3` 규칙 2 예외).
-7. **`G-4` 검증**: 3프리셋 × `INV-T1~T4`, standalone 체크섬 패리티, 명령 수·크기 예산, decoy 비율 상한, `passive` DevTools 호환성, `reports/m4-gates.json`·`reports/m4-percall.json`을 [BENCH_GATES.md](./BENCH_GATES.md) §3.7·§4에서 판정한다.
+7. **`G-4` 검증 (`M4.6` 구현 완료)**: 3프리셋 × `INV-T1~T4`, standalone 체크섬 패리티, 명령 수·크기 예산, decoy 비율 상한, `passive` DevTools 호환성, CSP/tamper 정적 검사를 통과했다. `reports/m4-gates.json`(3프리셋 `ns/op`·fiber/hopping·크기·CSP)과 `reports/m4-percall.json`(baseline 대비 비용·종료 상태)을 커밋하며 [BENCH_GATES.md](./BENCH_GATES.md) §3.7·§4에서 판정한다.
 
 ---
 

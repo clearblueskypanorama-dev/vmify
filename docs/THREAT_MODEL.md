@@ -75,8 +75,8 @@
   - `hardened` 기본: 전역 프로토타입 변조 감지, 선택적 타이밍 이상치 플래그.
 - **대응 레이어** (설정 가능):
   - `passive` (기본값 — `hardened` 포함): `INV-C1` 불일치 시 **통제된 `RangeError`로 실행을 중단**한다. `debugger` 문·무한 루프·프로세스 강제 크래시는 없다.
-  - `degrade` (**명시적 Opt-in 전용**): 체인 키/상태에 결정적 오프셋을 섞어 분석자가 원인을 찾기 어려운 잘못된 결과를 반환한다. **오탐 시 사용자 데이터가 조용히 오염**되므로 `trap`과 동일하게 명시적 옵션(`degradeOnTamper: true`) 없이는 활성화하지 않으며, `passive` 기본값에서는 절대 사용하지 않는다.
-  - `trap` (`aggressiveTrap: true` 명시적 Opt-in 전용): `debugger` 루프 또는 즉시 예외 발생.
+  - `degrade` (**명시적 Opt-in 전용**): `INV-C1` 불일치를 무시하고 변조된 코드를 그대로 실행해 **오탐 시 사용자 데이터가 조용히 오염**될 수 있다. `trap`과 동일하게 명시적 옵션(`degradeOnTamper: true`) 없이는 활성화하지 않으며, `passive` 기본값에서는 절대 사용하지 않는다.
+  - `trap` (`aggressiveTrap: true` 명시적 Opt-in 전용): `debugger;`를 실행한 뒤 통제된 `RangeError`를 던진다.
 
 ### 5.2 정상 개발·운영 도구 호환성 매트릭스
 

@@ -1,6 +1,6 @@
 # ADR-0008: Phase 4 (`G-4`) 비동기 메쉬 호핑, 동기 협력 파이버, 그리고 Opt-in 하드닝
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `M4.0`~`M4.4` 구현 완료, `M4.5` 설계 확정)
+- **상태**: 채택 (Accepted, 구현 완료 2026-12-04 — `M4.0`~`M4.6` 완료, `G-4` 종결)
 - **날짜**: 2026-12-04
 - **관련 문서**: [SPEC.md](../SPEC.md) §4.2·§5, [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md) §1·§2.3·§3.1·§7, [IR.md](../IR.md) §4.17, [BENCH_GATES.md](../BENCH_GATES.md) §3.7·§4, [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [THREAT_MODEL.md](../THREAT_MODEL.md) §5
 
@@ -48,7 +48,7 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 - **키와 프레임 로컬 LUT**: 호출 진입 시 `perCallKey = KDF(epochKey, epochId, fnId, callSeq)`를 1회 계산해 `CallFrame.perCallKey`에 저장하고, 상수 접근 시 블라인딩 바이트를 현재 노드 길이의 `CallFrame` 로컬 LUT(현재 에폭 `EpochState.luts`에 등록)로 지연 디코드·캐시한다. 전역·노드 공유 캐시에 쓰지 않으므로 `NodePool` 퇴거·재스폰과 무관하다(`P2-2`).
   - `perCallKey`는 **LUT 도메인 분리** 키다. wire 바이트는 컴파일 시 고정되므로 호출마다 다시 암호화할 수 없고, 키의 역할은 호출별 새 LUT·캐시 재사용 금지다(`ADR-0001`의 "LUT/디코드 어드레싱"과 일치).
   - 노드 전이 시 이전 노드 LUT를 `fill(0)`하고 버린다. 같은 호출에서 같은 상수를 반복 접근하면 1회만 디코드한다.
-- **비용·계측**: 호출당 키 계산 1회 + 프레임/노드당 접근 상수 1회 디코드. `VmRunOptions.perCallStats`(standalone은 `perCallStats()`)로 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 노출하고, `reports/m4-percall.json`에 baseline 대비 `ns/op`·호출당 디코드 수·할당 바이트를 기록한다(M4.6).
+- **비용·계측**: 호출당 키 계산 1회 + 프레임/노드당 접근 상수 1회 디코드. `VmRunOptions.perCallStats`(standalone은 `perCallStats()`)로 `calls`/`decodes`/`bytes`/`refCount`/`activeLuts`/`wipes`를 노출하고, `reports/m4-percall.json`에 baseline 대비 `ns/op`·호출당 디코드 수·할당 바이트를 기록한다(M4.6 구현 완료).
 
 ### D35. Epoch Ref-Counted Wipe (`M4.4`)
 
@@ -88,7 +88,7 @@ Phase 4는 위 상태를 **동기 파이버 인터리빙 + 비동기 메쉬 호�
 
 ## 프로필 스키마
 
-`M4.0`은 아래 필드를 `MeshProfile`에 추가하고, 아직 동작이 없는 필드는 **명시적으로 거부**한다. 각 마일스톤이 해당 필드의 게이트를 해제한다.
+`M4.0`은 아래 필드를 `MeshProfile`에 추가했고, 당시 동작이 없던 필드는 **명시적으로 거부**했다. `M4.2`~`M4.5`가 각 필드의 게이트를 해제했으며, `M4.5` 시점에 모든 필드가 배선됐다.
 
 ```ts
 export type TamperResponse = 'passive' | 'degrade' | 'trap';
@@ -122,8 +122,8 @@ export interface MeshProfile {
 | **M4.2** | async mesh hopping (Mode B, 마이크로태스크 전용) | T1/T3, hop 계측, `fast`/`balanced` hop 0 (`M4.2` 구현 완료) |
 | **M4.3** | 동기 파이버 + maintenance/decoy 슬라이스 인터리빙 | T1/T2, decoy 순수성·비율, 핫 루프 무영향 (`M4.3` 구현 완료) |
 | **M4.4** | `perCallDecode` + epoch ref-count wipe | INV-C1 §1.3/§2.3, async 오염 0, 비용 리포트 (`M4.4` 구현 완료) |
-| **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 (`M4.5` 설계 확정) |
-| **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` |
+| **M4.5** | Lv.2 synthesis, trap/degrade, `allowPreludeHop` | 옵션 e2e, passive `debugger` 0, CSP 정적 검사 (`M4.5` 구현 완료) |
+| **M4.6** | `G-4` 리포트·문서 확정 | 3프리셋 게이트, `reports/m4-*.json` (`M4.6` 구현 완료) |
 
 각 단위는 `tsc`·영향 테스트·배치 전체 스위트를 통과한 뒤 독립 커밋한다.
 
@@ -135,3 +135,21 @@ export interface MeshProfile {
 - `INV-T1~T4`가 코드보다 먼저 고정되어, 파이버/호핑이 동기 시맨틱과 `finally` 우선순위를 깨면 즉시 실패한다.
 - `perCallDecode`·Lv.2·trap/degrade는 기본 번들 크기·CSP·DevTools 호환성에 영향을 주지 않는다.
 - `G-4` 판정은 G-3와 같은 결정론 지표 + 커밋 리포트 체계를 재사용한다.
+
+### `G-4` 측정 결과 (`M4.6`, 2026-12-04, Node `v26.13.0`, seed 1)
+
+커밋 리포트: [`reports/m4-gates.json`](../../reports/m4-gates.json), [`reports/m4-percall.json`](../../reports/m4-percall.json).
+
+| 프리셋 | worst min+gzip | fiber slices (ON) | decoy share | hopping ON hop | prelude hop (기본 → opt-in) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fast` | 2,112 B | 0 (미지원) | 0 | 0 | 0 → 0 |
+| `balanced` | 7,323 B | 3 | 0.127 (≤ 0.15) | 2 | 0 → 2 |
+| `hardened` | 10,473 B | 3 | 0.253 (≤ 0.35) | 2 | 0 → 2 |
+
+> `ns/op` 벽시계는 기계·JIT 상태에 의존하므로 문서에 고정하지 않고 `reports/m4-gates.json`에만 기록한다(G-3 `A안`).
+
+- `balanced`/`hardened` 모두 `standalone` 체크섬 패리티와 async 코퍼스 `parity`/`standaloneParity`가 참이다.
+- `fast`/`balanced`/`hardened` 기본 방출의 `eval`/`new Function`/문자열 타이머/동적 `import()`/`debugger`는 모두 0건이다. `hardened` `trap`에서만 `debugger` 1건이 나타난다.
+- Lv.2는 정상 환경에서 `synthesized`, `Function` 차단 환경에서 `fallback-static`으로 진단된다.
+- `perCallDecode` 종료 상태는 `balanced`/`hardened` 모두 `refCount 0`·`activeLuts 0`이며, `standalone`도 같은 값을 기록한다.
+- 핫 루프 fiber 슬라이스는 1건으로, 반복문 내부에 상시 safe point가 없음을 확인했다.

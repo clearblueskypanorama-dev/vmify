@@ -1,5 +1,5 @@
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
-import type { VmFunction, VmProgram } from '../../runtime/types.js';
+import type { VmFunction, VmNodeCode, VmProgram } from '../../runtime/types.js';
 import { collectUsedOpcodes } from '../../runtime/used.js';
 import {
   buildArgsHelpers,
@@ -7,6 +7,7 @@ import {
   buildClosureHelpers,
   buildGlobalHelpers,
   buildHandlerHelpers,
+  buildMeshHelpers,
   buildNumericHelpers,
   buildTdzHelper,
   type RuntimeHelperBuild,
@@ -162,41 +163,69 @@ function buildRelease(
   return built;
 }
 
-function functionExpr(entry: VmFunction): JsExpr {
+function blockArray(blocks: NonNullable<VmFunction['blocks']>): JsExpr {
+  return array(blocks.map((block) => array([lit(block.id), lit(block.offset)])));
+}
+
+function handlerArray(handlers: NonNullable<VmFunction['handlers']>): JsExpr {
+  return array(
+    handlers.map((handler) => {
+      const items = [
+        lit(handler.tryStart),
+        lit(handler.tryEnd),
+        lit(handler.catchOffset),
+        handler.catchSlot === null ? lit(-1) : lit(handler.catchSlot),
+      ];
+      if (handler.catchNode !== undefined) items.push(lit(handler.catchNode));
+      return array(items);
+    }),
+  );
+}
+
+function nodeExpr(node: VmNodeCode): JsExpr {
   const props: { key: string; value: JsExpr }[] = [
     {
       key: 'c',
-      value: newExpr(global('Uint16Array'), [array(Array.from(entry.code).map((word) => lit(word)))]),
+      value: newExpr(global('Uint16Array'), [array(Array.from(node.code).map((word) => lit(word)))]),
     },
-    { key: 'k', value: array(entry.consts.map(constExpr)) },
-    { key: 's', value: lit(entry.slotCount) },
-    { key: 'p', value: lit(entry.paramCount) },
+    { key: 'k', value: array(node.consts.map(constExpr)) },
   ];
+  if (node.permutation !== undefined) {
+    props.push({ key: 'y', value: array(node.permutation.map((slot) => lit(slot))) });
+  }
+  if (node.blocks.length > 0) props.push({ key: 'b', value: blockArray(node.blocks) });
+  if (node.handlers.length > 0) props.push({ key: 'h', value: handlerArray(node.handlers) });
+  return object(props);
+}
+
+function functionExpr(entry: VmFunction): JsExpr {
+  const hasNodes = entry.nodes !== undefined && entry.nodes.length > 0;
+  const props: { key: string; value: JsExpr }[] = hasNodes
+    ? [
+        { key: 's', value: lit(entry.slotCount) },
+        { key: 'p', value: lit(entry.paramCount) },
+      ]
+    : [
+        {
+          key: 'c',
+          value: newExpr(global('Uint16Array'), [array(Array.from(entry.code).map((word) => lit(word)))]),
+        },
+        { key: 'k', value: array(entry.consts.map(constExpr)) },
+        { key: 's', value: lit(entry.slotCount) },
+        { key: 'p', value: lit(entry.paramCount) },
+      ];
   if (entry.capturedSlots.length > 0) {
     props.push({ key: 'u', value: array(entry.capturedSlots.map((slot) => lit(slot))) });
   }
-  if (entry.blocks !== undefined && entry.blocks.length > 0) {
-    props.push({
-      key: 'b',
-      value: array(
-        entry.blocks.map((block) => array([lit(block.id), lit(block.offset)])),
-      ),
-    });
-  }
-  if (entry.handlers !== undefined && entry.handlers.length > 0) {
-    props.push({
-      key: 'h',
-      value: array(
-        entry.handlers.map((handler) =>
-          array([
-            lit(handler.tryStart),
-            lit(handler.tryEnd),
-            lit(handler.catchOffset),
-            handler.catchSlot === null ? lit(-1) : lit(handler.catchSlot),
-          ]),
-        ),
-      ),
-    });
+  if (hasNodes) {
+    props.push({ key: 'n', value: array(entry.nodes!.map(nodeExpr)) });
+  } else {
+    if (entry.blocks !== undefined && entry.blocks.length > 0) {
+      props.push({ key: 'b', value: blockArray(entry.blocks) });
+    }
+    if (entry.handlers !== undefined && entry.handlers.length > 0) {
+      props.push({ key: 'h', value: handlerArray(entry.handlers) });
+    }
   }
   if (entry.isAsync === true) props.push({ key: 'a', value: lit(1) });
   if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
@@ -205,23 +234,18 @@ function functionExpr(entry: VmFunction): JsExpr {
 
 function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void {
   if (
-    features.hasMesh ||
     features.hasChaos ||
     features.hasNodePool ||
     features.hasIntegrity ||
-    features.hasPermutation ||
     features.hasEngines
   ) {
     throw new RangeError(
-      'the register runtime emits single-node logical programs only; mesh/chaos/pool/integrity/engines arrive with V2-4b..V2-4d',
+      'the register runtime still rejects chaos/pool/integrity/engines; they arrive with V2-4c..V2-4d',
     );
   }
   for (const entry of program.functions) {
     if (entry.physical === true) {
-      throw new RangeError('the register runtime expects logical opcodes');
-    }
-    if (entry.nodes !== undefined && entry.nodes.length > 0) {
-      throw new RangeError('the register runtime does not emit mesh functions yet');
+      throw new RangeError('the register runtime expects logical opcodes until V2-4c');
     }
     if (entry.chaos !== undefined && entry.chaos.length > 0) {
       throw new RangeError('the register runtime does not emit chaos edges yet');
@@ -260,8 +284,9 @@ export function emitRegisterRuntime(
     buildArgsHelpers(fresh),
     buildNumericHelpers(fresh),
     buildGlobalHelpers(fresh, { envBridge: options.envBridge === true }),
-    buildHandlerHelpers(fresh),
+    buildHandlerHelpers(fresh, { mesh: features.hasMesh }),
     buildClassHelpers(fresh),
+    buildMeshHelpers(fresh),
   ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
@@ -293,11 +318,20 @@ export function emitRegisterRuntime(
   const mfCp = fresh();
   const mfI = fresh();
   const mfFrame = fresh();
+  const mfNode = features.hasMesh ? fresh() : mfFn;
+  const mfQ = features.hasPermutation ? fresh() : undefined;
   const extraFrameProps = hooks.flatMap(
     (hook) => hook.extraFrameProperties?.(mfFn, mfId, buildContext) ?? [],
   );
+  const nodeList = prop(id(mfFn), 'n');
+  const slotIndex = (logical: JsExpr): JsExpr =>
+    mfQ === undefined ? logical : cond(id(mfQ), index(id(mfQ), logical), logical);
   const mfBody: JsStmt[] = [
     decl(mfFn, index(id(P), id(mfId))),
+    ...(features.hasMesh
+      ? [decl(mfNode, cond(nodeList, index(nodeList, lit(0)), id(mfFn)))]
+      : []),
+    ...(mfQ === undefined ? [] : [decl(mfQ, prop(id(mfNode), 'y'))]),
     decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
       un('void', lit(0)),
     ])),
@@ -307,7 +341,7 @@ export function emitRegisterRuntime(
       lit(0),
       bin('<', id(mfI), id(mfCp)),
       increment(mfI),
-      [expr(assign(index(id(mfSl), id(mfI)), index(id(mfA), id(mfI))))],
+      [expr(assign(index(id(mfSl), slotIndex(id(mfI))), index(id(mfA), id(mfI))))],
     ),
     ifStmt(bin('&&', id(mfCells), prop(id(mfFn), 'u')), [
       forRange(
@@ -317,7 +351,7 @@ export function emitRegisterRuntime(
         increment(mfI),
         [
           expr(assign(
-            index(id(mfSl), index(prop(id(mfFn), 'u'), id(mfI))),
+            index(id(mfSl), slotIndex(index(prop(id(mfFn), 'u'), id(mfI)))),
             index(id(mfCells), id(mfI)),
           )),
         ],
@@ -327,8 +361,8 @@ export function emitRegisterRuntime(
       { key: 'fn', value: id(mfFn) },
       { key: 'sl', value: id(mfSl) },
       { key: 'pc', value: lit(0) },
-      { key: 'c', value: prop(id(mfFn), 'c') },
-      { key: 'k', value: prop(id(mfFn), 'k') },
+      { key: 'c', value: prop(id(mfNode), 'c') },
+      { key: 'k', value: prop(id(mfNode), 'k') },
       { key: 'rd', value: id(mfRd) },
       { key: 'tv', value: id(mfTv) },
       { key: 'a', value: id(mfA) },
@@ -337,6 +371,7 @@ export function emitRegisterRuntime(
       { key: 'hm', value: id(mfHm) },
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
+      ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
       ...extraFrameProps,
     ])),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
@@ -358,6 +393,9 @@ export function emitRegisterRuntime(
   const drError = fresh();
   const drBid = fresh();
   const drHandler = fresh();
+  const drCatchNode = fresh();
+  const drCatchNodeCode = fresh();
+  const drCatchPrevious = fresh();
   const drCaller = fresh();
   const drThrown = fresh();
   const enterId = fresh();
@@ -394,6 +432,22 @@ export function emitRegisterRuntime(
     thisVal: drThis,
   };
   const readConstHook = composeReadConst(hooks, buildContext.readConst);
+  const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
+    hooks.flatMap(
+      (hook) =>
+        hook.onNodeBeforeSwitch?.(
+          { frame: frameSymbols, fromNode, toNode },
+          buildContext,
+        ) ?? [],
+    );
+  const nodeAfterSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
+    hooks.flatMap(
+      (hook) =>
+        hook.onNodeAfterSwitch?.(
+          { frame: frameSymbols, fromNode, toNode },
+          buildContext,
+        ) ?? [],
+    );
   const armEnv: NativeArmEnvironment = {
     f: drFrame,
     c: drCode,
@@ -411,6 +465,8 @@ export function emitRegisterRuntime(
     readConst: (indexExpr) => readConstHook(frameSymbols, indexExpr),
     int32: composeInt32Binary(hooks, buildContext.emitInt32Binary, buildContext),
     ...(release === undefined ? {} : { release: release.sym }),
+    nodeBeforeSwitch,
+    nodeAfterSwitch,
   };
   const armBodies = new Map<number, readonly JsStmt[]>([
     ...buildNativeArmMap(armEnv),
@@ -458,20 +514,54 @@ export function emitRegisterRuntime(
     ret(id(enterFrame)),
   ];
 
+  const handlerFunction = prop(id(drFrame), 'fn');
+  const handlerNode = prop(id(drFrame), 'nd');
+  const handlerNodeList = prop(handlerFunction, 'n');
+  const catchTransfer: JsStmt[] = features.hasMesh
+    ? [
+        ifStmt(bin('!==', index(id(drHandler), lit(4)), un('void', lit(0))), [
+          decl(drCatchNode, index(id(drHandler), lit(4))),
+          decl(drCatchNodeCode, index(handlerNodeList, id(drCatchNode))),
+          decl(drCatchPrevious, handlerNode),
+          ...nodeBeforeSwitch(id(drCatchPrevious), id(drCatchNode)),
+          ...(features.needsSlotRemap
+            ? [
+                expr(assign(id(drSlots), call(helper('_mv'), [
+                  id(drSlots),
+                  prop(index(handlerNodeList, id(drCatchPrevious)), 'y'),
+                  prop(id(drCatchNodeCode), 'y'),
+                  prop(handlerFunction, 's'),
+                ]))),
+                expr(assign(prop(id(drFrame), 'sl'), id(drSlots))),
+              ]
+            : []),
+          expr(assign(handlerNode, id(drCatchNode))),
+          expr(assign(prop(id(drFrame), 'c'), prop(id(drCatchNodeCode), 'c'))),
+          expr(assign(prop(id(drFrame), 'k'), prop(id(drCatchNodeCode), 'k'))),
+          expr(assign(id(drCode), prop(id(drCatchNodeCode), 'c'))),
+          expr(assign(id(drConsts), prop(id(drCatchNodeCode), 'k'))),
+          ...nodeAfterSwitch(id(drCatchPrevious), id(drCatchNode)),
+        ]),
+      ]
+    : [];
+  const nodeArgs: readonly JsExpr[] = features.hasMesh
+    ? [handlerFunction, handlerNode]
+    : [handlerFunction];
   const handlerSearch: JsStmt[] = [
     decl(
       drBid,
-      call(id(helperMap.get('_bi')!), [prop(id(drFrame), 'fn'), id(drPc)]),
+      call(helper('_bi'), [...nodeArgs, id(drPc)]),
     ),
     decl(
       drHandler,
       cond(
         bin('===', id(drBid), un('void', lit(0))),
         un('void', lit(0)),
-        call(id(helperMap.get('_ha')!), [prop(id(drFrame), 'fn'), id(drBid)]),
+        call(helper('_ha'), [...nodeArgs, id(drBid)]),
       ),
     ),
     ifStmt(bin('!==', id(drHandler), un('void', lit(0))), [
+      ...catchTransfer,
       ifStmt(bin('>=', index(id(drHandler), lit(3)), lit(0)), [
         expr(assign(index(id(drSlots), index(id(drHandler), lit(3))), id(drError))),
       ]),

@@ -125,6 +125,44 @@ export function buildTdzHelper(fresh: (hint?: string) => SymId): RuntimeHelperBu
   };
 }
 
+/** Re-lays values from one node's `π` into the target node's `π` (`V2-4b`). */
+export function buildMeshHelpers(fresh: (hint?: string) => SymId): RuntimeHelperBuild {
+  const mv = fresh('mv');
+  const slots = fresh('s');
+  const from = fresh('a');
+  const to = fresh('b');
+  const count = fresh('n');
+  const out = fresh('o');
+  const i = fresh('i');
+  return {
+    symbols: { _mv: mv },
+    stmts: [
+      decl(mv, fn([slots, from, to, count], [
+        ifStmt(
+          bin(
+            '||',
+            bin('===', id(from), un('void', lit(0))),
+            bin(
+              '||',
+              bin('===', id(to), un('void', lit(0))),
+              bin('===', id(from), id(to)),
+            ),
+          ),
+          [ret(id(slots))],
+        ),
+        decl(out, newExpr(global('Array'), [id(count)])),
+        forRange(i, lit(0), bin('<', id(i), id(count)), increment(i), [
+          expr(assign(
+            index(id(out), index(id(to), id(i))),
+            index(id(slots), index(id(from), id(i))),
+          )),
+        ]),
+        ret(id(out)),
+      ])),
+    ],
+  };
+}
+
 export interface ClosureHelperDeps {
   readonly P: SymId;
   readonly mf: SymId;
@@ -524,10 +562,21 @@ export function buildGlobalHelpers(
   };
 }
 
-export function buildHandlerHelpers(fresh: (hint?: string) => SymId): RuntimeHelperBuild {
+export interface HandlerHelperOptions {
+  /** Mesh functions keep block/handler tables on each node (`V2-4b`). */
+  readonly mesh?: boolean;
+}
+
+export function buildHandlerHelpers(
+  fresh: (hint?: string) => SymId,
+  options: HandlerHelperOptions = {},
+): RuntimeHelperBuild {
+  const mesh = options.mesh === true;
   const bi = fresh('bi');
   const ha = fresh('ha');
   const fnp = fresh('fn');
+  const nd = mesh ? fresh('nd') : undefined;
+  const nn = mesh ? fresh('nn') : undefined;
   const pc = fresh('pc');
   const bid = fresh('bid');
   const bs = fresh('bs');
@@ -545,8 +594,16 @@ export function buildHandlerHelpers(fresh: (hint?: string) => SymId): RuntimeHel
   return {
     symbols: { _bi: bi, _ha: ha },
     stmts: [
-      decl(bi, fn([fnp, pc], [
-        decl(bs, prop(id(fnp), 'b')),
+      decl(bi, fn(mesh ? [fnp, nd!, pc] : [fnp, pc], [
+        ...(mesh
+          ? [
+              decl(
+                nn!,
+                bin('&&', prop(id(fnp), 'n'), index(prop(id(fnp), 'n'), id(nd!))),
+              ),
+            ]
+          : []),
+        decl(bs, mesh ? cond(id(nn!), prop(id(nn!), 'b'), prop(id(fnp), 'b')) : prop(id(fnp), 'b')),
         ifStmt(bin('||', un('!', id(bs)), un('!', prop(id(bs), 'length'))), [ret(un('void', lit(0)))]),
         decl(lo, lit(0), 'let'),
         decl(hi, bin('-', prop(id(bs), 'length'), lit(1)), 'let'),
@@ -560,8 +617,16 @@ export function buildHandlerHelpers(fresh: (hint?: string) => SymId): RuntimeHel
         ]),
         ret(id(found)),
       ])),
-      decl(ha, fn([fnp, bid], [
-        decl(hs, prop(id(fnp), 'h')),
+      decl(ha, fn(mesh ? [fnp, nd!, bid] : [fnp, bid], [
+        ...(mesh
+          ? [
+              decl(
+                nn!,
+                bin('&&', prop(id(fnp), 'n'), index(prop(id(fnp), 'n'), id(nd!))),
+              ),
+            ]
+          : []),
+        decl(hs, mesh ? cond(id(nn!), prop(id(nn!), 'h'), prop(id(fnp), 'h')) : prop(id(fnp), 'h')),
         ifStmt(un('!', id(hs)), [ret(un('void', lit(0)))]),
         decl(best, un('void', lit(0)), 'let'),
         decl(bestSpan, global('Infinity'), 'let'),

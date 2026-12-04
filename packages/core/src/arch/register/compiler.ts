@@ -5,6 +5,7 @@ import type {
   RegionNode,
 } from '../../graph/types.js';
 import type { DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
+import { permuteCode } from '../../mesh/permute.js';
 import type { CompiledNode } from '../../pipeline/types.js';
 import { Assembler } from '../../runtime/encode.js';
 import type {
@@ -44,6 +45,8 @@ import {
 export interface RegisterCompileOptions {
   readonly fuse?: boolean;
   readonly dynamicSuperops?: boolean;
+  /** Apply each node's graph `slotLayout` and record it as `π_k` (`V2-4b`). */
+  readonly slotPermutation?: boolean;
   readonly seed?: number;
   /** Run whole-program validation after assembly. Default: true. */
   readonly validate?: boolean;
@@ -74,6 +77,20 @@ interface LocatedBlock {
 
 function scopeId(fnId: number, nodeId: number): string {
   return `${String(fnId)}:${String(nodeId)}`;
+}
+
+function remapHandlerSlots(
+  handlers: readonly VmHandler[],
+  nodeIndex: number,
+  permutations: readonly (readonly number[])[] | undefined,
+): VmHandler[] {
+  if (permutations === undefined) return [...handlers];
+  return handlers.map((handler) => {
+    if (handler.catchSlot === null) return handler;
+    const target = handler.catchNode ?? nodeIndex;
+    const physical = permutations[target]?.[handler.catchSlot] ?? handler.catchSlot;
+    return { ...handler, catchSlot: physical };
+  });
 }
 
 function consecutiveRuns(ids: readonly number[]): number[][] {
@@ -323,6 +340,7 @@ function compileFunction(
   module: MeshModuleGraph,
   plan: RegisterPeepholePlan,
   superops: readonly DynamicSuperopSpec[],
+  slotPermutation: boolean,
 ): {
   readonly fnId: number;
   readonly vm: VmFunction;
@@ -429,6 +447,18 @@ function compileFunction(
   }
   const assembled = assemblers.map((assembler) => assembler.finish());
 
+  const permutations = slotPermutation
+    ? views.map((view) => view.source.slotLayout)
+    : undefined;
+  const permutedCode = assembled.map((code, nodeIndex) =>
+    permutations === undefined
+      ? code.code
+      : permuteCode(code.code, permutations[nodeIndex]!, superops),
+  );
+  const remappedHandlers: VmHandler[][] = handlersByNode.map((handlers, nodeIndex) =>
+    remapHandlerSlots(handlers, nodeIndex, permutations),
+  );
+
   const vmNodes: VmNodeCode[] = assembled.map((code, nodeIndex) => {
     const blocks: VmBlockStart[] = views[nodeIndex]!.blocks.map((block) => ({
       id: block.id,
@@ -437,10 +467,13 @@ function compileFunction(
     }));
     return {
       nodeId: nodeIndex,
-      code: code.code,
+      code: permutedCode[nodeIndex]!,
       consts: code.consts,
       blocks,
-      handlers: handlersByNode[nodeIndex]!,
+      handlers: remappedHandlers[nodeIndex]!,
+      ...(permutations === undefined
+        ? {}
+        : { permutation: permutations[nodeIndex]! }),
     };
   });
 
@@ -467,13 +500,13 @@ function compileFunction(
   const entry = assembled[0]!;
   const vm: VmFunction = {
     ...entry,
-    code: entry.code,
+    code: permutedCode[0]!,
     consts: entry.consts,
     blocks: vmNodes[0]!.blocks,
     handlers: vmNodes[0]!.handlers,
     isAsync: fn.isAsync,
     isArrow: fn.isArrow,
-    ...(vmNodes.length > 1 ? { nodes: vmNodes } : {}),
+    ...(permutations !== undefined || vmNodes.length > 1 ? { nodes: vmNodes } : {}),
   };
   return { fnId: fn.fnId, vm, nodes: compiledNodes };
 }
@@ -508,7 +541,7 @@ export function compileRegisterModule(
   const superops = plan.superops;
 
   const compiled = normalized.map(({ fn, views }) =>
-    compileFunction(fn, views, graph, plan, superops),
+    compileFunction(fn, views, graph, plan, superops, options.slotPermutation === true),
   );
   const program: VmProgram = {
     functions: compiled.map((entry) => entry.vm),

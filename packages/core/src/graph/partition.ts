@@ -71,7 +71,7 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
       slotLayout: makePermutation(
         fn.localCount,
         fixedSlots,
-        deriveSubSeed(seed, `layout:${String(fn.id)}`),
+        deriveSubSeed(seed, `layout:${String(fn.id)}:${String(nodeId)}`),
       ),
     });
   }

@@ -34,6 +34,8 @@ export interface NativeArmEnvironment {
   ) => JsExpr;
   /** Core-owned release function for one frame; absent when no hook needs it. */
   readonly release?: SymId;
+  readonly nodeBeforeSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
+  readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
 }
 
 const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
@@ -217,6 +219,41 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ),
     )),
   ]);
+  if (env.features.hasMesh) {
+    const mesh = new ArmBuilder(env);
+    const target = mesh.local();
+    const targetPc = mesh.local();
+    const node = mesh.local();
+    const previous = mesh.local();
+    const functionExpr = prop(id(env.f), 'fn');
+    const nodeAt = (indexExpr: JsExpr): JsExpr =>
+      index(prop(functionExpr, 'n'), indexExpr);
+    mesh.declare(target, index(id(env.c), bin('+', id(env.pc), lit(1))));
+    mesh.declare(targetPc, index(id(env.c), bin('+', id(env.pc), lit(2))));
+    mesh.declare(node, nodeAt(id(target)));
+    mesh.declare(previous, prop(id(env.f), 'nd'));
+    mesh.push(...(env.nodeBeforeSwitch?.(id(previous), id(target)) ?? []));
+    if (env.features.needsSlotRemap) {
+      mesh.assign(
+        id(env.s),
+        mesh.call('_mv', [
+          id(env.s),
+          prop(nodeAt(id(previous)), 'y'),
+          prop(id(node), 'y'),
+          prop(functionExpr, 's'),
+        ]),
+      );
+      mesh.assign(prop(id(env.f), 'sl'), id(env.s));
+    }
+    mesh.assign(prop(id(env.f), 'nd'), id(target));
+    mesh.assign(prop(id(env.f), 'c'), prop(id(node), 'c'));
+    mesh.assign(prop(id(env.f), 'k'), prop(id(node), 'k'));
+    mesh.assign(id(env.c), prop(id(node), 'c'));
+    mesh.assign(id(env.k), prop(id(node), 'k'));
+    mesh.assign(id(env.pc), id(targetPc));
+    mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
+    add(Op.MESH_JUMP, mesh.build());
+  }
   add(Op.JLT, [
     expr(assign(
       id(env.pc),

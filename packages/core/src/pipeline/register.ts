@@ -39,6 +39,10 @@ export function dynamicSuperopsPlugin(): FeaturePlugin<void> {
 export interface RegisterPipelineOptions {
   readonly seed?: number;
   readonly plugins?: readonly PipelinePlugin[];
+  /** Internal mesh cap; public recipes stay at their preset value until V2-4d. */
+  readonly nodeCount?: number;
+  /** Apply each node's graph `slotLayout` as `π_k` (`V2-4b`). */
+  readonly slotPermutation?: boolean;
 }
 
 export interface RegisterPipelineResult {
@@ -57,7 +61,8 @@ export function runRegisterPipeline(
   options: RegisterPipelineOptions = {},
 ): RegisterPipelineResult {
   const seed = options.seed ?? 0;
-  const partitioned = partitionModule(module, { seed, nodeCount: recipe.nodeCount });
+  const nodeCount = options.nodeCount ?? recipe.nodeCount;
+  const partitioned = partitionModule(module, { seed, nodeCount });
   const ordered = orderPlugins([...(options.plugins ?? []), ...builtinPlugins(recipe)]);
   const context = compileContext(partitioned, seed);
   const graph = runGraphStage(partitioned, ordered, {}, context);
@@ -67,6 +72,7 @@ export function runRegisterPipeline(
     seed,
     fuse: recipe.fuse,
     dynamicSuperops,
+    slotPermutation: options.slotPermutation === true,
   });
   const artifact: BundleArtifact = {
     nodes: compilation.functions.flatMap((fn) => fn.nodes),

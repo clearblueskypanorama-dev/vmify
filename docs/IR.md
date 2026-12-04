@@ -944,6 +944,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 3. **불변**: 기존 플러그인의 `transformGraph`/`transformArtifact` 동작과 방출 바이트는 바뀌지 않는다.
 4. **검증**: `register-emitter`(support 훅 위치 포함), `register-isa`, `register-hardening`, `register-chaos`, `register-mesh`, `register-native`, `pipeline` 84개 green, `npx tsc -b` clean.
 
+### 4.39 fiber support의 JsAst 전환 (`V2-7c-2a`)
+
+> **상태**: 구현 완료(2026-12-05). fiber 스케줄러가 raw 문자열에서 `RuntimeHelperDef`로 옮겨졌다.
+
+1. **`buildFiberHelper`**: `codec/runtime-helpers.ts`가 `_fs`와 `_fb`/`_fq`/`_fk`를 JsAst로 만든다. `FIBER_RATIO_SCALE`도 이 모듈로 이동했다.
+2. **헬퍼 맵**: 이미터의 `helperGroups`에 fiber 정책이 있을 때만 등록되고, `arms.ts`는 `env.helper('_fs')`로 참조한다. `neededHelpers` 트리셰이킹이 그대로 적용된다.
+3. **정리**: `runtime/codegen/fiber.ts`를 삭제했다. fiber가 꺼진 번들은 헬퍼를 포함하지 않는다.
+4. **검증**: `register-lifecycle`(business/decoy slices, off 기본값), `register-hardening`, `async-contract`, `register-emitter`, `preset-mesh`, `register-counters` 124개 green. `size-gate` 5개, `bench:m4` ok (`hardened` gzip 11,830→11,828).
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

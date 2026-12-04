@@ -11,7 +11,15 @@ import {
   CHAOS_ASSIGNMENTS_METADATA,
   chaosCanopyPlugin,
   type ChaosAssignmentRecord,
-} from './plugins/chaos.js';
+} from '../features/chaos-canopy/index.js';
+import {
+  DYNAMIC_SUPEROPS_METADATA,
+  dynamicSuperopsPlugin,
+} from '../features/dynamic-superops/index.js';
+export {
+  DYNAMIC_SUPEROPS_METADATA,
+  dynamicSuperopsPlugin,
+} from '../features/dynamic-superops/index.js';
 import type { PipelineRecipe } from './presets.js';
 import {
   collectRuntimeHooks,
@@ -21,7 +29,7 @@ import {
   runGraphStage,
   type PipelinePlugin,
 } from './runner.js';
-import type { BundleArtifact, FeaturePlugin, RuntimeHooks } from './types.js';
+import type { BundleArtifact, RuntimeHooks } from './types.js';
 
 /**
  * Register v2 pipeline entry (`V2-4a`, `docs/IR.md` §4.23).
@@ -31,20 +39,6 @@ import type { BundleArtifact, FeaturePlugin, RuntimeHooks } from './types.js';
  * `V2-5b` lets the pipeline own the chaos plugin so boundary entanglement can
  * recompile once between pass A and pass B.
  */
-
-export const DYNAMIC_SUPEROPS_METADATA = 'register.dynamicSuperops';
-
-/** Graph-stage plugin that asks the register compiler to mine superops. */
-export function dynamicSuperopsPlugin(): FeaturePlugin<void> {
-  return {
-    id: 'register-dynamic-superops',
-    transformGraph(graph) {
-      const metadata = new Map(graph.metadata);
-      metadata.set(DYNAMIC_SUPEROPS_METADATA, true);
-      return { ...graph, metadata };
-    },
-  };
-}
 
 export interface RegisterPipelineChaos {
   readonly seed: number;

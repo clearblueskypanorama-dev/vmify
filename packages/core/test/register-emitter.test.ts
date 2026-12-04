@@ -8,6 +8,7 @@ import { obfuscate } from '../src/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
+import type { RuntimeHooks } from '../src/pipeline/types.js';
 
 const SEED = 5;
 
@@ -275,6 +276,24 @@ describe('fast end-to-end (V2-3b-2)', () => {
       delete (globalThis as Record<string, unknown>)[FAST_OUT];
     });
   }
+});
+
+describe('feature plugin support hook (V2-7c-1)', () => {
+  it('emits plugin support before the program table', () => {
+    const compiled = compile(lower('out = (1 + 2) | 0;'));
+    const hook: RuntimeHooks = {
+      emitRuntimeSupport: () => [
+        { kind: 'expr', expr: { kind: 'lit', value: 'V2_7C1_MARKER' } },
+      ],
+    };
+    const source = emitRegisterRuntime(compiled.program, {
+      runtimeFnName: '__run',
+      hooks: [hook],
+    });
+    const marker = source.indexOf('"V2_7C1_MARKER"');
+    expect(marker).toBeGreaterThanOrEqual(0);
+    expect(marker).toBeLessThan(source.indexOf('Uint16Array'));
+  });
 });
 
 describe('shared runtime helpers (V2-7b)', () => {

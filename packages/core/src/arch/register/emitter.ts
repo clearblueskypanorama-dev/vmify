@@ -1465,7 +1465,11 @@ export function emitRegisterRuntime(
           statements.push(ret(id(entrySym)));
           return statements;
         })();
+  const supportStatements = hooks.flatMap(
+    (hook) => hook.emitRuntimeSupport?.(buildContext) ?? [],
+  );
   let outer: readonly JsStmt[] = [
+    ...supportStatements,
     decl(
       P,
       options.packed === undefined

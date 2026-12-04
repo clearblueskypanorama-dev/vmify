@@ -3,4 +3,4 @@ export * from './lifecycle.js';
 export * from './runner.js';
 export * from './presets.js';
 export * from './register.js';
-export * from './plugins/chaos.js';
+export * from '../features/chaos-canopy/index.js';

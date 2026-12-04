@@ -8,16 +8,16 @@
         {
           "preset": "fast",
           "kernel": "k-int-hash",
-          "medianMs": 31.217599999999948,
-          "nsPerOp": 6.503643632928789,
+          "medianMs": 33.7201,
+          "nsPerOp": 7.0249959531393324,
           "instructions": 4800017,
           "checksum": 1147287307
         },
         {
           "preset": "fast",
           "kernel": "k-array-scan",
-          "medianMs": 27.22510000000011,
-          "nsPerOp": 8.250255309993337,
+          "medianMs": 29.14390000000003,
+          "nsPerOp": 8.831725713731595,
           "instructions": 3299910,
           "checksum": 785788092
         }
@@ -90,24 +90,24 @@
         {
           "preset": "balanced",
           "kernel": "k-int-hash",
-          "medianMs": 56.503000000000156,
-          "nsPerOp": 14.125686434411085,
+          "medianMs": 39.61140000000023,
+          "nsPerOp": 9.902805437375589,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "balanced",
           "kernel": "k-array-scan",
-          "medianMs": 40.05510000000049,
-          "nsPerOp": 13.352096112184826,
+          "medianMs": 30.140000000000327,
+          "nsPerOp": 10.046964726620333,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 34558,
-        "minifiedBytes": 18568,
-        "minGzipBytes": 8597,
+        "rawBytes": 34278,
+        "minifiedBytes": 18271,
+        "minGzipBytes": 8560,
         "ciCapBytes": 10240,
         "docCapBytes": 12288,
         "ok": true
@@ -181,24 +181,24 @@
         {
           "preset": "hardened",
           "kernel": "k-int-hash",
-          "medianMs": 59.07300000000032,
-          "nsPerOp": 14.768183543174136,
+          "medianMs": 44.16869999999926,
+          "nsPerOp": 11.04212531043592,
           "instructions": 4000018,
           "checksum": 1147287307
         },
         {
           "preset": "hardened",
           "kernel": "k-array-scan",
-          "medianMs": 33.453300000001036,
-          "nsPerOp": 11.15143082578151,
+          "medianMs": 33.79539999999997,
+          "nsPerOp": 11.265467542203742,
           "instructions": 2999911,
           "checksum": 785788092
         }
       ],
       "size": {
-        "rawBytes": 42578,
-        "minifiedBytes": 24134,
-        "minGzipBytes": 11868,
+        "rawBytes": 42312,
+        "minifiedBytes": 23845,
+        "minGzipBytes": 11830,
         "ciCapBytes": 20480,
         "docCapBytes": 20480,
         "ok": true

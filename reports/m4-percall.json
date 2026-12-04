@@ -8,10 +8,10 @@
       "preset": "balanced",
       "fixture": "string-fold",
       "baseline": {
-        "nsPerOp": 1775.3999999986263
+        "nsPerOp": 1040.9999999974389
       },
       "perCall": {
-        "nsPerOp": 4558.000000000902,
+        "nsPerOp": 6489.799999999377,
         "calls": 502,
         "decodes": 1002,
         "bytes": 12036,
@@ -20,7 +20,7 @@
         "wipes": 1
       },
       "standalone": {
-        "nsPerOp": 1956.2000000005355,
+        "nsPerOp": 1830.999999998312,
         "calls": 7530,
         "decodes": 15030,
         "bytes": 180540,
@@ -38,10 +38,10 @@
       "preset": "hardened",
       "fixture": "string-fold",
       "baseline": {
-        "nsPerOp": 1216.1999999989348
+        "nsPerOp": 1561.7999999994936
       },
       "perCall": {
-        "nsPerOp": 5613.7999999991725,
+        "nsPerOp": 2965.7999999981257,
         "calls": 502,
         "decodes": 1002,
         "bytes": 12036,
@@ -50,7 +50,7 @@
         "wipes": 1
       },
       "standalone": {
-        "nsPerOp": 1952.9999999977008,
+        "nsPerOp": 3702.1999999997206,
         "calls": 7530,
         "decodes": 15030,
         "bytes": 180540,

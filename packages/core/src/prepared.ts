@@ -416,6 +416,32 @@ function emitRuntime(
       ...(profile.handlerMba ? { handlerMba: true } : {}),
       ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
       ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
+      ...(profile.perCallDecode
+        ? {
+            perCall: {
+              epochKey: deriveSubSeed(seed, 'percall'),
+              mode: profile.keyBlindingMode,
+            },
+          }
+        : {}),
+      ...(profile.asyncMeshHopping
+        ? {
+            asyncHops: {
+              budget: profile.asyncHopBudget,
+              seed,
+              ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+            },
+          }
+        : {}),
+      ...(profile.fiberInterleaving
+        ? {
+            fiber: {
+              budget: profile.fiberSliceBudget,
+              ratio: profile.decoyRatio,
+              seed,
+            },
+          }
+        : {}),
       ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     });
   }

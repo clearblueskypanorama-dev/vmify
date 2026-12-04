@@ -11,8 +11,10 @@ import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitStringBlindSupport } from '../../runtime/emit/blind.js';
 import { emitChaosSupport } from '../../runtime/emit/chaos.js';
+import { emitFiberSupport } from '../../runtime/emit/fiber.js';
 import { emitIntegritySupport } from '../../runtime/emit/integrity.js';
 import { emitNodePoolSupport } from '../../runtime/emit/pool.js';
+import { emitPerCallSupport } from '../../runtime/emit/percall.js';
 import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
 import type { MbaOptions } from '../../runtime/emit/mba.js';
 import { selectMergeGroups } from '../../runtime/emit/merge.js';
@@ -24,7 +26,10 @@ import {
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
 import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {
+  AsyncHopPolicy,
   ChaosEngineId,
+  FiberPolicy,
+  PerCallPolicy,
   TamperPolicy,
   VmFunction,
   VmNodeCode,
@@ -100,6 +105,12 @@ export interface RegisterEmitOptions {
   readonly mergedHandlers?: boolean;
   /** Lv.2 `new Function` handler synthesis (`V2-5a`, CSP opt-in). */
   readonly runtimeSynthesis?: boolean;
+  /** Per-call string decode (`V2-5c`). Requires `stringBlinding`. */
+  readonly perCall?: PerCallPolicy;
+  /** Post-await cross-node handoff (`V2-5c`); needs async + mesh. */
+  readonly asyncHops?: AsyncHopPolicy;
+  /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
+  readonly fiber?: FiberPolicy;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -402,6 +413,15 @@ export function emitRegisterRuntime(
     mbaOptions === undefined
       ? buildContext.emitInt32Binary
       : wrapInt32Mba(buildContext.emitInt32Binary, seed);
+  const perCall = options.perCall;
+  if (perCall !== undefined && options.stringBlinding === undefined) {
+    throw new RangeError('emitRegisterRuntime requires stringBlinding for perCall');
+  }
+  const hops =
+    options.asyncHops !== undefined && features.hasAsync && features.hasMesh
+      ? options.asyncHops
+      : undefined;
+  const fiber = options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
 
   const P = fresh();
   const D = fresh();
@@ -466,12 +486,12 @@ export function emitRegisterRuntime(
             features.hasChaos,
             features.hasNodePool,
             options.stringBlinding,
-            false,
+            perCall !== undefined,
           ),
         )
       : blinded === undefined || blinded.table.size === 0
         ? []
-        : namespaceRaw(emitStringBlindSupport(blinded.mode));
+        : namespaceRaw(emitStringBlindSupport(blinded.mode, perCall !== undefined));
   if (features.hasChaos) {
     rawPrelude.push(
       ...namespaceRaw(
@@ -484,6 +504,12 @@ export function emitRegisterRuntime(
   }
   if (synthesis !== undefined) {
     rawPrelude.push(...namespaceRaw(emitSynthesisSupport(synthesis)));
+  }
+  if (perCall !== undefined) {
+    rawPrelude.push(...namespaceRaw(emitPerCallSupport(perCall)));
+  }
+  if (fiber !== undefined) {
+    rawPrelude.push(...namespaceRaw(emitFiberSupport(fiber)));
   }
   const postPrelude: string[] = [];
   if (features.hasNodePool || features.hasIntegrity) {
@@ -599,8 +625,46 @@ export function emitRegisterRuntime(
         ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
         : []),
       ...(features.hasNodePool ? [{ key: 'fid', value: id(mfId) }] : []),
+      ...(hops === undefined
+        ? []
+        : [
+            { key: 'aw', value: lit(0) },
+            { key: 'hc', value: lit(0) },
+            { key: 'vn', value: lit(1) },
+          ]),
+      ...(perCall === undefined
+        ? []
+        : [
+            { key: 'pk', value: lit(0) },
+            { key: 'pl', value: un('void', lit(0)) },
+            { key: 'pn', value: lit(-1) },
+            { key: 'ep', value: un('void', lit(0)) },
+          ]),
       ...extraFrameProps,
     ])),
+    ...(perCall === undefined
+      ? []
+      : [
+          ifStmt(bin('===', prop(rawGlobal('_EP'), 'n'), lit(0)), [
+            expr(assign(prop(rawGlobal('_EP'), 'i'), bin('+', prop(rawGlobal('_EP'), 'i'), lit(1)))),
+            expr(assign(prop(rawGlobal('_EP'), 'q'), lit(0))),
+            expr(assign(prop(prop(rawGlobal('_EP'), 'l'), 'length'), lit(0))),
+          ]),
+          expr(assign(prop(rawGlobal('_EP'), 'n'), bin('+', prop(rawGlobal('_EP'), 'n'), lit(1)))),
+          expr(assign(prop(rawGlobal('_PS'), 'calls'), bin('+', prop(rawGlobal('_PS'), 'calls'), lit(1)))),
+          expr(assign(prop(rawGlobal('_PS'), 'refCount'), prop(rawGlobal('_EP'), 'n'))),
+          expr(assign(
+            prop(id(mfFrame), 'pk'),
+            call(rawGlobal('_km'), [
+              rawGlobal('_EK'),
+              prop(rawGlobal('_EP'), 'i'),
+              id(mfId),
+              prop(rawGlobal('_EP'), 'q'),
+            ]),
+          )),
+          expr(assign(prop(rawGlobal('_EP'), 'q'), bin('+', prop(rawGlobal('_EP'), 'q'), lit(1)))),
+          expr(assign(prop(id(mfFrame), 'ep'), rawGlobal('_EP'))),
+        ]),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
     ret(id(mfFrame)),
   ];
@@ -617,6 +681,7 @@ export function emitRegisterRuntime(
   const drSlots = fresh();
   const drThis = fresh();
   const drPc = fresh();
+  const drFiberLeft = fiber === undefined ? undefined : fresh();
   const drError = fresh();
   const drBid = fresh();
   const drHandler = fresh();
@@ -659,7 +724,12 @@ export function emitRegisterRuntime(
     pc: drPc,
     thisVal: drThis,
   };
-  const readConstHook = composeReadConst(hooks, buildContext.readConst);
+  const readConstHook = composeReadConst(
+    hooks,
+    perCall === undefined
+      ? buildContext.readConst
+      : (frame, indexExpr) => call(rawGlobal('_ck'), [id(frame.frame), indexExpr]),
+  );
   const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
     hooks.flatMap(
       (hook) =>
@@ -702,6 +772,19 @@ export function emitRegisterRuntime(
       buildContext,
     ),
     ...(release === undefined ? {} : { release: release.sym }),
+    ...(perCall === undefined ? {} : { perCall: true }),
+    ...(hops === undefined
+      ? {}
+      : {
+          hops: {
+            budget: hops.budget,
+            seed: hops.seed,
+            allowPrelude: hops.allowPrelude === true,
+          },
+        }),
+    ...(fiber === undefined
+      ? {}
+      : { fiber: { budget: fiber.budget, left: drFiberLeft! } }),
     nodeBeforeSwitch,
     nodeAfterSwitch,
   };
@@ -906,6 +989,9 @@ export function emitRegisterRuntime(
     ...(release === undefined
       ? []
       : [expr(call(id(release.sym), [id(drFrame)]))]),
+    ...(perCall === undefined
+      ? []
+      : [expr(call(rawGlobal('_xl'), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
     ...(features.hasNodePool
       ? [expr(call(rawGlobal('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
@@ -932,6 +1018,9 @@ export function emitRegisterRuntime(
     decl(drSlots, prop(id(drFrame), 'sl'), 'let'),
     decl(drThis, prop(id(drFrame), 'tv'), 'let'),
     decl(drPc, prop(id(drFrame), 'pc'), 'let'),
+    ...(drFiberLeft === undefined
+      ? []
+      : [decl(drFiberLeft, lit(fiber!.budget), 'let')]),
     forInf([
       tryStmt(
         [
@@ -940,7 +1029,12 @@ export function emitRegisterRuntime(
             expr(assign(id(drPt), un('void', lit(0)))),
             throwStmt(id(drThrown)),
           ]),
-          forInf([switchStmt]),
+          forInf([
+            ...(drFiberLeft === undefined
+              ? []
+              : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+            switchStmt,
+          ]),
         ],
         drError,
         [forInf(handlerSearch)],
@@ -951,6 +1045,15 @@ export function emitRegisterRuntime(
   // Async resume plumbing.
   const srCtx = fresh();
   const srR = fresh();
+  const hr = fresh();
+  const hrCtx = fresh();
+  const hrR = fresh();
+  const hrO = fresh();
+  const hrE = fresh();
+  const rel = fresh();
+  const relFs = fresh();
+  const relFrame = fresh();
+  const lastEx = fresh();
   const raCtx = fresh();
   const raR = fresh();
   const raOk = fresh();
@@ -958,6 +1061,7 @@ export function emitRegisterRuntime(
   const raO = fresh();
   const raE = fresh();
   const saCtx = fresh();
+  const saEx = fresh();
   const saId = fresh();
   const saA = fresh();
   const saCells = fresh();
@@ -983,11 +1087,95 @@ export function emitRegisterRuntime(
       : call(id(dr), [id(raCtx), frameObject, object([{ key: 'v', value: withValue }])]);
   };
 
-  const srBody: JsStmt[] = [
+  const relBody: JsStmt[] = [
+    whileStmt(bin('>', prop(id(relFs), 'length'), lit(0)), [
+      decl(relFrame, call(prop(id(relFs), 'pop'), [])),
+      ...(release === undefined
+        ? []
+        : [expr(call(id(release.sym), [id(relFrame)]))]),
+      ...(perCall === undefined
+        ? []
+        : [expr(call(rawGlobal('_xl'), [id(relFrame)]))]),
+      ...(features.hasNodePool
+        ? [expr(call(rawGlobal('_nr'), [
+            prop(id(relFrame), 'fid'),
+            prop(id(relFrame), 'nd'),
+          ]))]
+        : []),
+    ]),
+  ];
+
+  const needsRel =
+    release !== undefined ||
+    perCall !== undefined ||
+    features.hasNodePool ||
+    hops !== undefined;
+  const srBody: JsStmt[] = [];  if (hops !== undefined) {
+    const srH = fresh();
+    srBody.push(ifStmt(prop(id(srR), 'hk'), [
+      decl(
+        srH,
+        fn([], [ret(call(id(hr), [id(srCtx), id(srR)]))], true),
+      ),
+      ifStmt(
+        bin(
+          '&&',
+          bin('===', prop(id(srR), 'mc'), lit(0)),
+          bin('===', un('typeof', global('queueMicrotask')), lit('function')),
+        ),
+        [expr(call(global('queueMicrotask'), [id(srH)]))],
+        [expr(call(prop(call(prop(global('Promise'), 'resolve'), []), 'then'), [id(srH)]))],
+      ),
+      ret(),
+    ]));
+  }
+  srBody.push(
     expr(call(prop(call(prop(global('Promise'), 'resolve'), [prop(id(srR), 'pr')]), 'then'), [
       fn([raV], [ret(call(id(ra), [id(srCtx), id(srR), lit(true), id(raV)]))], true),
       fn([raE], [ret(call(id(ra), [id(srCtx), id(srR), lit(false), id(raE)]))], true),
     ])),
+  );
+
+  const hrBody: JsStmt[] = [
+    ...(features.hasNodePool
+      ? [
+          ifStmt(
+            bin(
+              '!==',
+              prop(prop(prop(id(hrR), 'f'), 'fn'), 'n'),
+              un('void', lit(0)),
+            ),
+            [
+              expr(assign(
+                prop(prop(id(hrR), 'f'), 'c'),
+                call(rawGlobal('_ne'), [
+                  prop(prop(id(hrR), 'f'), 'fid'),
+                  prop(prop(id(hrR), 'f'), 'nd'),
+                ]),
+              )),
+            ],
+          ),
+        ]
+      : []),
+    tryStmt(
+      [
+        decl(hrO, call(id(dr), [
+          id(hrCtx),
+          object([
+            { key: 'fs', value: prop(id(hrR), 'fs') },
+            { key: 'cap', value: prop(id(hrR), 'cap') },
+          ]),
+        ])),
+        ifStmt(bin('===', prop(id(hrO), 'k'), lit(2)), [
+          expr(call(id(sr), [id(hrCtx), prop(id(hrO), 'r')])),
+        ]),
+      ],
+      hrE,
+      [
+        expr(call(id(rel), [prop(id(hrR), 'fs')])),
+        expr(call(prop(prop(id(hrR), 'cap'), 'rj'), [id(hrE)])),
+      ],
+    ),
   ];
 
   const raBody: JsStmt[] = [
@@ -1018,7 +1206,12 @@ export function emitRegisterRuntime(
         ]),
       ],
       raE,
-      [expr(call(prop(prop(id(raR), 'cap'), 'rj'), [id(raE)]))],
+      [
+        ...(needsRel
+          ? [expr(call(id(rel), [prop(id(raR), 'fs')]))]
+          : []),
+        expr(call(prop(prop(id(raR), 'cap'), 'rj'), [id(raE)])),
+      ],
     ),
   ];
 
@@ -1041,32 +1234,38 @@ export function emitRegisterRuntime(
     ])),
     tryStmt(
       [
-        decl(saO, call(id(dr), [
-          id(saCtx),
-          object([
-            {
-              key: 'fs',
-              value: array([
-                call(id(mf), [
-                  id(saId),
-                  id(saA),
-                  lit(-1),
-                  id(saTv),
-                  id(saCells),
-                  un('void', lit(0)),
-                  id(saHm),
-                ]),
+        decl(saEx, object([
+          {
+            key: 'fs',
+            value: array([
+              call(id(mf), [
+                id(saId),
+                id(saA),
+                lit(-1),
+                id(saTv),
+                id(saCells),
+                un('void', lit(0)),
+                id(saHm),
               ]),
-            },
-            { key: 'cap', value: id(saCap) },
-          ]),
+            ]),
+          },
+          { key: 'cap', value: id(saCap) },
         ])),
+        ...(fiber === undefined
+          ? []
+          : [expr(assign(id(lastEx), id(saEx)))]),
+        decl(saO, call(id(dr), [id(saCtx), id(saEx)])),
         ifStmt(bin('===', prop(id(saO), 'k'), lit(2)), [
           expr(call(id(sr), [id(saCtx), prop(id(saO), 'r')])),
         ]),
       ],
       saE,
-      [expr(call(id(saRj), [id(saE)]))],
+      [
+        ...(needsRel
+          ? [expr(call(id(rel), [prop(id(saEx), 'fs')]))]
+          : []),
+        expr(call(id(saRj), [id(saE)])),
+      ],
     ),
     ret(id(saP)),
   ];
@@ -1077,6 +1276,7 @@ export function emitRegisterRuntime(
   const enTv = fresh();
   const enEnv = fresh();
   const enCtx = fresh();
+  const enEx = fresh();
   const enArgs = fresh();
   const entryBody: JsStmt[] = [
     decl(enCtx, object([{ key: 'env', value: id(enEnv) }])),
@@ -1084,48 +1284,80 @@ export function emitRegisterRuntime(
     ifStmt(prop(index(id(P), id(enId)), 'a'), [
       ret(call(id(sa), [id(enCtx), id(enId), id(enArgs), array([]), id(enTv), un('void', lit(0))])),
     ]),
-    ret(
-      prop(
-        call(id(dr), [
-          id(enCtx),
-          object([
-            {
-              key: 'fs',
-              value: array([
-                call(id(mf), [
-                  id(enId),
-                  id(enArgs),
-                  lit(-1),
-                  id(enTv),
-                  array([]),
-                  un('void', lit(0)),
-                  un('void', lit(0)),
-                ]),
-              ]),
-            },
-            { key: 'cap', value: lit(null) },
+    decl(enEx, object([
+      {
+        key: 'fs',
+        value: array([
+          call(id(mf), [
+            id(enId),
+            id(enArgs),
+            lit(-1),
+            id(enTv),
+            array([]),
+            un('void', lit(0)),
+            un('void', lit(0)),
           ]),
         ]),
-        'v',
-      ),
-    ),
+      },
+      { key: 'cap', value: lit(null) },
+    ])),
+    ...(fiber === undefined ? [] : [expr(assign(id(lastEx), id(enEx)))]),
+    ret(prop(call(id(dr), [id(enCtx), id(enEx)]), 'v')),
   ];
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
   const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
   const entryStatements: JsStmt[] =
-    synthesis === undefined
+    synthesis === undefined && perCall === undefined && fiber === undefined
       ? [ret(entryArrow)]
       : (() => {
           const entrySym = fresh();
-          return [
-            decl(entrySym, entryArrow),
-            expr(assign(
+          const statements: JsStmt[] = [decl(entrySym, entryArrow)];
+          if (synthesis !== undefined) {
+            statements.push(expr(assign(
               prop(id(entrySym), 'synthesisMode'),
               fn([], [ret(prop(rawGlobal('_sy'), 'm'))], true),
-            )),
-            ret(id(entrySym)),
-          ];
+            )));
+          }
+          if (perCall !== undefined) {
+            statements.push(expr(assign(
+              prop(id(entrySym), 'perCallStats'),
+              fn([], [
+                ret(object([
+                  { key: 'calls', value: prop(rawGlobal('_PS'), 'calls') },
+                  { key: 'decodes', value: prop(rawGlobal('_PS'), 'decodes') },
+                  { key: 'bytes', value: prop(rawGlobal('_PS'), 'bytes') },
+                  { key: 'refCount', value: prop(rawGlobal('_EP'), 'n') },
+                  { key: 'activeLuts', value: prop(prop(rawGlobal('_EP'), 'l'), 'length') },
+                  { key: 'wipes', value: prop(rawGlobal('_PS'), 'wipes') },
+                ])),
+              ]),
+            )));
+          }
+          if (fiber !== undefined) {
+            const st = fresh();
+            statements.push(expr(assign(
+              prop(id(entrySym), 'fiberStats'),
+              fn([], [
+                decl(st, prop(id(lastEx), 'f')),
+                ret(cond(
+                  id(st),
+                  object([
+                    { key: 'business', value: prop(id(st), 'a') },
+                    { key: 'maintenance', value: prop(id(st), 'm') },
+                    { key: 'decoy', value: prop(id(st), 'd') },
+                  ]),
+                  object([
+                    { key: 'business', value: lit(0) },
+                    { key: 'maintenance', value: lit(0) },
+                    { key: 'decoy', value: lit(0) },
+                  ]),
+                )),
+              ]),
+            )));
+          }
+          statements.push(ret(id(entrySym)));
+          return statements;
         })();
   let outer: readonly JsStmt[] = [
     decl(
@@ -1135,13 +1367,16 @@ export function emitRegisterRuntime(
         : call(rawGlobal('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
     ),
     decl(D, lit(maxDepth)),
+    ...(fiber === undefined ? [] : [decl(lastEx, un('void', lit(0)), 'let')]),
     ...prelude,
     ...session.topStatements(),
     ...(release === undefined ? [] : [release.stmt]),
     ...topLevelInit,
     decl(mf, fn([mfId, mfA, mfRd, mfTv, mfCells, mfCt, mfHm, mfCc], mfBody)),
     decl(dr, fn([drCtx, drEx, drPt], drBody)),
+    ...(needsRel ? [decl(rel, fn([relFs], relBody))] : []),
     decl(sr, fn([srCtx, srR], srBody)),
+    ...(hops === undefined ? [] : [decl(hr, fn([hrCtx, hrR], hrBody))]),
     decl(ra, fn([raCtx, raR, raOk, raV], raBody)),
     decl(sa, fn([saCtx, saId, saA, saCells, saTv, saHm], saBody)),
     ...entryStatements,

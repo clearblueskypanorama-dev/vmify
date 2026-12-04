@@ -34,6 +34,19 @@ export interface NativeArmEnvironment {
   ) => JsExpr;
   /** Core-owned release function for one frame; absent when no hook needs it. */
   readonly release?: SymId;
+  /** Per-call LUT active (`V2-5c`); arms release it before popping a frame. */
+  readonly perCall?: boolean;
+  /** Post-await mesh handoff (`V2-5c`). */
+  readonly hops?: {
+    readonly budget: number;
+    readonly seed: number;
+    readonly allowPrelude: boolean;
+  };
+  /** Fiber slice state (`V2-5c`); `left` lives in the dispatcher. */
+  readonly fiber?: {
+    readonly budget: number;
+    readonly left: SymId;
+  };
   readonly nodeBeforeSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
   readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
 }
@@ -224,6 +237,118 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ),
     )),
   ]);
+  const hopStatements = (
+    target: JsExpr,
+    previous: JsExpr,
+    targetPc: JsExpr,
+  ): readonly JsStmt[] => {
+    if (env.hops === undefined) return [];
+    const frame = id(env.f);
+    const cap = prop(id(env.ex), 'cap');
+    const awaitGate = env.hops.allowPrelude ? lit(true) : prop(frame, 'aw');
+    const targetUnvisited = bin(
+      '===',
+      bin('&', bin('>>>', prop(frame, 'vn'), target), lit(1)),
+      lit(0),
+    );
+    const condition = bin(
+      '&&',
+      bin('!==', cap, lit(null)),
+      bin(
+        '&&',
+        prop(prop(frame, 'fn'), 'a'),
+        bin(
+          '&&',
+          awaitGate,
+          bin(
+            '&&',
+            bin('<', prop(frame, 'hc'), lit(env.hops.budget)),
+            bin(
+              '&&',
+              bin('!==', target, previous),
+              bin('&&', bin('<', target, lit(32)), targetUnvisited),
+            ),
+          ),
+        ),
+      ),
+    );
+    const mark = ifStmt(bin('<', target, lit(32)), [
+      expr(assign(
+        prop(frame, 'vn'),
+        bin(
+          '>>>',
+          bin('|', prop(frame, 'vn'), bin('<<', lit(1), target)),
+          lit(0),
+        ),
+      )),
+    ]);
+    const incrementHop = expr(assign(
+      prop(frame, 'hc'),
+      bin('+', prop(frame, 'hc'), lit(1)),
+    ));
+    const mechanism = bin(
+      '&',
+      bin('+', prop(frame, 'hc'), lit(env.hops.seed)),
+      lit(1),
+    );
+    return [
+      ifStmt(condition, [
+        mark,
+        expr(assign(prop(frame, 'pc'), targetPc)),
+        incrementHop,
+        ret(object([
+          { key: 'k', value: lit(2) },
+          {
+            key: 'r',
+            value: object([
+              { key: 'fs', value: id(env.fs) },
+              { key: 'f', value: frame },
+              { key: 'hk', value: lit(1) },
+              { key: 'mc', value: mechanism },
+              { key: 'cap', value: cap },
+            ]),
+          },
+        ])),
+      ]),
+    ];
+  };
+  const fiberSlice = (node: JsExpr, targetPc: JsExpr): readonly JsStmt[] => {
+    if (env.fiber === undefined) return [];
+    const frame = id(env.f);
+    const slice = expr(assign(
+      id(env.fiber.left),
+      call(rawGlobal('_fs'), [
+        id(env.ex),
+        bin('-', lit(env.fiber.budget), id(env.fiber.left)),
+      ]),
+    ));
+    const due = bin(
+      '&&',
+      un('!', prop(prop(frame, 'fn'), 'a')),
+      bin('<=', id(env.fiber.left), lit(0)),
+    );
+    if (!env.features.hasHandlers) {
+      return [ifStmt(due, [slice])];
+    }
+    const bid = env.fresh();
+    return [
+      ifStmt(due, [
+        decl(bid, call(env.helper('_bi'), [prop(frame, 'fn'), node, targetPc])),
+        ifStmt(
+          bin(
+            '||',
+            bin('===', id(bid), un('void', lit(0))),
+            bin(
+              '===',
+              call(env.helper('_ha'), [prop(frame, 'fn'), node, id(bid)]),
+              un('void', lit(0)),
+            ),
+          ),
+          [slice],
+        ),
+      ]),
+    ];
+  };
   if (env.features.hasMesh) {
     const mesh = new ArmBuilder(env);
     const target = mesh.local();
@@ -283,6 +408,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
+    mesh.push(...fiberSlice(id(target), id(targetPc)));
+    mesh.push(...hopStatements(id(target), id(previous), id(targetPc)));
     add(Op.MESH_JUMP, mesh.build());
   }
   if (env.features.hasChaos) {
@@ -297,6 +424,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     const hop = chaos.local();
     const result = chaos.local();
     const target = chaos.local();
+    const targetPc = chaos.local();
     const node = chaos.local();
     const previous = chaos.local();
     const i = chaos.local();
@@ -351,6 +479,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       id(env.pc),
       bin('%', bin('&', id(route), lit(65535)), prop(id(env.c), 'length')),
     );
+    chaos.declare(targetPc, id(env.pc));
     if (nextCode !== undefined) {
       chaos.push(ifStmt(
         bin('!==', id(target), id(previous)),
@@ -361,6 +490,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     chaos.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
+    chaos.push(...fiberSlice(id(target), id(targetPc)));
+    chaos.push(...hopStatements(id(target), id(previous), id(targetPc)));
     add(Op.CHAOS_JUMP, chaos.build());
   }
   add(Op.JLT, [
@@ -1195,6 +1326,9 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     if (env.release !== undefined) {
       b.push(expr(call(id(env.release), [id(env.f)])));
     }
+    if (env.perCall === true) {
+      b.push(expr(call(rawGlobal('_xl'), [id(env.f)])));
+    }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
     if (features.hasNodePool) {
       b.push(expr(call(rawGlobal('_nr'), [
@@ -1242,6 +1376,9 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     b.push(ifStmt(bin('===', prop(id(env.ex), 'cap'), lit(null)), [
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('await outside async')])),
     ]));
+    if (env.hops !== undefined) {
+      b.assign(prop(id(env.f), 'aw'), lit(1));
+    }
     b.assign(prop(id(env.f), 'pc'), id(rp));
     b.push(ret(object([
       { key: 'k', value: lit(2) },

@@ -76,7 +76,6 @@ const IR_OP_META = {
   GT: { pure: false, int32Closed: false },
   GTE: { pure: false, int32Closed: false },
   IN: { pure: false, int32Closed: false },
-  INSTANCEOF: { pure: false, int32Closed: false },
   NEG: { pure: false, int32Closed: false },
   POS: { pure: false, int32Closed: false },
   NOT: { pure: true, int32Closed: false },
@@ -95,7 +94,6 @@ const IR_OP_META = {
   GET_PROP: { pure: false, int32Closed: false },
   SET_PROP: { pure: false, int32Closed: false },
   DEL_PROP: { pure: false, int32Closed: false },
-  GET_KEYS: { pure: false, int32Closed: false },
 
   GET_THIS: { pure: true, int32Closed: false },
   GET_ARGS: { pure: true, int32Closed: false },
@@ -109,7 +107,6 @@ const IR_OP_META = {
   CALL_ARGS: { pure: false, int32Closed: false },
   NEW_ARGS: { pure: false, int32Closed: false },
   SUPER_CALL_ARGS: { pure: false, int32Closed: false },
-  NEW_TARGET: { pure: true, int32Closed: false },
   MAKE_CLASS: { pure: false, int32Closed: false },
   GET_SUPER: { pure: false, int32Closed: false },
   CALL_SUPER: { pure: false, int32Closed: false },
@@ -145,10 +142,9 @@ export function readSlotsOf(op: IrOp): readonly number[] {
     case 'BIT_NOT':
     case 'TYPEOF':
     case 'VOID':
-    case 'GET_KEYS':
     case 'REQUIRE_OBJECT':
     case 'SET_THIS':
-      return ['src' in op ? op.src : 'initSrc' in op ? op.initSrc : 'cellSlot' in op ? op.cellSlot : op.obj];
+      return ['src' in op ? op.src : 'initSrc' in op ? op.initSrc : op.cellSlot];
     case 'CELL_SET':
       return [op.cellSlot, op.src];
     case 'INC':
@@ -182,8 +178,6 @@ export function readSlotsOf(op: IrOp): readonly number[] {
       return [op.a, op.b];
     case 'IN':
       return [op.key, op.obj];
-    case 'INSTANCEOF':
-      return [op.lhs, op.rhs];
     case 'ARR_NEW':
       return range(op.startSlot, op.count);
     case 'ARR_PUSH':
@@ -233,7 +227,6 @@ export function readSlotsOf(op: IrOp): readonly number[] {
     case 'GET_THIS':
     case 'GET_ARGS':
     case 'MAKE_FUNCTION':
-    case 'NEW_TARGET':
     case 'REST_ARGS':
       return [];
     default:
@@ -275,7 +268,6 @@ export function writeSlotsOf(op: IrOp): readonly number[] {
     case 'GT':
     case 'GTE':
     case 'IN':
-    case 'INSTANCEOF':
     case 'NEG':
     case 'POS':
     case 'NOT':
@@ -286,7 +278,6 @@ export function writeSlotsOf(op: IrOp): readonly number[] {
     case 'ARR_NEW':
     case 'GET_PROP':
     case 'DEL_PROP':
-    case 'GET_KEYS':
     case 'GET_THIS':
     case 'GET_ARGS':
     case 'MAKE_CLOSURE':
@@ -298,7 +289,6 @@ export function writeSlotsOf(op: IrOp): readonly number[] {
     case 'CALL_ARGS':
     case 'NEW_ARGS':
     case 'SUPER_CALL_ARGS':
-    case 'NEW_TARGET':
     case 'MAKE_CLASS':
     case 'GET_SUPER':
     case 'CALL_SUPER':

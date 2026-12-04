@@ -117,13 +117,8 @@ export const OP_ARCHETYPE: Readonly<Record<string, Archetype>> = {
 };
 
 /** `IrOp` variants that have not been lowered to an `OPS` entry yet. */
-export const IR_ONLY_ARCHETYPE: Readonly<
-  Record<'VOID' | 'INSTANCEOF' | 'GET_KEYS' | 'NEW_TARGET', Archetype>
-> = {
+export const IR_ONLY_ARCHETYPE: Readonly<Record<'VOID', Archetype>> = {
   VOID: 'compute',
-  INSTANCEOF: 'data',
-  GET_KEYS: 'data',
-  NEW_TARGET: 'control',
 };
 
 export const TERMINATOR_ARCHETYPE: Readonly<Record<IrTerminator['op'], Archetype>> = {

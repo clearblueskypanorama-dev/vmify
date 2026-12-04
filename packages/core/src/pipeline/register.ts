@@ -4,6 +4,7 @@ import { partitionModule } from '../graph/partition.js';
 import type { MeshModuleGraph } from '../graph/types.js';
 import type { ModuleIR } from '../ir/types.js';
 import type { EntangleCandidate } from '../mesh/entangle.js';
+import { chaosEngineFor } from '../runtime/chaos/registry.js';
 import type { ChaosEngineId } from '../runtime/types.js';
 import { findCompiledEntangleCandidates } from './entangle.js';
 import {
@@ -101,7 +102,9 @@ function collectRemoveOps(
 ): ReadonlyMap<number, ReadonlyMap<number, ReadonlySet<number>>> {
   const byFunction = new Map<number, Map<number, Set<number>>>();
   for (const assignment of assignments ?? []) {
-    if (assignment.engines[assignment.engines.length - 1] !== 4) continue;
+    const lastEngine = assignment.engines[assignment.engines.length - 1];
+    if (lastEngine === undefined) continue;
+    if (chaosEngineFor(lastEngine)?.capabilities.supportsEntanglement !== true) continue;
     const candidate = candidates.get(assignment.fnId)?.get(assignment.blockId);
     if (candidate === undefined) continue;
     let byBlock = byFunction.get(assignment.fnId);

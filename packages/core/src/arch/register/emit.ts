@@ -211,13 +211,6 @@ export function emitRegisterOp(
     case 'OBJECT_REST':
       assembler.objectRest(op.dst, op.src, op.exclusions);
       return;
-    // Dead IR: lowering never produces these and the ISA has no opcode for
-    // them. Rejecting them explicitly keeps the switch exhaustive instead of
-    // letting a `default` hide the gap (`docs/IR.md` §4.20).
-    case 'INSTANCEOF':
-    case 'GET_KEYS':
-    case 'NEW_TARGET':
-      throw new UnsupportedIrError(op.op, fnId, blockId);
     default: {
       const unhandled = op satisfies never;
       throw new UnsupportedIrError(

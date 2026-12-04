@@ -495,12 +495,6 @@ function execOp(ctx: OracleContext, frame: Frame, op: IrOp): void {
       slots[op.dst] = Reflect.has(slots[op.obj] as object, asPropertyKey(slots[op.key]));
       return;
     }
-    case 'INSTANCEOF': {
-      const rhs = slots[op.rhs];
-      if (typeof rhs !== 'function') throw new TypeError('Right-hand side of instanceof is not callable');
-      slots[op.dst] = (slots[op.lhs] as object) instanceof rhs;
-      return;
-    }
     case 'NEG':
       slots[op.dst] = -(slots[op.src] as number);
       return;
@@ -587,9 +581,6 @@ function execOp(ctx: OracleContext, frame: Frame, op: IrOp): void {
       slots[op.dst] = deleted;
       return;
     }
-    case 'GET_KEYS':
-      slots[op.dst] = Object.keys(Object(slots[op.obj]) as object);
-      return;
     case 'GET_THIS':
       slots[op.dst] = frame.thisVal;
       return;
@@ -694,9 +685,6 @@ function execOp(ctx: OracleContext, frame: Frame, op: IrOp): void {
       );
       return;
     }
-    case 'NEW_TARGET':
-      slots[op.dst] = frame.constructTarget;
-      return;
     case 'MAKE_CLASS': {
       const parent = slots[op.parent];
       if (parent !== null && !isVmClass(parent)) {

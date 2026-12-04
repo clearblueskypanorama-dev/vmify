@@ -44,7 +44,6 @@ export type IrOp =
   | { op: 'GT'; dst: number; a: number; b: number }
   | { op: 'GTE'; dst: number; a: number; b: number }
   | { op: 'IN'; dst: number; key: number; obj: number }
-  | { op: 'INSTANCEOF'; dst: number; lhs: number; rhs: number }
   | { op: 'NEG'; dst: number; src: number }
   | { op: 'POS'; dst: number; src: number }
   | { op: 'NOT'; dst: number; src: number }
@@ -63,7 +62,6 @@ export type IrOp =
   | { op: 'GET_PROP'; dst: number; obj: number; key: number }
   | { op: 'SET_PROP'; obj: number; key: number; val: number }
   | { op: 'DEL_PROP'; dst: number; obj: number; key: number }
-  | { op: 'GET_KEYS'; dst: number; obj: number }
   // 3.4 Functions, Calls, Context
   | { op: 'GET_THIS'; dst: number }
   | { op: 'GET_ARGS'; dst: number }
@@ -84,7 +82,6 @@ export type IrOp =
   | { op: 'CALL_ARGS'; dst: number; callee: number; thisVal: number; args: number }
   | { op: 'NEW_ARGS'; dst: number; ctor: number; args: number }
   | { op: 'SUPER_CALL_ARGS'; dst: number; args: number }
-  | { op: 'NEW_TARGET'; dst: number }
   | { op: 'MAKE_CLASS'; dst: number; ctor: number; parent: number; nameConstIdx: number }
   | { op: 'GET_SUPER'; dst: number; key: number }
   | { op: 'CALL_SUPER'; dst: number; key: number; argCount: number; argStartSlot: number }

@@ -280,7 +280,6 @@ function buildPlan(
       const attached =
         options.attachHijacks === true &&
         last &&
-        engine === 4 &&
         plugin.capabilities.supportsEntanglement &&
         hijackedOps !== undefined;
       const synthesized = plugin.synthesize({
@@ -310,8 +309,8 @@ function buildPlan(
     const entangles =
       candidate !== undefined &&
       hijackedOps !== undefined &&
-      lastEngine === 4 &&
-      (chaosEngineFor(4)?.capabilities.supportsEntanglement ?? false);
+      lastEngine !== undefined &&
+      (chaosEngineFor(lastEngine)?.capabilities.supportsEntanglement ?? false);
     const removeOps = entangles
       ? candidate.opIndices.map((opIndex, index) => ({
           blockId: site.globalBlockId,

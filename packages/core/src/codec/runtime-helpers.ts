@@ -438,7 +438,15 @@ export function buildNumericHelpers(fresh: (hint?: string) => SymId): RuntimeHel
   };
 }
 
-export function buildGlobalHelpers(fresh: (hint?: string) => SymId): RuntimeHelperBuild {
+export interface GlobalHelperDeps {
+  /** Selective `env` bridge: writes to captured `const` throw like strict code. */
+  readonly envBridge?: boolean;
+}
+
+export function buildGlobalHelpers(
+  fresh: (hint?: string) => SymId,
+  deps: GlobalHelperDeps = {},
+): RuntimeHelperBuild {
   const has = fresh('has');
   const lg = fresh('lg');
   const sg = fresh('sg');
@@ -448,6 +456,10 @@ export function buildGlobalHelpers(fresh: (hint?: string) => SymId): RuntimeHelp
   const v = fresh('v');
   const st = fresh('st');
   const hasEnv = (): JsExpr => bin('&&', prop(id(ctx), 'env'), call(prop(id(has), 'call'), [prop(id(ctx), 'env'), id(n)]));
+  const envWrite =
+    deps.envBridge === true
+      ? throwStmt(newExpr(global('TypeError'), [lit('Assignment to constant variable.')]))
+      : null;
 
   return {
     symbols: { _has: has, _lg: lg, _sg: sg, _tg: tg },
@@ -463,8 +475,19 @@ export function buildGlobalHelpers(fresh: (hint?: string) => SymId): RuntimeHelp
       decl(sg, fn([ctx, n, v, st], [
         ifStmt(hasEnv(), [
           ifStmt(
-            bin('&&', un('!', call(prop(global('Reflect'), 'set'), [prop(id(ctx), 'env'), id(n), id(v)])), id(st)),
-            [throwStmt(newExpr(global('TypeError'), [lit('Cannot assign to read only property')]))],
+            envWrite === null
+              ? bin(
+                  '&&',
+                  un('!', call(prop(global('Reflect'), 'set'), [prop(id(ctx), 'env'), id(n), id(v)])),
+                  id(st),
+                )
+              : un('!', call(prop(global('Reflect'), 'set'), [prop(id(ctx), 'env'), id(n), id(v)])),
+            [
+              envWrite ??
+                throwStmt(
+                  newExpr(global('TypeError'), [lit('Cannot assign to read only property')]),
+                ),
+            ],
           ),
           ret(),
         ]),

@@ -30,6 +30,8 @@ import { parseArmBody } from './legacy-arms.js';
 export interface RegisterEmitOptions {
   readonly runtimeFnName?: string;
   readonly maxCallDepth?: number;
+  /** Selective `env` bridge; strict writes throw `Assignment to constant variable.` */
+  readonly envBridge?: boolean;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -185,36 +187,23 @@ function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void 
     features.hasEngines
   ) {
     throw new RangeError(
-      'V2-3b-1 emits single-node logical programs only; mesh/chaos/pool/integrity/engines are V2-3b-2',
+      'the register runtime emits single-node logical programs only; mesh/chaos/pool/integrity/engines arrive with V2-4',
     );
   }
   if (program.superops !== undefined && program.superops.length > 0) {
-    throw new RangeError('V2-3b-1 does not emit dynamic superop handlers yet');
+    throw new RangeError('the register runtime does not emit dynamic superop handlers yet');
   }
   for (const entry of program.functions) {
     if (entry.physical === true) {
-      throw new RangeError('V2-3b-1 expects logical opcodes');
+      throw new RangeError('the register runtime expects logical opcodes');
     }
     if (entry.nodes !== undefined && entry.nodes.length > 0) {
-      throw new RangeError('V2-3b-1 does not emit mesh functions yet');
+      throw new RangeError('the register runtime does not emit mesh functions yet');
     }
     if (entry.chaos !== undefined && entry.chaos.length > 0) {
-      throw new RangeError('V2-3b-1 does not emit chaos edges yet');
+      throw new RangeError('the register runtime does not emit chaos edges yet');
     }
   }
-}
-
-function mergeHelpers(...builds: readonly RuntimeHelperBuild[]): {
-  readonly symbols: Map<string, SymId>;
-  readonly stmts: JsStmt[];
-} {
-  const symbols = new Map<string, SymId>();
-  const stmts: JsStmt[] = [];
-  for (const build of builds) {
-    for (const [name, sym] of Object.entries(build.symbols)) symbols.set(name, sym);
-    stmts.push(...build.stmts);
-  }
-  return { symbols, stmts };
 }
 
 /** Emits the standalone runtime source for one compiled single-node program. */
@@ -239,15 +228,15 @@ export function emitRegisterRuntime(
   const ra = fresh();
   const sa = fresh();
 
-  const tdz = buildTdzHelper(fresh);
-  const closures = buildClosureHelpers(fresh, { P, mf, dr, sa });
-  const args = buildArgsHelpers(fresh);
-  const numeric = buildNumericHelpers(fresh);
-  const globals = buildGlobalHelpers(fresh);
-  const handlers = buildHandlerHelpers(fresh);
-  const classes = buildClassHelpers(fresh);
-  const prelude = mergeHelpers(tdz, closures, args, numeric, globals, handlers, classes);
-
+  const helperGroups: readonly RuntimeHelperBuild[] = [
+    buildTdzHelper(fresh),
+    buildClosureHelpers(fresh, { P, mf, dr, sa }),
+    buildArgsHelpers(fresh),
+    buildNumericHelpers(fresh),
+    buildGlobalHelpers(fresh, { envBridge: options.envBridge === true }),
+    buildHandlerHelpers(fresh),
+    buildClassHelpers(fresh),
+  ];
   const helperMap = new Map<string, SymId>([
     ['_P', P],
     ['_D', D],
@@ -256,8 +245,12 @@ export function emitRegisterRuntime(
     ['_sr', sr],
     ['_ra', ra],
     ['_sa', sa],
-    ...prelude.symbols,
   ]);
+  for (const build of helperGroups) {
+    for (const [name, sym] of Object.entries(build.symbols)) {
+      helperMap.set(name, sym);
+    }
+  }
 
   // `_mf` builds a frame from a function table entry.
   const mfId = fresh();
@@ -356,13 +349,26 @@ export function emitRegisterRuntime(
     ['ex', drEx],
     ['enter', drEnter],
   ]);
+  // Tree-shaking: only the helper groups an emitted arm (or the dispatcher's
+  // catch path) actually names are printed. Every name still resolves through
+  // `bridge`, so an arm can reference any helper without shifting symbols.
+  const neededHelpers = new Set<string>(['_bi', '_ha']);
   const arms = buildOpcodeArmMap(features);
   const cases = [...arms.entries()]
     .filter(([opcode]) => used.has(opcode))
     .map(([opcode, body]) => ({
       tests: [lit(opcode)],
-      body: [...parseArmBody(body, bridge, fresh), breakStmt],
+      body: [
+        ...parseArmBody(body, bridge, fresh, (name) => {
+          neededHelpers.add(name);
+        }),
+        breakStmt,
+      ],
     }));
+  const includedHelpers = helperGroups.filter((build) =>
+    Object.keys(build.symbols).some((name) => neededHelpers.has(name)),
+  );
+  const prelude = includedHelpers.flatMap((build) => build.stmts);
 
   const badOp = throwStmt(
     newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
@@ -607,7 +613,7 @@ export function emitRegisterRuntime(
   const outer: JsStmt[] = [
     decl(P, array(program.functions.map(functionExpr))),
     decl(D, lit(maxDepth)),
-    ...prelude.stmts,
+    ...prelude,
     decl(mf, fn([mfId, mfA, mfRd, mfTv, mfCells, mfCt, mfHm, mfCc], mfBody)),
     decl(dr, fn([drCtx, drEx, drPt], drBody)),
     decl(sr, fn([srCtx, srR], srBody)),

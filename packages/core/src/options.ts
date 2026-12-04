@@ -11,10 +11,11 @@ export interface ObfuscateOptions {
   /**
    * Compilation preset. Default: 'balanced'.
    *
-   * `fast` keeps the Phase 1 unified register engine and literal bytecode.
-   * `balanced`/`hardened` compile the M2.2 mesh: archetype nodes, per-node
-   * engines, `π_k` slot permutations and the `INV-C1` digest chain. `hardened`
-   * additionally defaults `preserveMetadata` to `false` and allows more nodes.
+   * `fast` compiles a single logical node onto the v2 register runtime with
+   * literal bytecode. `balanced`/`hardened` compile the M2.2 mesh: archetype
+   * nodes, per-node engines, `π_k` slot permutations and the `INV-C1` digest
+   * chain. `hardened` additionally defaults `preserveMetadata` to `false` and
+   * allows more nodes.
    */
   preset?: ObfuscatePreset;
   /** Compilation scope: 'selective' ("use vmify" / selector) or 'full' file. Default: 'selective'. */
@@ -32,8 +33,9 @@ export interface ObfuscateOptions {
   /** Maximum virtual call stack depth (>= measured native recursion limit; default: 12000). */
   maxCallDepth?: number;
   /**
-   * Upper bound on logical mesh nodes. `fast` allows 1..2 (and stays on the
-   * unified engine), `balanced` 1..16 (default 3), `hardened` 1..32 (default 4).
+   * Upper bound on logical mesh nodes. `fast` allows 1..2 for compatibility but
+   * always builds the single-node recipe; `balanced` 1..16 (default 3) and
+   * `hardened` 1..32 (default 4).
    */
   nodeCount?: number;
   /** Preserve fn.name and fn.length on native stubs. */
@@ -155,6 +157,7 @@ export interface ObfuscateResult {
     mode: CompileMode;
     seed: number;
     packaging: Packaging;
+    pipelineVersion: 'legacy' | 'v2';
     virtualizedFunctions: string[];
     /** Fully merged profile that produced this output (`M3.0`). */
     profile: MeshProfile;

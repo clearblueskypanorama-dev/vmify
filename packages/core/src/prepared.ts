@@ -1,4 +1,6 @@
 import { parseSync } from 'oxc-parser';
+import { compileRegisterModule } from './arch/register/compiler.js';
+import { emitRegisterRuntime } from './arch/register/emitter.js';
 import { compileMeshModule, compileModule } from './backends/register.js';
 import {
   pickFreshIdentifier,
@@ -6,6 +8,7 @@ import {
   STUB_LOCAL_RESERVED,
   TOP_LEVEL_RUNTIME_BINDINGS,
 } from './frontend/selector.js';
+import { partitionModule } from './graph/partition.js';
 import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
@@ -15,6 +18,7 @@ import { remapProgramOpcodes } from './isa/remap.js';
 import { validateProgram } from './isa/validate.js';
 import { deriveSubSeed, normalizeSeed } from './mutation/seed.js';
 import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
+import { v2PipelineRecipe, type PipelineVersion } from './pipeline/presets.js';
 import {
   assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
@@ -375,6 +379,7 @@ function buildStub(
 
 function emitRuntime(
   program: VmProgram,
+  pipelineVersion: PipelineVersion,
   runtimeFnName: string,
   maxCallDepth: number,
   seed: number,
@@ -385,6 +390,13 @@ function emitRuntime(
   maps?: readonly EngineMaps[],
   chaosPlans?: ReadonlyMap<number, unknown>,
 ): string {
+  if (pipelineVersion === 'v2') {
+    return emitRegisterRuntime(program, {
+      runtimeFnName,
+      maxCallDepth,
+      ...(envBridge ? { envBridge: true } : {}),
+    });
+  }
   const sealed = profile.seal ? sealProgramNodes(program) : program;
   const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
   const packed =
@@ -457,10 +469,15 @@ function remapForEmission(program: VmProgram, seed: number, profile: MeshProfile
   return { program: remapProgramOpcodes(program, maps), analysis, maps };
 }
 
+interface PresetCompilation {
+  readonly program: VmProgram;
+  readonly pipelineVersion: PipelineVersion;
+}
+
 /**
- * `fast` keeps the Phase 1 unified engine so its bytes and speed stay stable.
- * `balanced`/`hardened` enable the M2.2 mesh: archetype nodes, per-node
- * engines, `π_k` and the `INV-C1` digest chain.
+ * `V2-3b-2` moves `fast` onto the v2 graph → register compiler pipeline. The
+ * mesh presets stay on the v1 mesh compiler until `V2-4`/`V2-5`. The recipe
+ * decides only the build; `mesh/profile.ts` still decides the features.
  */
 function compileForPreset(
   module: ModuleIR,
@@ -468,28 +485,46 @@ function compileForPreset(
   seed: number,
   nodeCount: number | undefined,
   profile: MeshProfile,
+  packaging: Packaging,
   chaosPlans?: ReadonlyMap<number, unknown>,
-): VmProgram {
+): PresetCompilation {
+  const recipe = v2PipelineRecipe(preset, packaging);
+  if (recipe !== undefined) {
+    assertNodeCount(preset, nodeCount);
+    const graph = partitionModule(module, { seed, nodeCount: recipe.nodeCount });
+    const compiled = compileRegisterModule(graph, {
+      seed,
+      fuse: recipe.fuse,
+      dynamicSuperops: recipe.dynamicSuperops,
+    });
+    return { program: compiled.program, pipelineVersion: recipe.version };
+  }
   if (preset === 'fast') {
     assertNodeCount(preset, nodeCount);
-    return compileModule(module, { fuse: true });
+    return {
+      program: compileModule(module, { fuse: true }),
+      pipelineVersion: 'legacy',
+    };
   }
-  return compileMeshModule(module, {
-    fuse: true,
-    archetypes: true,
-    nodeCount: resolveNodeCount(preset, nodeCount),
-    engines: profile.engines,
-    pi: profile.pi,
-    integrity: profile.integrity,
-    chaos: profile.chaos.enabled,
-    chaosMaxHops: profile.chaos.maxHops,
-    chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
-    chaosBudgetBytes: profile.chaos.budgetBytes,
-    boundaryEntanglement: profile.chaos.boundaryEntanglement,
-    dynamicSuperops: profile.dynamicSuperops,
-    ...(chaosPlans === undefined ? {} : { chaosPlans }),
-    seed,
-  });
+  return {
+    program: compileMeshModule(module, {
+      fuse: true,
+      archetypes: true,
+      nodeCount: resolveNodeCount(preset, nodeCount),
+      engines: profile.engines,
+      pi: profile.pi,
+      integrity: profile.integrity,
+      chaos: profile.chaos.enabled,
+      chaosMaxHops: profile.chaos.maxHops,
+      chaosEngines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+      chaosBudgetBytes: profile.chaos.budgetBytes,
+      boundaryEntanglement: profile.chaos.boundaryEntanglement,
+      dynamicSuperops: profile.dynamicSuperops,
+      ...(chaosPlans === undefined ? {} : { chaosPlans }),
+      seed,
+    }),
+    pipelineVersion: 'legacy',
+  };
 }
 
 function maxNodeCount(preset: ObfuscatePreset): number {
@@ -545,20 +580,24 @@ export function synthesizeFromIR(
     seed,
     profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
   );
+  const requestedPipeline: PipelineVersion =
+    v2PipelineRecipe(preset, packaging) === undefined ? 'legacy' : 'v2';
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
-    const program = compileForPreset(
+    const compilation = compileForPreset(
       module,
       preset,
       seed,
       options.nodeCount,
       profile,
+      packaging,
       chaosPlans,
     );
-    const emission = remapForEmission(program, seed, profile);
+    const emission = remapForEmission(compilation.program, seed, profile);
     const runtimeCode = emitRuntime(
       emission.program,
+      compilation.pipelineVersion,
       runtimeFnName,
       prepared.maxCallDepth,
       seed,
@@ -576,6 +615,7 @@ export function synthesizeFromIR(
         mode: prepared.mode,
         seed,
         packaging,
+        pipelineVersion: compilation.pipelineVersion,
         virtualizedFunctions: module.functions.map((fn) => fn.name),
         profile,
       },
@@ -590,6 +630,7 @@ export function synthesizeFromIR(
         mode: prepared.mode,
         seed,
         packaging,
+        pipelineVersion: requestedPipeline,
         virtualizedFunctions: [],
         profile,
       },
@@ -599,14 +640,16 @@ export function synthesizeFromIR(
   // One shared module: target and nested function ids are already unique, so
   // dynamic superops no longer need to be disabled on the selective path.
   const module = restoreModuleIR(prepared.module);
-  const program = compileForPreset(
+  const compilation = compileForPreset(
     module,
     preset,
     seed,
     options.nodeCount,
     profile,
+    packaging,
     chaosPlans,
   );
+  const program = compilation.program;
   const issues = validateProgram(program);
   if (issues.length > 0) {
     const first = issues[0]!;
@@ -617,6 +660,7 @@ export function synthesizeFromIR(
   const emission = remapForEmission(program, seed, profile);
   const runtimeCode = emitRuntime(
     emission.program,
+    compilation.pipelineVersion,
     runtimeFnName,
     prepared.maxCallDepth,
     seed,
@@ -653,6 +697,7 @@ export function synthesizeFromIR(
       mode: prepared.mode,
       seed,
       packaging,
+      pipelineVersion: compilation.pipelineVersion,
       virtualizedFunctions: prepared.targets.map((target) => target.name || '<anonymous>'),
       profile,
     },

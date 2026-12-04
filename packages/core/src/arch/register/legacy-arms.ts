@@ -122,6 +122,7 @@ class Converter {
   constructor(
     private readonly helpers: ReadonlyMap<string, SymId>,
     private readonly fresh: () => SymId,
+    private readonly onHelper?: (name: string) => void,
   ) {}
 
   private declare(name: string): SymId {
@@ -135,7 +136,10 @@ class Converter {
     const local = this.locals.get(name);
     if (local !== undefined) return { kind: 'id', sym: local };
     const helper = this.helpers.get(name);
-    if (helper !== undefined) return { kind: 'id', sym: helper };
+    if (helper !== undefined) {
+      this.onHelper?.(name);
+      return { kind: 'id', sym: helper };
+    }
     if (name.startsWith('_')) return unsupported(`unmapped runtime helper ${name}`);
     return { kind: 'global', name };
   }
@@ -413,6 +417,7 @@ export function parseArmBody(
   body: string,
   helpers: ReadonlyMap<string, SymId>,
   fresh: () => SymId,
+  onHelper?: (name: string) => void,
 ): readonly JsStmt[] {
   const source = `function __arm() { while (true) { ${body} } }`;
   const parsed = parseSync('arm.js', source, {
@@ -431,7 +436,7 @@ export function parseArmBody(
   if (whileNode === undefined) return unsupported('empty arm wrapper');
   const whileBody = asNode(whileNode.body);
   if (whileBody === undefined) return unsupported('empty arm body');
-  const converter = new Converter(helpers, fresh);
+  const converter = new Converter(helpers, fresh, onHelper);
   return asNodes(whileBody.body).flatMap((statement) => converter.statement(statement));
 }
 

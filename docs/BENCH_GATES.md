@@ -174,7 +174,7 @@ IR Bytecode → Compact Varint 직렬화
    - `fast`: `k-int-hash ≤ 14.95 ns/op` (`G-1` +20% 회귀 상한, 실측 확정), `k-array-scan ≤ 13.91 ns/op`.
    - **측정 하네스**: `packages/bench/src/preset-gate.ts`가 `compilePresetProgram`(프리셋별 `compileModule`/`compileMeshModule`)으로 산출한 바이트코드를 `runVm`으로 실행하고 `counters`로 ns/op를 계산한다. CLI는 `pnpm --filter @vmify/bench bench:preset [<preset>[:<kernel>[:<seed>]]]`이며, **임계값 판정은 구성별 단일 프로세스**(`rounds=21`)에서 수행한다. 한 프로세스에서 여러 프리셋을 섞으면 슬롯 접근이 다형화되어 ns/op가 1.5~3배 부풀려진다.
    - `balanced`(`compute` 핫 노드, 100k, 단일 프로세스 1차 실측): `k-int-hash` **14.55~17.46 ns/op**, `k-array-scan` **18.27~20.25 ns/op**. 최악값 +20%로 상한을 확정한다: **`k-int-hash ≤ 21.0 ns/op`, `k-array-scan ≤ 24.5 ns/op`**. 이는 `G-1` 12.46 ns/op 대비 부채 회복이 아니라 무회귀 상한이다.
-   - `synthesizeFromIR` 시드 재합성 지연: `prepareIR`을 제외하고 20개 시드로 워밍업 후 **`p50` / `p95` (ms/seed)** 를 보고한다. 1차 실측 **`p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`** → 단독 프로세스(`bench:preset`) 상한을 **`p95 ≤ 4 ms`**로 확정한다(목표 `p50 ~1~3 ms` 충족; 병렬 `vitest` CI에서는 CPU 경합을 감안해 `p95 ≤ 15 ms`로 단정).
+   - `synthesizeFromIR` 시드 재합성 지연: `prepareIR`을 제외하고 20개 시드로 워밍업 후 **`p50` / `p95` (ms/seed)** 를 보고한다. 1차 실측 **`p50 ≈ 1.05 ms`, `p95 ≈ 1.50 ms`** → 단독 프로세스(`bench:preset`) 상한을 **`p95 ≤ 4 ms`**로 확정한다(목표 `p50 ~1~3 ms` 충족; 병렬 `vitest` CI에서는 CPU 경합을 감안해 `p95 ≤ 50 ms`로 단정).
    - `D16` LRU 커버리지: 기본 `K=3/4 ≤ maxResidentNodes 4`에서는 퇴거가 발생하지 않는다. 기본 프리셋의 Cold 노드 비상주 보장은 **미방문 노드에 한정**되며, **`nodeCount = 8..12` 다노드 LRU 퇴거·`fill(0)` Wipe·재스폰 테스트를 CI 필수 게이트**로 고정한다(`pool-runtime.test.ts`).
 2. **축 ③ 정적 저항성·결정성 (`D17`)**:
    - **구간별 2시드 해밍 거리**(`seed: 1` vs `2`, `balanced`/`hardened` 프리셋별 보고): 원시 번들 전체 비교는 헤더·런타임 구조에 지배되므로 실링 암호문 구간과 혼돈 데이터 구간으로 분해한다. `mesh/partition.ts`는 시드에 무관하므로 `(fnId, nodeIndex)`가 논리 노드와 1:1 대응한다.

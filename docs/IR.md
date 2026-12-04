@@ -708,11 +708,11 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.22 `fast` v2 end-to-end (`V2-3b-2`)
 
-> **상태**: 구현 완료(2026-12-04). `fast` literal 출력이 v2 그래프 → register 컴파일러 → JsAst 이미터 경로로 이동했다. `balanced`/`hardened`는 `V2-4d`/`V2-5` 컷오버까지, `packed`는 `V2-4c`까지 v1 경로를 유지한다.
+> **상태**: 구현 완료(2026-12-04, `V2-4d-3`에서 `balanced` 컷오버). `fast` literal과 `balanced` literal/packed가 v2 그래프 → register 컴파일러 → JsAst 이미터 경로를 쓴다. `hardened`는 `V2-5`까지 v1 경로를 유지한다.
 
 1. **`pipeline/presets.ts`**: 빌드 방식만 결정하는 선언형 레시피다. `mesh/profile.ts`가 기능을 정하고 이 표가 파이프라인을 정한다.
    - `fast` 레시피: `nodeCount: 1`, 정적 `fuse: true`, `dynamicSuperops: false`. 병합 핸들러·MBA·seal·chaos는 `mesh/profile.ts`가 `fast`에서 이미 꺼 두므로 레시피가 다시 선언하지 않는다.
-   - `v2PipelineRecipe(preset, packaging)`는 `fast` + `literal`에서만 레시피를 돌려준다. `packed` 페이로드는 `V2-4c`까지 v1 코덱에 남는다.
+   - `v2PipelineRecipe(preset, packaging)`는 `fast` + `literal`, `balanced` + `literal|packed`에서 레시피를 돌려준다. `hardened`는 `V2-5`까지 `undefined`다.
    - `PIPELINE_VERSION`은 컷오버 롤백 스위치다. `1`이면 모든 요청이 v1 경로로 돌아간다.
    - `fast`의 `nodeCount` 옵션은 범위 검사만 하고 레시피가 항상 1을 쓴다. 공개 동작을 바꾸지 않기 위한 호환 처리다.
 2. **`prepared.ts` 배선**
@@ -746,7 +746,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 
 ### 4.24 mesh 디스패처·slot permutation (`V2-4b`)
 
-> **상태**: 구현 완료(2026-12-04). 내부 파이프라인 옵션으로 다중 노드와 `π_k`를 켤 수 있다. ISA permutation·packed는 `V2-4c`에서 추가됐고, 공개 프리셋 컷오버는 여전히 `V2-4d`다.
+> **상태**: 구현 완료(2026-12-04). 다중 노드와 `π_k`를 내부 옵션과 `balanced` 공개 레시피 모두에서 사용한다. ISA permutation·packed는 `V2-4c`에서 추가됐다.
 
 1. **그래프 레이아웃 정본**: `graph/partition.ts`가 노드마다 `slotLayout`을 만들고, 시드는 `layout:<fnId>:<nodeId>`다. v2 컴파일러는 이 배열을 `π_k`로 사용한다. 같은 함수라도 노드마다 레이아웃이 다를 수 있으므로 전이 시 `_mv`가 필요하다.
 2. **`arch/register/compiler.ts`**: `slotPermutation`이 켜지면 `permuteCode(code, π_k, superops)`를 적용하고 `VmNodeCode.permutation`에 기록한다.
@@ -761,7 +761,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - `MESH_JUMP`는 대상 노드의 `c/k`로 커서를 바꾸고, 필요하면 `_mv`로 슬롯을 재매핑한 뒤 `pc`를 옮긴다.
    - 예외 unwind가 다른 노드의 catch로 가면 전환·재매핑 후 그 노드의 `catchSlot`에 예외를 기록한다.
    - `onNodeBeforeSwitch`/`onNodeAfterSwitch` 훅은 전환 전후에 실행된다.
-5. **경계**: `nodeCount`/`slotPermutation`은 `pipeline/register.ts`의 내부 옵션이다. `fast` 레시피는 nodeCount 1, π off를 유지하므로 공개 출력은 변하지 않는다.
+5. **경계**: `nodeCount`/`slotPermutation`은 러너 옵션이고, `balanced` 공개 레시피가 이를 켠다. `fast` 레시피는 nodeCount 1, π off를 유지한다.
 6. **검증**: `register-mesh`가 nodeCount 3 + π ON + dynamic superop으로 루프·try/catch·finally·클로저·클래스 차분을 수행한다. 노드별 permutation·`MESH_JUMP` 사용, cross-node catch의 `_mv` 재매핑, 노드 전환 훅, 시드 결정론도 함께 검사한다.
 
 ### 4.25 ISA permutation·key blinding·packed (`V2-4c`)
@@ -775,7 +775,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - arm 순서는 `deriveSubSeed(seed, 'arm-order:<engine>')`로 섞어 물리 id 분포가 고정 패턴이 되지 않게 한다.
 3. **literal key blinding**: 문자열 상수는 `buildBlindedStringTable`의 마스크로 `_bs(base64, mask)`로 방출한다. `_bs`는 v1 literal 디코더와 같은 UTF-16/WTF-8 해석을 쓴다.
 4. **packed**: 이미터가 `PackedProgram`을 받으면 v1과 같은 `_u(payload, key)` 디코더를 codec 경계에서 방출하고 `_P`를 그 결과로 만든다. 함수/노드/`π`/핸들러/엔진 플래그는 wire v5 그대로이며, dynamic superop spec은 wire에 싣지 않고 컴파일 결과에서 유지한다.
-5. **경계**: 공개 `v2PipelineRecipe`는 여전히 `fast` literal만 v2로 보낸다. `balanced` 기본값인 packed와 ISA permutation은 내부 러너 옵션으로 검증되며, 공개 컷오버는 `V2-4d-3`이다. v2 seal/integrity는 `V2-4d-2`에서 지원한다.
+5. **경계**: `V2-4c` 시점에는 공개 레시피가 `fast` literal만 v2였다. `V2-4d-3`에서 `balanced` literal/packed 컷오버가 완료됐다.
 6. **검증**: `register-isa`가 논리 VM·물리 VM·방출 런타임을 비교하고, literal blinded와 packed를 루프·클로저·클래스·문자열/예외 코퍼스에서 차분한다. 평문 미노출, 물리 opcode 변경, 시드 결정론도 검사한다.
 
 ### 4.26 chaos canopy (`V2-4d-1`)
@@ -807,6 +807,20 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - async resume은 `_ne`로 노드 코드를 재획득한 뒤 재개한다.
 4. **raw helper namespace**: `_u`, `_bs`, `_ch`, `_V`, `_vf`, `_na`, `_nr`, `_ne` 같은 codec helper는 `_$` 접두사로 방출한다. JsAst 심볼 아레나가 생성하는 `_V` 같은 이름과 충돌하지 않게 하기 위해서다. `_P`는 alias로 연결한다.
 5. **검증**: `register-hardening`이 sealed literal/packed, 반복 호출 pin 균형, cross-node catch의 pool 전이, passive/degrade tamper를 검사한다. `v2-hotfix`와 `pool-runtime`의 기존 계약은 v1 경로에서 계속 유지된다.
+
+### 4.28 `balanced` 공개 컷오버 (`V2-4d-3`)
+
+> **상태**: 구현 완료(2026-12-04). `balanced` literal/packed가 v2 파이프라인으로 이동했다. `hardened`는 `V2-5`까지 v1이다.
+
+1. **`pipeline/presets.ts`**: 레시피가 `nodeCount`·`slotPermutation`·`engines`·`chaos`를 함께 결정한다.
+   - `fast`: nodeCount 1, π/engine/chaos off, literal만 v2.
+   - `balanced`: 기본 nodeCount 3, π·engine·chaos·dynamic superop on, literal과 packed 모두 v2.
+   - `hardened`: 레시피 없음 → v1.
+2. **`prepared.ts`**: `balanced` 요청의 `nodeCount`를 존중하고, recipe 기능과 profile override를 교집합으로 적용한다.
+   - chaos가 켜져 있으면 `chaosCanopyPlugin`을 artifact 단계에 넣는다.
+   - profile의 `seal/integrity/pi/engines`가 꺼지면 해당 빌드 기능도 함께 꺼진다.
+3. **출력 기준선**: `fast` literal golden과 v1 `packed` golden은 그대로다. `balanced`는 v2 결정론·크기 예산·G-3 리포트로 판정하며, 기존 v1 바이트 고정은 폐기한다.
+4. **검증**: `preset-mesh`가 `balanced/literal|packed` 코퍼스를 실행하고, `selective`가 balanced를 v2로 표시한다. `size-gate`, `obfuscate`, `prepared`, `v2-hotfix`, `register-*`가 회귀를 막는다. `bench:m4` 리포트를 재생성해 크기 상한을 확인한다.
 
 ---
 

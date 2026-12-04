@@ -114,10 +114,12 @@ describe('ir/spec (V2-1)', () => {
     expect(sawClosure).toBe(true);
   });
 
-  it('marks the reserved IR-only ops and never lowers them', () => {
-    expect(IR_OPS.INSTANCEOF.pure).toBe(false);
-    expect(IR_OPS.GET_KEYS.pure).toBe(false);
-    expect(IR_OPS.NEW_TARGET.pure).toBe(true);
+  it('keeps only VOID as an IR-only op and never lowers the removed ops', () => {
+    expect(Object.prototype.hasOwnProperty.call(IR_OPS, 'VOID')).toBe(true);
+    for (const removed of ['INSTANCEOF', 'GET_KEYS', 'NEW_TARGET']) {
+      expect(Object.prototype.hasOwnProperty.call(IR_OPS, removed)).toBe(false);
+      expect(IR_OP_META_NAMES as readonly string[]).not.toContain(removed);
+    }
     const module = lowerFixture();
     const seen = new Set<string>();
     for (const fn of module.functions) {
@@ -125,9 +127,10 @@ describe('ir/spec (V2-1)', () => {
         for (const op of block.ops) seen.add(op.op);
       }
     }
-    expect(seen.has('INSTANCEOF')).toBe(false);
-    expect(seen.has('GET_KEYS')).toBe(false);
-    expect(seen.has('NEW_TARGET')).toBe(false);
+    expect(seen.has('VOID')).toBe(false);
+    for (const removed of ['INSTANCEOF', 'GET_KEYS', 'NEW_TARGET']) {
+      expect(seen.has(removed)).toBe(false);
+    }
   });
 
   it('keeps Int32 closure limited to integer arithmetic', () => {

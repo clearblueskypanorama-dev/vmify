@@ -35,7 +35,7 @@ describe('archetype partition (M2.2 / IR.md §4.8)', () => {
   });
 
   it('covers all IrOp-only variants', () => {
-    expect(IR_ONLY_KEYS.sort()).toEqual(['GET_KEYS', 'INSTANCEOF', 'NEW_TARGET', 'VOID']);
+    expect(IR_ONLY_KEYS.sort()).toEqual(['VOID']);
     for (const name of IR_ONLY_KEYS) {
       expect(OP_ARCHETYPE[name], `${name} must not also be a real opcode`).toBeUndefined();
       expect(IR_ONLY_ARCHETYPE[name]).toBeDefined();
@@ -57,12 +57,12 @@ describe('archetype partition (M2.2 / IR.md §4.8)', () => {
     }
   });
 
-  it('keeps the documented 94-way disjoint split', () => {
+  it('keeps the documented 91-way disjoint split', () => {
     const opCounts = countByArchetype(OP_ARCHETYPE);
     expect(opCounts).toEqual({ compute: 44, data: 11, control: 28, async: 0 });
 
     const irOnlyCounts = countByArchetype(IR_ONLY_ARCHETYPE);
-    expect(irOnlyCounts).toEqual({ compute: 1, data: 2, control: 1, async: 0 });
+    expect(irOnlyCounts).toEqual({ compute: 1, data: 0, control: 0, async: 0 });
 
     const terminatorCounts = countByArchetype(TERMINATOR_ARCHETYPE);
     expect(terminatorCounts).toEqual({ compute: 2, data: 0, control: 4, async: 1 });
@@ -71,7 +71,7 @@ describe('archetype partition (M2.2 / IR.md §4.8)', () => {
       Object.keys(OP_ARCHETYPE).length +
       Object.keys(IR_ONLY_ARCHETYPE).length +
       Object.keys(TERMINATOR_ARCHETYPE).length;
-    expect(total).toBe(94);
+    expect(total).toBe(91);
   });
 
   it('only uses declared archetypes', () => {

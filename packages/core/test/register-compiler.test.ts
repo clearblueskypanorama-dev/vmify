@@ -1,7 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { compileRegisterModule } from '../src/arch/register/compiler.js';
-import { UnsupportedIrError } from '../src/arch/register/emit.js';
+import { emitRegisterOp, UnsupportedIrError } from '../src/arch/register/emit.js';
 import {
   validateRegisterNode,
   validateRegisterProgram,
@@ -9,7 +9,8 @@ import {
 import { partitionModule } from '../src/graph/partition.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
-import type { ModuleIR } from '../src/ir/types.js';
+import type { IrOp, ModuleIR } from '../src/ir/types.js';
+import type { Assembler } from '../src/runtime/encode.js';
 
 const SEED = 3;
 
@@ -155,38 +156,10 @@ describe('register compiler (V2-3a)', () => {
     expect(issues.some((issue) => issue.code === 'slot_out_of_range')).toBe(true);
   });
 
-  it('rejects the dead IR ops the ISA has no opcode for', () => {
-    const module: ModuleIR = {
-      sourceType: 'module',
-      strict: true,
-      constants: [],
-      functions: [
-        {
-          id: 0,
-          name: 'dead',
-          strict: true,
-          isAsync: false,
-          isArrow: false,
-          usesArguments: false,
-          isMappedArguments: false,
-          paramCount: 0,
-          totalParams: 0,
-          localCount: 1,
-          capturedCells: [],
-          blocks: [
-            {
-              id: 0,
-              loopDepth: 0,
-              isHotLoop: false,
-              ops: [{ op: 'GET_KEYS', dst: 0, obj: 0 }],
-              terminator: { op: 'RET', valSlot: 0 },
-            },
-          ],
-          exceptions: [],
-        },
-      ],
-    };
-    const graph = partitionModule(module, { seed: SEED, nodeCount: 1 });
-    expect(() => compileRegisterModule(graph, { seed: SEED })).toThrow(UnsupportedIrError);
+  it('rejects an IR op the register ISA cannot encode', () => {
+    const op = { op: 'MOV_FUTURE', dst: 0, src: 0 } as unknown as IrOp;
+    expect(() =>
+      emitRegisterOp({} as Assembler, { constants: [] }, 0, 0, true, op),
+    ).toThrow(UnsupportedIrError);
   });
 });

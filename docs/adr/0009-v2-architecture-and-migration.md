@@ -1,6 +1,6 @@
 # ADR-0009: v2 아키텍처 — Canonical IR 오라클, 이종 ISA 플러그인, 위생적 JsAst, 개방형 FeaturePlugin
 
-- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7a`·`V2-7b`·`V2-7c-1`·`V2-7c-2a`·`V2-7c-2b-1`~`V2-7c-2b-6`·`V2-7c-3a`·`V2-7c-3b` 완료)
+- **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7` 완료)
 - **날짜**: 2026-12-04
 - **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
@@ -143,10 +143,10 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-6a` | Phase E8a | `fast` packed v2, support emitter 이동 | packed 결정론·크기 예산, 단일 recipe (`V2-6a` 구현 완료) |
 | `V2-6b` | Phase E8b | bench/export 전환, opt-in counters | emitted v2 하네스, `bench:m4` 재통과 (`V2-6b` 구현 완료) |
 | `V2-6c` | Phase E8c | v1 compiler/emitter/VM 삭제, test reference 전환 | v1 import 0, oracle/emitted 배치 green (`V2-6c` 구현 완료) |
-| `V2-7` | Phase E9 | v2 마감 정리 | `V2-7a`~`c-2b-1` 완료, 나머지 feature·`c-3` 대기 |
+| `V2-7` | Phase E9 | v2 마감 정리 | `V2-7a`~`c` 완료, `V2-8` 대기 |
 | `V2-7a` | Phase E9a | capability 기반 entanglement, dead IR 제거 | engine 하드코딩 0, IR 91-way (`V2-7a` 구현 완료) |
 | `V2-7b` | Phase E9b | 공유 마이크로 헬퍼, FNV-1a 1회 방출 | fast golden 불변, balanced/hardened 크기 감소 (`V2-7b` 구현 완료) |
-| `V2-7c` | Phase E9c | 수직 플러그인, 문자열 템플릿 제거 | `V2-7c-1`~`c-2b-1` 완료 |
+| `V2-7c` | Phase E9c | 수직 플러그인, 문자열 템플릿 제거 | `V2-7c-1`~`c-3`, chaos arm raw 예외 (`V2-7c` 완료) |
 | `V2-7c-1` | Phase E9c-1 | `features/` 레이아웃, `emitRuntimeSupport` | 동작 불변, 배치 green (`V2-7c-1` 구현 완료) |
 | `V2-7c-2a` | Phase E9c-2a | fiber support JsAst 전환 | helper map/tree-shaking, `fiber.ts` 삭제 (`V2-7c-2a` 구현 완료) |
 | `V2-7c-2b-1` | Phase E9c-2b-1 | runtime synthesis JsAst 전환 | synthesized/fallback-static 패리티 (`V2-7c-2b-1` 구현 완료) |
@@ -157,6 +157,7 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 | `V2-7c-2b-6` | Phase E9c-2b-6 | chaos support 플러그인 소유 | `emitRawRuntimeSupport`, arm은 raw 유지 (`V2-7c-2b-6` 구현 완료) |
 | `V2-7c-3a` | Phase E9c-3a | selective stub emitter JsAst 이동 | named fn/rest/reserve 지원 (`V2-7c-3a` 구현 완료) |
 | `V2-7c-3b` | Phase E9c-3b | `runtime/features.ts` → `ProgramFeatures` | 파생 뷰로 통합, 파일 삭제 (`V2-7c-3b` 구현 완료) |
+| `V2-7c-4` | Phase E9c-4 | fast golden·G-4 기준선 확정 | fast 불변, balanced/hardened 확정 (`V2-7c-4` 구현 완료) |
 | `V2-8` | Phase F | 동적 프리셋, 두 번째 아키텍처 파일럿 | 이종 ISA 리전 혼용 패리티 |
 
 각 마일스톤은 문서 커밋 → 코드·테스트 커밋 순서를 따른다. `balanced` 기본값이 `packed`이므로 packed 이관은 `V2-4c`, 공개 컷오버는 `V2-4d`에서 한 번만 수행한다.

@@ -1025,6 +1025,15 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
 2. **역할 축소**: helper 의존성은 이미터의 `neededHelpers`가 추적하므로, 이 값 객체는 프로그램이 실제로 포함한 구조(메쉬·카오스·sealed 노드·digest 등)만 나타낸다.
 3. **검증**: `register-*`, `prepared`, `selective`, `env-bridge`, `obfuscate`, `pack`, `preset-mesh`, `v2-hotfix` 167개 green.
 
+### 4.48 `V2-7c` 마감 기준선 (`V2-7c-4`)
+
+> **상태**: 구현 완료(2026-12-05). fast golden은 불변이고 balanced/hardened G-4 기준선을 확정했다.
+
+1. **fast**: literal/packed SHA-256 그대로. `size-gate` 5개 통과.
+2. **G-4**: min+gzip `fast` 3,163 / `balanced` 8,564 / `hardened` 11,838. per-call `decodes 1,002`, `bytes 12,036`, `refCount 0`, `activeLuts 0`.
+3. **남은 예외**: 카오스 엔진 arm 본문은 hot-loop 최적화 코드라 raw로 유지한다.
+4. **검증**: `npx tsc -b` clean, 핵심 배치 167개, chaos 배치 71개, `size-gate` 5개, `bench:m4` `summary.ok = true`.
+
 ---
 
 ## 5. `VmBackend` 플러그인 인터페이스 계약

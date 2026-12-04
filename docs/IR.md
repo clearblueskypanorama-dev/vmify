@@ -586,7 +586,7 @@ Phase 1 백엔드는 함수당 단일 코드 버퍼·단일 `pc` 공간을 전�
    - **사이트 계약**: `IRPass`는 핫 블록 안의 순수 32비트 ALU 2~3개 연속 구간만 마이닝하고, 중간 `dst` 1회 읽기·점프 타깃/핸들러/terminator 불포함·정적 슈퍼오퍼(`ROTL`/`XOR_USHR`/`ADD_JMP`) 및 납치 후보와의 비중첩을 강제한다. 최대 8개 스펙을 동일 op 체인끼리 재사용하며, 사이트는 `(blockId, 원본 op index)`로 식별한다. pass B는 테이블을 재사용하고 `removeOps` 인덱스만 재기준화하며, 불일치 시 pass A로 폴백한다.
    - **핸들러 수준 경량 MBA (`hardened`)**: `ADD_I32`/`SUB_I32`/`BIT_XOR` 32비트 정수 핸들러로 한정(`ADD_ANY` 미적용, `BigInt`/`-0`/`NaN` 무영향). 선형 MBA 항등식 풀에서 시드로 변형을 골라 방출하고, 경계값 + 1,000쌍으로 비트 일치를 고정한다. `runVm`은 정규 시맨틱을 유지한다.
    - **콜드 패스 다기능 병합 핸들러 (`hardened`)**: `enc_e`의 엄격한 전단사를 유지한 채 `data`/`control` 콜드 opcode 중 같은 피연산자 시그니처 2~3개의 고유 물리 `case` 라벨을 **fallthrough 공유 본문**(`case P_A: case P_B: { const _p = c[pc]; ... }`)으로 병합한다(`compute` 핫 루프 제외). 병합 그룹은 시드로 결정론적으로 고른다.
-   - **`G-3` 검증 게이트**: standalone JS 벤치(`measureStandalonePreset`/`measureStandalonePair`; CI는 명령 수 감소·체크섬 일치, 벽시계 개선은 커밋 리포트로 판정), 3-노드 AST 슁글 가중 Jaccard(전체 `≤0.97`, 디스패처 `≤0.98`), 바이너리 섀넌 엔트로피(`≥ 7.0 bits/byte`), `packages/bench` 격리 `webcrack`/`synchrony` 리포트(CI 제외)를 [BENCH_GATES.md](./BENCH_GATES.md) §3.6·§4에서 판정한다.
+   - **`G-3` 검증 게이트**: standalone JS 벤치(`measureStandalonePreset`/`measureStandalonePair`; CI는 명령 수 감소·체크섬 일치, 벽시계 개선은 커밋 리포트로 판정), 3-노드 AST 슁글 가중 Jaccard(전체 `≤0.97`, 디스패처 `≤0.98`), 바이너리 섀넌 엔트로피(`≥ 7.0 bits/byte`), `packages/bench` 격리 `webcrack` 리포트(CI 제외)를 [BENCH_GATES.md](./BENCH_GATES.md) §3.6·§4에서 판정한다.
 
 ---
 

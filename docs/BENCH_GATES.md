@@ -208,7 +208,7 @@ IR Bytecode → Compact Varint 직렬화
    - `bench:preset hardened`로 스택 활성/비활성의 `k-int-hash`/`k-array-scan`을 별도 프로세스에서 측정한다. 속도 상한은 1차 실측 후 M2.5와 같은 방식으로 확정하며, 그 전에는 보고값으로 둔다.
    - 데이터 노드가 실제로 생성되는 **스택 강제 픽스처**(객체·배열 접근 위주 블록 + compute/control 노드)를 추가해 엔진 4 존재를 CI 필수로 단정한다.
 
-### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`·`M3.1` 구현 완료, `M3.2`~`M3.3` 미착수)
+### 3.6 Phase 3 (`G-3`) 다형성 메쉬 · 혼돈 수풀 v2 · AI 저항성 게이트 (`M3.0`~`M3.3`, `D24`~`D31` 설계 확정 — `M3.0`~`M3.2` 구현 완료, `M3.3` 미착수)
 
 1. **`M3.0` 무회귀 구조화 게이트**:
    - `ChaosEngineRegistry` + 4단계 `MeshPipeline` + `MeshProfileOverride` 이관 후 기존 전체 스위트(35개 파일, 실행 테스트 922건 기준) 100% 통과, `fast` literal·packed golden SHA-256 완전 불변, 등록된 모든 혼돈 엔진에 대한 자동 `runVm`↔standalone 패리티 하네스 통과.

@@ -35,12 +35,10 @@ describe('M2.5 G-2 gates', () => {
     expect(roundTripCode).toBe(code);
   });
 
-  it('keeps plaintext static property key exposure within the Phase 2 baseline (D17)', () => {
+  it('hides plaintext static property keys via M3.1 key blinding (D17 -> M3.1)', () => {
     const hot = measureKeyExposure(HOT_SOURCE);
     expect(hot.keys).toEqual(['__vmify_hot', 'imul', 'length']);
-    for (const key of hot.exposed) {
-      expect(KEY_EXPOSURE_BASELINES.hot).toContain(key);
-    }
+    expect(hot.exposed).toEqual([]);
 
     const structured = measureKeyExposure(KEY_EXPOSURE_FIXTURE);
     expect(structured.keys).toEqual([
@@ -53,7 +51,10 @@ describe('M2.5 G-2 gates', () => {
       'weight',
     ]);
     expect(structured.keys).not.toContain('not-a-property-key');
-    expect(structured.exposed.length).toBeGreaterThan(0);
+    // Every user property key is blinded; only the runtime _Cls helper's own
+    // "constructor" descriptor name may appear in the emitted runtime source.
+    const exposedUserKeys = structured.exposed.filter((key) => key !== 'constructor');
+    expect(exposedUserKeys).toEqual([]);
     for (const key of structured.exposed) {
       expect(KEY_EXPOSURE_BASELINES.structured).toContain(key);
     }

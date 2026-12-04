@@ -50,18 +50,38 @@ export function emitPingPongArm(): readonly string[] {
   ];
 }
 
+export function emitCombinatorSpinePrelude(): readonly string[] {
+  return ['  const _cH = new Int32Array(4096), _cP = new Int32Array(512);'];
+}
+
 export function emitCombinatorSpineArm(): readonly string[] {
   return [
-    '      const n = pg.length < 2 ? 0 : (pg[0] | (pg[1] << 8));',
-    '      let h = 2166136261, pc = 2;',
-    '      for (let t = 0; t < n && pc < pg.length; t++) {',
-    '        const tag = pg[pc++]; let i = 0, j = 0;',
-    '        if (tag < 4) i = pg[pc++] | 0;',
-    '        if (tag === 2) j = pg[pc++] | 0;',
-    '        h = Math.imul((h ^ ((((tag << 24) | (i << 16) | (j << 8) | (t & 255)) >>> 0))) >>> 0, 16777619) >>> 0;',
-    '        if (tag === 0) { if (i + 1 < o.length) { const v = o[i]; o[i] = o[i + 1]; o[i + 1] = v; } }',
-    '        else if (tag === 1) { if (i + 2 < o.length) { const v = o[i]; o[i] = o[i + 2]; o[i + 2] = v; } }',
-    '        else if (tag === 2) { if (i < o.length && j < o.length) { const v = o[i]; o[i] = o[j]; o[j] = v; } }',
+    '      let hp = 0, sp = 0, pc = 2;',
+    '      while (pc < pg.length) {',
+    '        const t = pg[pc++];',
+    '        if (t <= 5) { if (sp < 512) _cP[sp++] = -(t + 1); }',
+    '        else if (t === 6 || t === 7) { if (pc + 2 > pg.length) break; const i = pg[pc++], j = pg[pc++]; if (sp < 512) _cP[sp++] = -(16 + (((t - 6) << 16) | (i << 8) | j)); }',
+    '        else if (t === 8) { if (sp < 2 || hp >= 2048) break; const a = _cP[--sp], f = _cP[--sp], id = hp++; _cH[id << 1] = f; _cH[(id << 1) | 1] = a; _cP[sp++] = id; }',
+    '        else break;',
+    '      }',
+    '      let h = 2166136261;',
+    '      if (sp > 0) {',
+    '        let cur = _cP[sp - 1], st = 0;',
+    '        sp = 0;',
+    '        const lim = Math.min(pg.length < 2 ? 0 : (pg[0] | (pg[1] << 8)), 4096);',
+    '        while (st < lim) {',
+    '          while (cur >= 0 && cur < hp && sp < 512) { _cP[sp++] = cur; cur = _cH[cur << 1]; }',
+    '          if (cur === -6 || cur >= 0) break;',
+    '          st++;',
+    '          h = Math.imul((h ^ (((-cur) << 12) ^ st)) >>> 0, 16777619) >>> 0;',
+    '          if (cur === -1) { if (sp < 1) break; cur = _cH[(_cP[--sp] << 1) | 1]; }',
+    '          else if (cur === -2) { if (sp < 2) break; const x = _cH[(_cP[sp - 1] << 1) | 1]; sp -= 2; cur = x; }',
+    '          else if (cur === -3) { if (sp < 3 || hp + 2 > 2048) break; const f = _cH[(_cP[sp - 1] << 1) | 1], g = _cH[(_cP[sp - 2] << 1) | 1], r = _cP[sp - 3], x = _cH[(r << 1) | 1], n1 = hp++, n2 = hp++; _cH[n1 << 1] = f; _cH[(n1 << 1) | 1] = x; _cH[n2 << 1] = g; _cH[(n2 << 1) | 1] = x; _cH[r << 1] = n1; _cH[(r << 1) | 1] = n2; sp -= 3; cur = r; }',
+    '          else if (cur === -4) { if (sp < 3 || hp + 1 > 2048) break; const f = _cH[(_cP[sp - 1] << 1) | 1], g = _cH[(_cP[sp - 2] << 1) | 1], r = _cP[sp - 3], x = _cH[(r << 1) | 1], n1 = hp++; _cH[n1 << 1] = g; _cH[(n1 << 1) | 1] = x; _cH[r << 1] = f; _cH[(r << 1) | 1] = n1; sp -= 3; cur = r; }',
+    '          else if (cur === -5) { if (sp < 3 || hp + 1 > 2048) break; const f = _cH[(_cP[sp - 1] << 1) | 1], g = _cH[(_cP[sp - 2] << 1) | 1], r = _cP[sp - 3], x = _cH[(r << 1) | 1], n1 = hp++; _cH[n1 << 1] = f; _cH[(n1 << 1) | 1] = x; _cH[r << 1] = n1; _cH[(r << 1) | 1] = g; sp -= 3; cur = r; }',
+    '          else if (cur <= -16) { if (sp < 1) break; const d = -cur - 16, op = d >>> 16, i = (d >>> 8) & 255, j = d & 255; if (op === 0 && i < o.length && j < o.length) { const v = o[i]; o[i] = o[j]; o[j] = v; } cur = _cH[(_cP[--sp] << 1) | 1]; }',
+    '          else break;',
+    '        }',
     '      }',
     '      return { s: o, o: (h ^ s0) >>> 0 };',
   ];

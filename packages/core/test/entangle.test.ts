@@ -7,6 +7,7 @@ import type { BasicBlock, FunctionIR, ModuleIR } from '../src/ir/types.js';
 import { Op, instructionSize } from '../src/isa/spec.js';
 import { findEntangleCandidates } from '../src/mesh/entangle.js';
 import { packProgram } from '../src/pack/index.js';
+import { runInvertibleDag } from '../src/runtime/chaos/invertible.js';
 import { buildChaosPlans } from '../src/runtime/chaos/plans.js';
 import { spineStepEnd } from '../src/runtime/chaos/spine.js';
 import { emitStandaloneRuntime } from '../src/runtime/emit.js';
@@ -202,7 +203,7 @@ describe('Kerckhoffs Judo two-pass assembly (M3.2c)', () => {
     expect(runVm(entangled.program, 0, [], { chaosPlans: entangled.plans })).toBe(12);
     expect(countOps(entangled.program, Op.ADD_I32)).toBe(0);
     const hop = firstHop(entangled.program);
-    expect(hop.prog.length).toBe(spineStepEnd(hop.prog, 10) + 2 + 7);
+    expect(hop.prog.length).toBe(spineStepEnd(hop.prog, 10) + 6 + 7);
   });
 
   it('reproduces bytes deterministically', () => {
@@ -214,7 +215,7 @@ describe('Kerckhoffs Judo two-pass assembly (M3.2c)', () => {
     expect(runVm(entangled.program, 0, [], { chaosPlans: entangled.plans })).toBe(12);
     expect(entangled.program.functions[0]!.nodes![0]!.permutation).toBeDefined();
     const hop = firstHop(entangled.program);
-    expect(hop.prog.length).toBe(spineStepEnd(hop.prog, 10) + 2 + 7);
+    expect(hop.prog.length).toBe(spineStepEnd(hop.prog, 10) + 6 + 7);
   });
 
   it('falls back to pass A without double-applying the op', () => {
@@ -265,5 +266,117 @@ describe('Kerckhoffs Judo two-pass assembly (M3.2c)', () => {
     const packedRun = new Function(`${packed}\nreturn __run;`)() as typeof literalRun;
     expect(literalRun(0, [], undefined, {})).toBe(12);
     expect(packedRun(0, [], undefined, {})).toBe(12);
+  });
+
+  it('commits pass B in multi-function modules that contain CALL_DIRECT to fnId >= 1', () => {
+    const caller: FunctionIR = {
+      id: 0,
+      name: 'caller',
+      strict: true,
+      isAsync: false,
+      isArrow: false,
+      usesArguments: false,
+      isMappedArguments: false,
+      paramCount: 0,
+      totalParams: 0,
+      localCount: 4,
+      capturedCells: [],
+      blocks: [
+        {
+          id: 0,
+          loopDepth: 0,
+          isHotLoop: false,
+          ops: [
+            { op: 'CONST', dst: 0, constIdx: 0 },
+            { op: 'CALL_DIRECT', dst: 1, fnId: 1, argStartSlot: 0, argCount: 1 },
+            { op: 'ADD_I32', dst: 2, a: 1, b: 0 },
+          ],
+          terminator: { op: 'JMP', targetBlock: 1 },
+        },
+        {
+          id: 1,
+          loopDepth: 0,
+          isHotLoop: false,
+          ops: [],
+          terminator: { op: 'RET', valSlot: 2 },
+        },
+      ],
+      exceptions: [],
+    };
+    const helper: FunctionIR = {
+      id: 1,
+      name: 'helper',
+      strict: true,
+      isAsync: false,
+      isArrow: false,
+      usesArguments: false,
+      isMappedArguments: false,
+      paramCount: 1,
+      totalParams: 1,
+      localCount: 2,
+      capturedCells: [],
+      blocks: [
+        {
+          id: 0,
+          loopDepth: 0,
+          isHotLoop: false,
+          ops: [{ op: 'ADD_I32', dst: 1, a: 0, b: 0 }],
+          terminator: { op: 'RET', valSlot: 1 },
+        },
+      ],
+      exceptions: [],
+    };
+    const mod: ModuleIR = {
+      sourceType: 'module',
+      strict: true,
+      constants: [{ kind: 'number', value: 5 }],
+      functions: [caller, helper],
+    };
+    const plans = buildChaosPlans(SEED);
+    const program = compileMeshModule(mod, {
+      nodeCount: 2,
+      classify: (block: BasicBlock) => (block.id === 0 ? 0 : 1),
+      pi: true,
+      chaos: true,
+      chaosMaxHops: 1,
+      chaosPlan: [4],
+      chaosPlans: plans,
+      boundaryEntanglement: true,
+      integrity: false,
+      seed: SEED,
+    });
+    // Caller's ADD_I32 was hijacked into engine 4 (only helper's ADD_I32 remains).
+    expect(countOps(program, Op.ADD_I32)).toBe(1);
+    expect(runVm(program, 0, [], { chaosPlans: plans })).toBe(15);
+  });
+
+  it('corrupts the hijacked business result when expectedMask does not match DagPlan m32 and guards out-of-bounds dst', () => {
+    const entangled = compileEntangled();
+    const hop = firstHop(entangled.program);
+    const tailStart = spineStepEnd(hop.prog, 10);
+    // Flip a bit in expectedMask (bytes tailStart + 2..5) without altering route ticket.
+    const badMaskProg = new Uint8Array(hop.prog);
+    badMaskProg[tailStart + 2] = badMaskProg[tailStart + 2]! ^ 1;
+    const tamperedMask: VmProgram = {
+      functions: entangled.program.functions.map((fn) => ({
+        ...fn,
+        chaos: fn.chaos!.map((edge) => ({
+          hops: edge.hops.map((h) => ({ ...h, prog: badMaskProg })),
+        })),
+      })),
+    };
+    expect(runVm(tamperedMask, 0, [], { chaosPlans: entangled.plans })).toBe(12 ^ 1);
+
+    // Tampered dst >= o.length must not expand an Array SlotFile.
+    const badDstProg = new Uint8Array(hop.prog);
+    badDstProg[tailStart + 7] = 0xff;
+    badDstProg[tailStart + 8] = 0xff;
+    const ran = runInvertibleDag([5, 7, 0, 0], 0, badDstProg, entangled.plans.get(4));
+    expect(ran.slots.length).toBe(4);
+    const emitted = emitStandaloneRuntime(entangled.program, {
+      runtimeFnName: '__run',
+      chaosPlans: entangled.plans,
+    });
+    expect(emitted).toContain('if (d >= o.length) continue;');
   });
 });

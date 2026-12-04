@@ -91,11 +91,15 @@ export function emitStandaloneRuntime(
 
   const lines: string[] = [];
   lines.push(`const ${fnName} = (() => {`);
-  const blinded =
+  const blindedTable =
     options.stringBlinding !== undefined && options.packed === undefined
+      ? buildBlindedStringTable(program, options.seed ?? 0)
+      : undefined;
+  const blinded =
+    blindedTable !== undefined && blindedTable.size > 0
       ? {
-          table: buildBlindedStringTable(program, options.seed ?? 0),
-          mode: options.stringBlinding,
+          table: blindedTable,
+          mode: options.stringBlinding!,
         }
       : undefined;
   if (blinded !== undefined) lines.push(...emitStringBlindSupport(blinded.mode));

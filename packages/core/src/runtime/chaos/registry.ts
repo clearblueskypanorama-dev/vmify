@@ -7,6 +7,7 @@ import type {
 import {
   emitBraidArm,
   emitCombinatorSpineArm,
+  emitCombinatorSpinePrelude,
   emitMapQueueArm,
   emitMapQueuePrelude,
   emitPingPongArm,
@@ -182,6 +183,7 @@ for (const plugin of [
     allowFirstHop: true,
     allowMultiHop: true,
     fallbackTo: 0,
+    emitPrelude: emitCombinatorSpinePrelude,
     emitArm: emitCombinatorSpineArm,
   }),
 ]) {

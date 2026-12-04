@@ -36,6 +36,8 @@ export interface ValidationIssue {
 export interface ValidateOptions {
   /** Structural checks only; skip the definitely-assigned slot dataflow. */
   skipDataflow?: boolean;
+  /** Total function count of the owning program when validating a single function in isolation. */
+  functionCount?: number;
 }
 
 interface DecodedInstruction {
@@ -95,7 +97,8 @@ export function validateProgram(
       }
       const decoded = decode(view.code, fnId, issues);
       if (decoded === undefined) continue;
-      checkOperands(program, fn, fnId, view, decoded, issues);
+      const functionCount = options.functionCount ?? program.functions.length;
+      checkOperands(functionCount, fn, fnId, view, decoded, issues);
       checkHandlers(fn, fnId, view, decoded, issues);
       checkFallThrough(fnId, decoded, issues);
       // A mesh node's entry state comes from another node, so local definite
@@ -262,7 +265,7 @@ function decode(
 }
 
 function checkOperands(
-  program: VmProgram,
+  functionCount: number,
   fn: VmFunction,
   fnId: number,
   view: CodeView,
@@ -310,12 +313,12 @@ function checkOperands(
       const callee = view.code[instruction.pc + 2]!;
       const argCount = view.code[instruction.pc + 3]!;
       const argStart = view.code[instruction.pc + 4]!;
-      if (callee >= program.functions.length) {
+      if (callee >= functionCount) {
         issues.push({
           fnId,
           pc: instruction.pc,
           code: 'call_target_out_of_range',
-          message: `callee ${String(callee)} >= functions ${String(program.functions.length)}`,
+          message: `callee ${String(callee)} >= functions ${String(functionCount)}`,
         });
       }
       if (argStart + argCount > fn.slotCount) {

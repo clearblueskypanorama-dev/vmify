@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_REDUCTION_STEPS,
   encodeCombinatorSpine,
+  reduceCombinatorGraph,
   runCombinatorSpine,
 } from '../src/runtime/chaos/combinator.js';
 import { runChaosHop, synthesizeChaosHop } from '../src/runtime/chaos/index.js';
@@ -146,5 +147,22 @@ describe('CombinatorSpine prototype gate (M3.2a)', () => {
     expect(arm).not.toContain('Array');
     expect(arm).not.toContain('Map');
     expect(arm).not.toContain('.slice(');
+  });
+
+  it('performs genuine SKI+C/B graph reductions and halts within bounds up to N=256', () => {
+    const from = shuffle(256, 97);
+    const to = shuffle(256, 131);
+    const target = 0x00020010;
+    const salt = 0x1357;
+    const hop = synthesizeChaosHop(3, 256, from, to, target, salt, 23);
+    const reduced = reduceCombinatorGraph(hop.prog);
+    expect(reduced.halted).toBe(true);
+    expect(reduced.steps).toBeGreaterThan(250);
+    expect(reduced.steps).toBeLessThanOrEqual(MAX_REDUCTION_STEPS);
+    expect(reduced.heapUsed).toBeGreaterThan(250);
+    const slots = slotsOf('int', 256);
+    const result = runChaosHop(3, slots, hop.ticket, salt, hop.prog);
+    expect(result.out32).toBe(target);
+    expect(result.slots).toEqual(remapSlots(slots, from, to));
   });
 });

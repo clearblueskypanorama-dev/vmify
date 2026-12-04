@@ -285,9 +285,15 @@ export function runInvertibleDag(
     else if (tag === SPINE_TAG_S) swapAt(out, i, j);
   }
   const mask = maskOf(dag, a0, b0);
-  if (pc + 2 <= prog.length) {
+  if (pc + 6 <= prog.length) {
     const hijackCount = prog[pc]! | (prog[pc + 1]! << 8);
-    pc += 2;
+    const expectedMask =
+      (prog[pc + 2]! |
+        (prog[pc + 3]! << 8) |
+        (prog[pc + 4]! << 16) |
+        (prog[pc + 5]! << 24)) >>>
+      0;
+    pc += 6;
     for (let index = 0; index < hijackCount && pc + 7 <= prog.length; index++) {
       const tag = prog[pc++]!;
       const dst = prog[pc]! | (prog[pc + 1]! << 8);
@@ -296,6 +302,7 @@ export function runInvertibleDag(
       pc += 2;
       const b = prog[pc]! | (prog[pc + 1]! << 8);
       pc += 2;
+      if (dst >= out.length) continue;
       const left = out[a] as number;
       const right = out[b] as number;
       let value: number;
@@ -303,7 +310,7 @@ export function runInvertibleDag(
       else if (tag === 1) value = (left - right) | 0;
       else if (tag === 2) value = left ^ right;
       else continue;
-      out[dst] = ((value ^ mask) ^ mask) | 0;
+      out[dst] = (value ^ mask ^ expectedMask) | 0;
     }
   }
   return { slots: out, out32: (hash ^ mask ^ s0) >>> 0 };
@@ -341,7 +348,7 @@ export function encodeInvertibleDag(
   plan: unknown,
   hijackedOps?: readonly HijackedEdgeOp[],
 ): Uint8Array {
-  asDagPlan(plan);
+  const dag = asDagPlan(plan);
   const steps = encodeSpineSteps(slotCount, order, seed ^ 0x5bf03635);
   const prng = createSeededPrng(seed ^ 0x243f6a88);
   const a0 = prng.nextU32() | 0;
@@ -358,10 +365,15 @@ export function encodeInvertibleDag(
   ]);
   if (hijackedOps === undefined || hijackedOps.length === 0) return prog;
 
-  const tail = new Uint8Array(2 + hijackedOps.length * 7);
+  const expectedMask = maskOf(dag, a0, b0);
+  const tail = new Uint8Array(6 + hijackedOps.length * 7);
   tail[0] = hijackedOps.length & 255;
   tail[1] = (hijackedOps.length >>> 8) & 255;
-  let pc = 2;
+  tail[2] = expectedMask & 255;
+  tail[3] = (expectedMask >>> 8) & 255;
+  tail[4] = (expectedMask >>> 16) & 255;
+  tail[5] = (expectedMask >>> 24) & 255;
+  let pc = 6;
   for (const op of hijackedOps) {
     tail[pc++] = HIJACK_TAGS[op.op];
     for (const slot of [op.dst, op.a, op.b]) {

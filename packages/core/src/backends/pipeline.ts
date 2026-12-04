@@ -87,14 +87,10 @@ export interface MeshEdgeCapture {
 }
 
 /**
- * Stage 3b hook plus the pass-A capture used by `compileMeshModule`'s two-pass
- * re-assembly (`M3.2c`). A capture is synchronous and never mutates nodes.
+ * Pass-A capture used by `compileMeshModule`'s two-pass re-assembly (`M3.2c`).
+ * A capture is synchronous and never mutates nodes.
  */
 export interface MeshPipelineHooks {
-  readonly reassemble?: (
-    commits: readonly MeshEdgeCommit[],
-    nodes: readonly VmNodeCode[],
-  ) => readonly VmNodeCode[] | null;
   readonly onEdgePlan?: (result: MeshEdgeCapture) => void;
 }
 
@@ -163,14 +159,8 @@ export function compileMeshFunction(
     layouts: pi.layouts,
   });
 
-  // Stage 3b: re-assembly slot, only when EdgePass committed hijacked ops.
-  let nodes = edge.nodes;
-  if (hooks?.reassemble !== undefined && edge.commits.length > 0) {
-    const reassembled = hooks.reassemble(edge.commits, nodes);
-    if (reassembled !== null) nodes = reassembled;
-  }
-
   // Stage 4 (FinalizePass): integrity is the last node-code mutation.
+  let nodes = edge.nodes;
   if (synthesis.integrity === true) {
     const digests = computeDigestChain(nodes, edge.chaos);
     nodes = nodes.map((node, index) => ({ ...node, digest: digests[index]! }));

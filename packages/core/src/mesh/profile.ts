@@ -233,9 +233,7 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   }
   for (const name of chaos.engines) {
     if (chaosEngineByName(name) === undefined) {
-      throw new RangeError(
-        `chaos engine "${name}" is not available (M3.2 adds combinator-spine and invertible-dag)`,
-      );
+      throw new RangeError(`chaos engine "${name}" is not available`);
     }
   }
   if (chaos.enabled && chaos.engines.length === 0) {

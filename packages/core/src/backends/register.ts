@@ -169,7 +169,8 @@ export function compileMeshModule(module: ModuleIR, options: MeshCompileOptions 
         if (
           captureB !== undefined &&
           edgePlansReproduce(captureA, captureB) &&
-          validateProgram({ functions: [passB] }).length === 0
+          validateProgram({ functions: [passB] }, { functionCount: module.functions.length })
+            .length === 0
         ) {
           return passB;
         }

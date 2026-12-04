@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { createContext, runInContext } from 'node:vm';
-import { mesh, mutation, obfuscate, runtime } from '@vmify/core';
+import { mesh, obfuscate, runtime } from '@vmify/core';
 import { compilePresetProgram, HOT_SOURCE, measurePresetVm } from './preset-gate.js';
+import { emitPresetBundle, type PresetProgram } from './preset-runtime.js';
 import { measureCodeSize } from './size.js';
 import { measureStandalonePreset } from './standalone.js';
 
@@ -177,13 +178,12 @@ function profileOf(preset: Preset) {
   return mesh.resolveMeshProfile(preset);
 }
 
-function compile(source: string, preset: Preset) {
-  const profile = profileOf(preset);
-  const chaosPlans = runtime.buildChaosPlans(
-    M4_SEED,
-    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-  );
-  return { program: compilePresetProgram(source, preset, M4_SEED, { profile, chaosPlans }), profile, chaosPlans };
+function compile(source: string, preset: Preset, override?: Parameters<typeof mesh.resolveMeshProfile>[1]) {
+  const profile = mesh.resolveMeshProfile(preset, override);
+  return compilePresetProgram(source, preset, M4_SEED, {
+    profile,
+    dynamicSuperops: profile.dynamicSuperops,
+  });
 }
 
 function median(values: readonly number[]): number {
@@ -210,37 +210,35 @@ function makeFiberSandbox(): Record<string, unknown> {
   return sandbox;
 }
 
-function runFiber(
-  program: runtime.VmProgram,
-  ratio: number | undefined,
-  chaosPlans: ReadonlyMap<number, unknown>,
-  onSlice?: (slice: runtime.FiberSliceInfo) => void,
-): SliceTotals {
-  const totals: SliceTotals = { slices: 0, business: 0, maintenance: 0, decoy: 0 };
-  const options: runtime.VmRunOptions = {
-    globals: makeFiberSandbox(),
-    chaosPlans,
-    ...(ratio === undefined
-      ? {}
-      : { fiber: { budget: 128, ratio, seed: M4_SEED } }),
-    ...(onSlice === undefined ? {} : { onFiberSlice: onSlice }),
+interface EmittedFiberRunner {
+  (id: number, args: readonly unknown[], thisValue: unknown, env?: unknown): unknown;
+  fiberStats?: () => {
+    business: number;
+    maintenance: number;
+    decoy: number;
+    slices: number;
   };
-  runtime.runVm(program, 0, [], options);
-  return totals;
 }
 
-function summarizeSlices(
-  program: runtime.VmProgram,
-  ratio: number,
-  chaosPlans: ReadonlyMap<number, unknown>,
-): FiberReport {
-  const totals: SliceTotals = { slices: 0, business: 0, maintenance: 0, decoy: 0 };
-  runFiber(program, ratio, chaosPlans, (slice) => {
-    totals.slices += 1;
-    totals.business += slice.business;
-    totals.maintenance += slice.maintenance;
-    totals.decoy += slice.decoy;
-  });
+function emittedFiberRunner(built: PresetProgram): EmittedFiberRunner {
+  const code = emitPresetBundle(built, M4_SEED);
+  return (new Function(`${code}\nreturn __vmify_run;`) as () => EmittedFiberRunner)();
+}
+
+function runFiber(built: PresetProgram): SliceTotals {
+  const runner = emittedFiberRunner(built);
+  runner(0, [], undefined, makeFiberSandbox());
+  const stats = runner.fiberStats?.();
+  return {
+    slices: stats?.slices ?? 0,
+    business: stats?.business ?? 0,
+    maintenance: stats?.maintenance ?? 0,
+    decoy: stats?.decoy ?? 0,
+  };
+}
+
+function summarizeSlices(built: PresetProgram): FiberReport {
+  const totals = runFiber(built);
   const steps = totals.business + totals.maintenance + totals.decoy;
   return { ...totals, share: steps === 0 ? 0 : totals.decoy / steps };
 }
@@ -252,43 +250,41 @@ function nativeAsync(source: string): unknown {
   return sandbox.__done;
 }
 
-async function runAsyncVm(
-  program: runtime.VmProgram,
-  hops: runtime.AsyncHopPolicy | undefined,
-  chaosPlans: ReadonlyMap<number, unknown>,
-  onHop?: () => void,
-): Promise<unknown> {
-  const sandbox = Object.create(globalThis) as Record<string, unknown>;
-  sandbox.__done = undefined;
-  runtime.runVm(program, 0, [], {
-    globals: sandbox,
-    chaosPlans,
-    ...(hops === undefined ? {} : { asyncHops: hops }),
-    ...(onHop === undefined ? {} : { onAsyncHop: onHop }),
-  });
-  return sandbox.__done;
+interface EmittedAsyncRunner {
+  (id: number, args: readonly unknown[], thisValue: unknown, env?: unknown): unknown;
+  hopStats?: () => number;
 }
 
-function emitAsyncStandalone(
-  program: runtime.VmProgram,
-  hops: runtime.AsyncHopPolicy | undefined,
-  chaosPlans: ReadonlyMap<number, unknown>,
-): unknown {
-  const code = runtime.emitStandaloneRuntime(program, {
-    runtimeFnName: '__m4_async',
-    seed: M4_SEED,
-    chaosPlans,
-    ...(hops === undefined ? {} : { asyncHops: hops }),
-  });
-  const runner = (new Function(`${code}\nreturn __m4_async;`) as () => (
-    id: number,
-    args: unknown[],
-    thisValue: unknown,
-    env?: unknown,
-  ) => unknown)();
-  const sandbox: Record<string, unknown> = { __done: undefined };
+async function runAsync(built: PresetProgram): Promise<{ value: unknown; hops: number }> {
+  const code = emitPresetBundle(built, M4_SEED);
+  const runner = (new Function(`${code}\nreturn __vmify_run;`) as () => EmittedAsyncRunner)();
+  const sandbox = Object.create(globalThis) as Record<string, unknown>;
+  sandbox.__done = undefined;
   runner(0, [], undefined, sandbox);
-  return sandbox.__done;
+  const value = await sandbox.__done;
+  return { value, hops: runner.hopStats?.() ?? 0 };
+}
+
+function asyncBuilt(
+  source: string,
+  preset: Preset,
+  on: boolean,
+  allowPrelude = false,
+): PresetProgram {
+  if (preset === 'fast') return compile(source, preset);
+  const profile = profileOf(preset);
+  const budget = profile.asyncMeshHopping ? profile.asyncHopBudget : 8;
+  return compile(
+    source,
+    preset,
+    on
+      ? {
+          asyncMeshHopping: true,
+          asyncHopBudget: budget,
+          allowPreludeHop: allowPrelude,
+        }
+      : { asyncMeshHopping: false, asyncHopBudget: 0, allowPreludeHop: false },
+  );
 }
 
 function scanStatic(code: string) {
@@ -300,28 +296,6 @@ function scanStatic(code: string) {
     dynamicImport: count(/\bimport\s*\(/g),
     debugger: count(/\bdebugger\b/g),
   };
-}
-
-function countHops(
-  program: runtime.VmProgram,
-  hops: runtime.AsyncHopPolicy,
-  chaosPlans: ReadonlyMap<number, unknown>,
-): Promise<number> {
-  let hopsSeen = 0;
-  return runAsyncVm(program, hops, chaosPlans, () => {
-    hopsSeen += 1;
-  }).then(() => hopsSeen);
-}
-
-function perCallPolicy(preset: Preset): runtime.PerCallPolicy {
-  return {
-    epochKey: mutation.deriveSubSeed(M4_SEED, 'percall'),
-    mode: profileOf(preset).keyBlindingMode,
-  };
-}
-
-function emptyStats(): runtime.PerCallStats {
-  return { calls: 0, decodes: 0, bytes: 0, refCount: 0, activeLuts: 0, wipes: 0 };
 }
 
 function nativeStringOut(): number {
@@ -338,48 +312,39 @@ interface EmittedPerCallRunner {
   perCallStats: () => runtime.PerCallStats;
 }
 
-function perCallRow(preset: 'balanced' | 'hardened'): M4PerCallReport['rows'][number] {
-  const { program, chaosPlans } = compile(STRING_SOURCE, preset);
-  const policy = perCallPolicy(preset);
-  const baselineMs = timeMs(() => {
-    runtime.runVm(program, 0, [], { globals: { out: undefined }, chaosPlans });
-  });
-  const blinded = runtime.blindProgramConstants(program, M4_SEED, policy.mode);
-  let stats = emptyStats();
-  const perCallMs = timeMs(() => {
-    stats = emptyStats();
-    runtime.runVm(blinded, 0, [], {
-      globals: { out: undefined },
-      chaosPlans,
-      perCall: policy,
-      perCallStats: stats,
-    });
-  });
-  const nativeOut = nativeStringOut();
-  stats = emptyStats();
-  const vmOut = (() => {
-    const sandbox: Record<string, unknown> = { out: undefined };
-    runtime.runVm(blinded, 0, [], {
-      globals: sandbox,
-      chaosPlans,
-      perCall: policy,
-      perCallStats: stats,
-    });
-    return sandbox.out;
-  })();
+function evalRunner<T>(code: string, name: string): T {
+  return (new Function(`${code}\nreturn ${name};`) as () => T)();
+}
 
-  const code = runtime.emitStandaloneRuntime(program, {
-    runtimeFnName: '__m4_pc',
-    seed: M4_SEED,
-    chaosPlans,
-    stringBlinding: policy.mode,
-    perCall: policy,
+function perCallRow(preset: 'balanced' | 'hardened'): M4PerCallReport['rows'][number] {
+  const baselineBuilt = compile(STRING_SOURCE, preset);
+  const perCallBuilt = compile(STRING_SOURCE, preset, { perCallDecode: true });
+  const nativeOut = nativeStringOut();
+  const baselineRunner = evalRunner<{
+    (id: number, args: unknown[], thisValue: unknown, env?: unknown): unknown;
+  }>(
+    emitPresetBundle(baselineBuilt, M4_SEED, { runtimeFnName: '__m4_pc_base' }),
+    '__m4_pc_base',
+  );
+  const baselineMs = timeMs(() => {
+    baselineRunner(0, [], undefined, { out: undefined });
   });
-  const runner = (new Function(`${code}\nreturn __m4_pc;`) as () => EmittedPerCallRunner)();
-  const standaloneMs = timeMs(() => {
+
+  const code = emitPresetBundle(perCallBuilt, M4_SEED, { runtimeFnName: '__m4_pc' });
+  const runner = evalRunner<EmittedPerCallRunner>(code, '__m4_pc');
+  const perCallMs = timeMs(() => {
     runner(0, [], undefined, { out: undefined });
   });
-  const freshRunner = (new Function(`${code}\nreturn __m4_pc;`) as () => EmittedPerCallRunner)();
+  const statsRunner = evalRunner<EmittedPerCallRunner>(code, '__m4_pc');
+  const statsSandbox: Record<string, unknown> = { out: undefined };
+  statsRunner(0, [], undefined, statsSandbox);
+  const stats = statsRunner.perCallStats();
+  const perCallOut = statsSandbox.out;
+
+  const freshRunner = evalRunner<EmittedPerCallRunner>(code, '__m4_pc');
+  const standaloneMs = timeMs(() => {
+    freshRunner(0, [], undefined, { out: undefined });
+  });
   const standaloneSandbox: Record<string, unknown> = { out: undefined };
   freshRunner(0, [], undefined, standaloneSandbox);
   const standaloneStats = freshRunner.perCallStats();
@@ -390,7 +355,7 @@ function perCallRow(preset: 'balanced' | 'hardened'): M4PerCallReport['rows'][nu
     stats.activeLuts === 0 &&
     standaloneStats.refCount === 0 &&
     standaloneStats.activeLuts === 0 &&
-    vmOut === nativeOut &&
+    perCallOut === nativeOut &&
     standaloneSandbox.out === nativeOut;
 
   return {
@@ -457,21 +422,25 @@ async function presetReport(
     parity: true,
   };
 
-  const fiberCompiled = compile(FIBER_SOURCE, preset);
-  const fiberProgram = fiberCompiled.program;
-  const fiberOff = runFiber(fiberProgram, undefined, fiberCompiled.chaosPlans);
   const decoyCap = preset === 'hardened' ? 0.35 : preset === 'balanced' ? 0.15 : 0;
+  const fiberOff = runFiber(
+    compile(FIBER_SOURCE, preset, preset === 'fast' ? undefined : { fiberInterleaving: false, decoyRatio: 0 }),
+  );
   const fiberOn =
-    preset === 'fast' ? null : summarizeSlices(fiberProgram, decoyCap, fiberCompiled.chaosPlans);
-  const hotSlices = (() => {
-    if (preset === 'fast') return 0;
-    const hot = compile(HOT_LOOP_SOURCE, preset);
-    let count = 0;
-    runFiber(hot.program, decoyCap, hot.chaosPlans, () => {
-      count += 1;
-    });
-    return count;
-  })();
+    preset === 'fast'
+      ? null
+      : summarizeSlices(
+          compile(FIBER_SOURCE, preset, { fiberInterleaving: true, decoyRatio: decoyCap }),
+        );
+  const hotSlices =
+    preset === 'fast'
+      ? 0
+      : runFiber(
+          compile(HOT_LOOP_SOURCE, preset, {
+            fiberInterleaving: true,
+            decoyRatio: decoyCap,
+          }),
+        ).slices;
   report.fiber = {
     off: fiberOff,
     on: fiberOn,
@@ -480,43 +449,22 @@ async function presetReport(
     ok: fiberOff.slices === 0 && (fiberOn === null || fiberOn.share <= decoyCap) && hotSlices <= 2,
   };
 
-  const asyncCompiled = compile(ASYNC_CORPUS, preset);
-  const asyncProgram = asyncCompiled.program;
-  const preludeCompiled = compile(PRELUDE_SOURCE, preset);
-  const preludeProgram = preludeCompiled.program;
-  const onPolicy: runtime.AsyncHopPolicy = {
-    budget: profile.asyncMeshHopping ? profile.asyncHopBudget : 8,
-    seed: M4_SEED,
-  };
-
   const native = await nativeAsync(ASYNC_CORPUS);
-  const offValue = await runAsyncVm(asyncProgram, undefined, asyncCompiled.chaosPlans);
-  const onHops = await countHops(asyncProgram, onPolicy, asyncCompiled.chaosPlans);
-  const onValue = await runAsyncVm(asyncProgram, onPolicy, asyncCompiled.chaosPlans);
-  const standaloneValue = await emitAsyncStandalone(
-    asyncProgram,
-    onPolicy,
-    asyncCompiled.chaosPlans,
-  );
-  const preludeDefault = await countHops(
-    preludeProgram,
-    { budget: 8, seed: M4_SEED },
-    preludeCompiled.chaosPlans,
-  );
-  const preludeOn = await countHops(
-    preludeProgram,
-    { budget: 8, seed: M4_SEED, allowPrelude: true },
-    preludeCompiled.chaosPlans,
-  );
+  const off = await runAsync(asyncBuilt(ASYNC_CORPUS, preset, false));
+  const on = await runAsync(asyncBuilt(ASYNC_CORPUS, preset, true));
+  const standaloneRun = await runAsync(asyncBuilt(ASYNC_CORPUS, preset, true));
+  const preludeDefault = (await runAsync(asyncBuilt(PRELUDE_SOURCE, preset, true, false))).hops;
+  const preludeOn = (await runAsync(asyncBuilt(PRELUDE_SOURCE, preset, true, true))).hops;
   report.hopping = {
-    offHops: 0,
-    onHops,
+    offHops: off.hops,
+    onHops: on.hops,
     preludeDefault,
     preludeOn,
-    parity: offValue === native && onValue === native,
-    standaloneParity: standaloneValue === onValue,
+    parity: off.value === native && on.value === native,
+    standaloneParity: standaloneRun.value === on.value,
     ok:
-      (preset === 'fast' ? onHops === 0 : onHops > 0) &&
+      off.hops === 0 &&
+      (preset === 'fast' ? on.hops === 0 : on.hops > 0) &&
       (preset === 'fast'
         ? preludeDefault === 0 && preludeOn === 0
         : preludeDefault === 0 && preludeOn > 0),
@@ -557,13 +505,9 @@ async function presetReport(
     // The fast preset rejects profile overrides, so Lv.2 is not exposed there.
     report.synthesis = { supported: false, ok: true };
   } else {
-    const synthCompiled = compile(SYNTH_SOURCE, preset);
-    const synthProgram = synthCompiled.program;
-    const synthCode = runtime.emitStandaloneRuntime(synthProgram, {
+    const synthBuilt = compile(SYNTH_SOURCE, preset, { runtimeSynthesis: true });
+    const synthCode = emitPresetBundle(synthBuilt, M4_SEED, {
       runtimeFnName: '__m4_synth_run',
-      seed: M4_SEED,
-      chaosPlans: synthCompiled.chaosPlans,
-      runtimeSynthesis: true,
     });
     const synthRunner = (new Function(`${synthCode}\nreturn __m4_synth_run;`) as () => {
       (id: number, args: unknown[], tv: unknown, env?: unknown): unknown;

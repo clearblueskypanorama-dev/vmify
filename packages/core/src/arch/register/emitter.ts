@@ -427,6 +427,7 @@ export function emitRegisterRuntime(
       ? options.asyncHops
       : undefined;
   const fiber = options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
+  const hopCounter = hops === undefined ? undefined : fresh();
 
   const P = fresh();
   const D = fresh();
@@ -1133,6 +1134,9 @@ export function emitRegisterRuntime(
   const srBody: JsStmt[] = [];  if (hops !== undefined) {
     const srH = fresh();
     srBody.push(ifStmt(prop(id(srR), 'hk'), [
+      ...(hopCounter === undefined
+        ? []
+        : [expr(assign(id(hopCounter), bin('+', id(hopCounter), lit(1))))]),
       decl(
         srH,
         fn([], [ret(call(id(hr), [id(srCtx), id(srR)]))], true),
@@ -1386,7 +1390,8 @@ export function emitRegisterRuntime(
     synthesis === undefined &&
     perCall === undefined &&
     fiber === undefined &&
-    drCounters === undefined
+    drCounters === undefined &&
+    hopCounter === undefined
       ? [ret(entryArrow)]
       : (() => {
           const entrySym = fresh();
@@ -1424,11 +1429,13 @@ export function emitRegisterRuntime(
                     { key: 'business', value: prop(id(st), 'a') },
                     { key: 'maintenance', value: prop(id(st), 'm') },
                     { key: 'decoy', value: prop(id(st), 'd') },
+                    { key: 'slices', value: prop(id(st), 'n') },
                   ]),
                   object([
                     { key: 'business', value: lit(0) },
                     { key: 'maintenance', value: lit(0) },
                     { key: 'decoy', value: lit(0) },
+                    { key: 'slices', value: lit(0) },
                   ]),
                 )),
               ]),
@@ -1438,6 +1445,12 @@ export function emitRegisterRuntime(
             statements.push(expr(assign(
               prop(id(entrySym), 'counters'),
               fn([], [ret(id(drCounters))], true),
+            )));
+          }
+          if (hopCounter !== undefined) {
+            statements.push(expr(assign(
+              prop(id(entrySym), 'hopStats'),
+              fn([], [ret(id(hopCounter))], true),
             )));
           }
           statements.push(ret(id(entrySym)));
@@ -1454,6 +1467,7 @@ export function emitRegisterRuntime(
     ...(drCounters === undefined
       ? []
       : [decl(drCounters, newExpr(global('Uint32Array'), [lit(256)]))]),
+    ...(hopCounter === undefined ? [] : [decl(hopCounter, lit(0), 'let')]),
     ...(fiber === undefined ? [] : [decl(lastEx, un('void', lit(0)), 'let')]),
     ...prelude,
     ...session.topStatements(),

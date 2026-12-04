@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { isa, mesh, obfuscate, runtime } from '@vmify/core';
 import { compilePresetProgram, HOT_SOURCE } from './preset-gate.js';
+import { counterRunner, emitPresetBundle, instructionTotal } from './preset-runtime.js';
 import { measureAstSimilarity, measurePayloadEntropy } from './resistance.js';
 import { measureStandalonePair, measureStandalonePreset } from './standalone.js';
 
@@ -17,27 +18,33 @@ const hardened2 = obfuscate(HOT_SOURCE, { preset: 'hardened', mode: 'full', seed
 const ast = measureAstSimilarity(hardened1, hardened2);
 
 const profile = mesh.resolveMeshProfile('hardened');
-const program = compilePresetProgram(HOT_SOURCE, 'hardened', 1, {
+const built = compilePresetProgram(HOT_SOURCE, 'hardened', 1, {
+  profile,
   dynamicSuperops: profile.dynamicSuperops,
 });
 const maps = isa.buildEngineMaps(1);
-const sealed = profile.seal
-  ? runtime.sealProgramNodes(isa.remapProgramOpcodes(program, maps))
-  : isa.remapProgramOpcodes(program, maps);
+const physical = isa.remapProgramOpcodes(built.program, maps);
+const sealed = profile.seal ? runtime.sealProgramNodes(physical) : physical;
 const entropy = measurePayloadEntropy(sealed, 1);
 
-const countOn = new Uint32Array(256);
-const countOff = new Uint32Array(256);
-const balancedProgram = compilePresetProgram(HOT_SOURCE, 'balanced', 1, {
-  dynamicSuperops: true,
-});
-const balancedOffProgram = compilePresetProgram(HOT_SOURCE, 'balanced', 1, {
-  dynamicSuperops: false,
-});
-runtime.runVm(balancedProgram, 1, [20_000, 0x811c9dc5], { counters: countOn });
-runtime.runVm(balancedOffProgram, 1, [20_000, 0x811c9dc5], { counters: countOff });
-const countOnTotal = runtime.totalInstructions(countOn);
-const countOffTotal = runtime.totalInstructions(countOff);
+const balancedOnBuilt = compilePresetProgram(HOT_SOURCE, 'balanced', 1, { dynamicSuperops: true });
+const balancedOffBuilt = compilePresetProgram(HOT_SOURCE, 'balanced', 1, { dynamicSuperops: false });
+const onRunner = counterRunner(
+  emitPresetBundle(balancedOnBuilt, 1, { runtimeFnName: '__m33_on', counters: true }),
+  '__m33_on',
+);
+const offRunner = counterRunner(
+  emitPresetBundle(balancedOffBuilt, 1, { runtimeFnName: '__m33_off', counters: true }),
+  '__m33_off',
+);
+const countOn = onRunner.counters();
+const countOff = offRunner.counters();
+countOn.fill(0);
+countOff.fill(0);
+onRunner(1, [20_000, 0x811c9dc5], undefined, {});
+offRunner(1, [20_000, 0x811c9dc5], undefined, {});
+const countOnTotal = instructionTotal(countOn);
+const countOffTotal = instructionTotal(countOff);
 const instructions = {
   on: countOnTotal,
   off: countOffTotal,

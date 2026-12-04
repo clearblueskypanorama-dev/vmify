@@ -3,6 +3,7 @@ import { prepareIR, synthesizeFromIR } from './prepared.js';
 
 export * from './options.js';
 export * from './ir/index.js';
+export * as arch from './arch/register/index.js';
 export * as isa from './isa/index.js';
 export * from './backends/index.js';
 export * as frontend from './frontend/index.js';
@@ -10,6 +11,7 @@ export * as graph from './graph/index.js';
 export * as mesh from './mesh/index.js';
 export * as mutation from './mutation/index.js';
 export * as pack from './pack/index.js';
+export * as pipeline from './pipeline/index.js';
 export * as runtime from './runtime/index.js';
 
 export { prepareIR, synthesizeFromIR } from './prepared.js';

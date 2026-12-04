@@ -15,7 +15,7 @@ export function emitFiberSupport(policy: FiberPolicy): string[] {
   return [
     `  const _fb = ${String(policy.budget)}, _fq = ${String(ratioQ)}, _fk = ${String(seed | 0)};`,
     '  const _fs = (ex, n) => {',
-    '    const st = ex.f || (ex.f = { a: 0, m: 0, d: 0, k: _fk, r: (_fk ^ 0x9e3779b9) | 0, s: new Int32Array(16) });',
+    '    const st = ex.f || (ex.f = { a: 0, m: 0, d: 0, n: 0, k: _fk, r: (_fk ^ 0x9e3779b9) | 0, s: new Int32Array(16) });',
     '    st.a += n;',
     '    const m = _fb >> 5 || 1;',
     '    let t = _fq === 0 ? st.d : Math.floor((st.a * _fq) / 65536);',
@@ -25,7 +25,7 @@ export function emitFiberSupport(policy: FiberPolicy): string[] {
     '    st.k = k;',
     '    let r = st.r;',
     '    for (let i = 0; i < d; i++) { r = (Math.imul(r, 1664525) + 1013904223) | 0; const j = (r >>> 28) & 15; st.s[j] = (st.s[j] + (r ^ (r >>> 13))) | 0; }',
-    '    st.r = r; st.m += m; st.d += d;',
+    '    st.r = r; st.m += m; st.d += d; st.n += 1;',
     '    return _fb;',
     '  };',
   ];

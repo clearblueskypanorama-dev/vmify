@@ -2,9 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_MAX_CALL_DEPTH, isa, mesh, runtime } from '@vmify/core';
+import { mesh } from '@vmify/core';
 import { createArrayScanInput } from './kernels.js';
-import { compilePresetProgram, HOT_SOURCE } from './preset-gate.js';
+import { HOT_SOURCE } from './preset-gate.js';
+import {
+  compilePresetProgram,
+  counterRunner,
+  emitPresetBundle,
+  instructionTotal,
+} from './preset-runtime.js';
 
 /**
  * Standalone JS measurement for the M3.3 gates (`docs/BENCH_GATES.md` §3.6).
@@ -36,60 +42,11 @@ export function standaloneBundle(
   profileOverride?: Parameters<typeof mesh.resolveMeshProfile>[1],
 ): string {
   const profile = mesh.resolveMeshProfile(preset, profileOverride);
-  const chaosPlans = runtime.buildChaosPlans(
-    seed,
-    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-  );
-  const program = compilePresetProgram(HOT_SOURCE, preset, seed, {
+  const built = compilePresetProgram(HOT_SOURCE, preset, seed, {
     profile,
-    chaosPlans,
     dynamicSuperops: profile.dynamicSuperops,
   });
-  if (preset === 'fast') {
-    const code = runtime.emitStandaloneRuntime(program, {
-      runtimeFnName: '__vmify_run',
-      seed,
-    });
-    return `${code}\nexport { __vmify_run };`;
-  }
-
-  const analysis = runtime.analyzeProgram(program);
-  const maps = isa.buildEngineMaps(seed);
-  const physical = isa.remapProgramOpcodes(program, maps);
-  const sealed = profile.seal ? runtime.sealProgramNodes(physical) : physical;
-  const code = runtime.emitStandaloneRuntime(sealed, {
-    runtimeFnName: '__vmify_run',
-    maxCallDepth: DEFAULT_MAX_CALL_DEPTH,
-    ...(profile.seal ? { maxResidentNodes: runtime.DEFAULT_MAX_RESIDENT_NODES } : {}),
-    analysis,
-    maps,
-    chaosPlans,
-    seed,
-    ...(program.superops === undefined ? {} : { superops: program.superops }),
-    ...(profile.handlerMba ? { handlerMba: true } : {}),
-    ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(profile.keyBlinding ? { stringBlinding: profile.keyBlindingMode } : {}),
-    ...(profile.asyncMeshHopping
-      ? {
-          asyncHops: {
-            budget: profile.asyncHopBudget,
-            seed,
-            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-          },
-        }
-      : {}),
-    ...(profile.fiberInterleaving
-      ? {
-          fiber: {
-            budget: profile.fiberSliceBudget,
-            ratio: profile.decoyRatio,
-            seed,
-          },
-        }
-      : {}),
-    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
-    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
-  });
+  const code = emitPresetBundle(built, seed, { runtimeFnName: '__vmify_run' });
   return `${code}\nexport { __vmify_run };`;
 }
 
@@ -101,56 +58,28 @@ export function measureStandalonePreset(
   const rounds = options.rounds ?? 21;
   const iterations = options.iterations ?? 100_000;
   const profile = mesh.resolveMeshProfile(preset, options.profile);
-  const chaosPlans = runtime.buildChaosPlans(
-    seed,
-    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-  );
-  const bundle = standaloneBundle(preset, seed, options.profile);
-  const program = compilePresetProgram(HOT_SOURCE, preset, seed, {
+  const built = compilePresetProgram(HOT_SOURCE, preset, seed, {
     profile,
-    chaosPlans,
     dynamicSuperops: profile.dynamicSuperops,
   });
+  const bundle = standaloneBundle(preset, seed, options.profile);
+  const refRunner = counterRunner(
+    emitPresetBundle(built, seed, { runtimeFnName: '__vmify_ref', counters: true }),
+    '__vmify_ref',
+  );
   const data = createArrayScanInput(iterations);
-  const hopOptions = profile.asyncMeshHopping
-    ? {
-        asyncHops: {
-          budget: profile.asyncHopBudget,
-          seed,
-          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-        },
-      }
-    : {};
-  const fiberOptions = profile.fiberInterleaving
-    ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
-    : {};
-  const tamperOptions =
-    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
-  const hashCounters = new Uint32Array(256);
-  const hashExpected = runtime.runVm(program, 1, [iterations, 0x811c9dc5], {
-    counters: hashCounters,
-    chaosPlans,
-    ...hopOptions,
-    ...fiberOptions,
-    ...tamperOptions,
-  });
-  const scanCounters = new Uint32Array(256);
-  const scanExpected = runtime.runVm(program, 2, [data], {
-    counters: scanCounters,
-    chaosPlans,
-    ...hopOptions,
-    ...fiberOptions,
-    ...tamperOptions,
-  });
+  const globals: Record<string, unknown> = { __vmify_hot: undefined };
+  const hashCounters = refRunner.counters();
+  hashCounters.fill(0);
+  const hashExpected = refRunner(1, [iterations, 0x811c9dc5], undefined, globals);
+  const hashInstructions = instructionTotal(hashCounters);
+  const scanCounters = refRunner.counters();
+  scanCounters.fill(0);
+  const scanExpected = refRunner(2, [data], undefined, globals);
+  const scanInstructions = instructionTotal(scanCounters);
   const expected = new Map<string, { checksum: unknown; instructions: number }>([
-    [
-      'k-int-hash',
-      { checksum: hashExpected, instructions: runtime.totalInstructions(hashCounters) },
-    ],
-    [
-      'k-array-scan',
-      { checksum: scanExpected, instructions: runtime.totalInstructions(scanCounters) },
-    ],
+    ['k-int-hash', { checksum: hashExpected, instructions: hashInstructions }],
+    ['k-array-scan', { checksum: scanExpected, instructions: scanInstructions }],
   ]);
 
   const dir = mkdtempSync(join(tmpdir(), 'vmify-standalone-'));
@@ -212,53 +141,23 @@ export function measureStandalonePair(
   const rounds = options.rounds ?? 11;
   const iterations = options.iterations ?? 500_000;
   const profile = mesh.resolveMeshProfile(preset, options.profile);
-  const chaosPlans = runtime.buildChaosPlans(
-    seed,
-    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-  );
   const onBundle = standaloneBundle(preset, seed, options.profile);
   const offBundle = standaloneBundle(preset, seed, {
     ...(options.profile ?? {}),
     dynamicSuperops: false,
   });
-  const onProgram = compilePresetProgram(HOT_SOURCE, preset, seed, {
+  const onBuilt = compilePresetProgram(HOT_SOURCE, preset, seed, {
     profile,
-    chaosPlans,
     dynamicSuperops: profile.dynamicSuperops,
   });
-  const hopOptions = profile.asyncMeshHopping
-    ? {
-        asyncHops: {
-          budget: profile.asyncHopBudget,
-          seed,
-          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-        },
-      }
-    : {};
-  const fiberOptions = profile.fiberInterleaving
-    ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
-    : {};
-  const tamperOptions =
-    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
+  const refRunner = counterRunner(
+    emitPresetBundle(onBuilt, seed, { runtimeFnName: '__vmify_ref', counters: true }),
+    '__vmify_ref',
+  );
+  const globals: Record<string, unknown> = { __vmify_hot: undefined };
   const expected = new Map<string, unknown>([
-    [
-      'k-int-hash',
-      runtime.runVm(onProgram, 1, [iterations, 0x811c9dc5], {
-        chaosPlans,
-        ...hopOptions,
-        ...fiberOptions,
-        ...tamperOptions,
-      }),
-    ],
-    [
-      'k-array-scan',
-      runtime.runVm(onProgram, 2, [createArrayScanInput(iterations)], {
-        chaosPlans,
-        ...hopOptions,
-        ...fiberOptions,
-        ...tamperOptions,
-      }),
-    ],
+    ['k-int-hash', refRunner(1, [iterations, 0x811c9dc5], undefined, globals)],
+    ['k-array-scan', refRunner(2, [createArrayScanInput(iterations)], undefined, globals)],
   ]);
 
   const dir = mkdtempSync(join(tmpdir(), 'vmify-standalone-pair-'));

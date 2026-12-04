@@ -1,18 +1,14 @@
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
-  compileMeshModule,
-  compileModule,
-  lowerProgram,
-  mesh,
   obfuscate,
   prepareIR,
   runtime,
   synthesizeFromIR,
-  type MeshProfile,
   type PreparedModule,
 } from '@vmify/core';
 import { parseSync } from 'oxc-parser';
+import { compilePresetProgram, emitPresetBundle } from './preset-runtime.js';
 import { createArrayScanInput } from './kernels.js';
 import { percentile } from './runner.js';
 import { measureCodeSize, type SizeMetrics } from './size.js';
@@ -93,43 +89,8 @@ function popcount(value: number): number {
   return Math.imul(x, 0x01010101) >>> 24;
 }
 
-/** Mirrors `compileForPreset` in `packages/core/src/prepared.ts`. */
-export function compilePresetProgram(
-  source: string,
-  preset: 'fast' | 'balanced' | 'hardened',
-  seed: number,
-  features: {
-    dynamicSuperops?: boolean;
-    profile?: MeshProfile;
-    chaosPlans?: ReadonlyMap<number, unknown>;
-  } = {},
-): runtime.VmProgram {
-  const parsed = parseSync('bench.mjs', source, { sourceType: 'module', preserveParens: false });
-  if (parsed.errors.length > 0) {
-    throw new SyntaxError(parsed.errors[0]?.message ?? 'failed to parse benchmark source');
-  }
-  const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-  if (preset === 'fast') return compileModule(module, { fuse: true });
-  const profile = features.profile ?? mesh.resolveMeshProfile(preset);
-  const chaosEngines = profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name));
-  const chaosPlans = features.chaosPlans ?? runtime.buildChaosPlans(seed, chaosEngines);
-  return compileMeshModule(module, {
-    fuse: true,
-    archetypes: true,
-    nodeCount: preset === 'balanced' ? 3 : 4,
-    engines: profile.engines,
-    pi: profile.pi,
-    integrity: profile.integrity,
-    chaos: profile.chaos.enabled,
-    chaosMaxHops: profile.chaos.maxHops,
-    chaosEngines,
-    chaosBudgetBytes: profile.chaos.budgetBytes,
-    boundaryEntanglement: profile.chaos.boundaryEntanglement,
-    chaosPlans,
-    dynamicSuperops: features.dynamicSuperops ?? profile.dynamicSuperops,
-    seed,
-  });
-}
+export { compilePresetProgram } from './preset-runtime.js';
+export type { PresetProgram, PresetProgramOptions } from './preset-runtime.js';
 
 /** Static property key fixture covering member access, object literals, and class methods. */
 export const KEY_EXPOSURE_FIXTURE = `
@@ -160,8 +121,8 @@ export function measureTwoSeedHamming(
   source = HOT_SOURCE,
   preset: 'balanced' | 'hardened' = 'balanced',
 ): HammingReport {
-  const left = runtime.sealProgramNodes(compilePresetProgram(source, preset, 1));
-  const right = runtime.sealProgramNodes(compilePresetProgram(source, preset, 2));
+  const left = runtime.sealProgramNodes(compilePresetProgram(source, preset, 1).program);
+  const right = runtime.sealProgramNodes(compilePresetProgram(source, preset, 2).program);
 
   let differingBits = 0;
   let comparedBits = 0;
@@ -323,7 +284,27 @@ export interface PresetVmOptions {
   iterations?: number;
 }
 
-/** Runs the preset bytecode in-process, counting VM instructions for ns/op. */
+interface CounterRunner {
+  (
+    id: number,
+    args: readonly unknown[],
+    thisValue: unknown,
+    env?: Record<string, unknown>,
+  ): unknown;
+  counters: () => Uint32Array;
+}
+
+function counterRunner(code: string): CounterRunner {
+  return (new Function(`${code}\nreturn __vmify_run;`) as () => CounterRunner)();
+}
+
+function instructionTotal(counters: Uint32Array): number {
+  let total = 0;
+  for (const count of counters) total += count;
+  return total;
+}
+
+/** Runs the emitted v2 bundle in-process, counting dispatches for ns/op. */
 export function measurePresetVm(
   preset: 'fast' | 'balanced' | 'hardened',
   seed = 1,
@@ -331,62 +312,33 @@ export function measurePresetVm(
 ): PresetVmRow[] {
   const rounds = options.rounds ?? 11;
   const iterations = options.iterations ?? 100_000;
-  const profile = mesh.resolveMeshProfile(preset);
-  const chaosPlans = runtime.buildChaosPlans(
-    seed,
-    profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-  );
-  const program = compilePresetProgram(HOT_SOURCE, preset, seed, { profile, chaosPlans });
-  const hopOptions = profile.asyncMeshHopping
-    ? {
-        asyncHops: {
-          budget: profile.asyncHopBudget,
-          seed,
-          ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-        },
-      }
-    : {};
-  const fiberOptions = profile.fiberInterleaving
-    ? { fiber: { budget: profile.fiberSliceBudget, ratio: profile.decoyRatio, seed } }
-    : {};
-  const tamperOptions =
-    profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse };
+  const built = compilePresetProgram(HOT_SOURCE, preset, seed);
+  const code = emitPresetBundle(built, seed, { counters: true });
   const computeId = 1;
   const scanId = 2;
   const data = createArrayScanInput(iterations);
   const kernels = [
-    {
-      kernel: 'k-int-hash',
-      id: computeId,
-      args: [iterations, 0x811c9dc5] as unknown[],
-      objects: [] as unknown[],
-    },
-    { kernel: 'k-array-scan', id: scanId, args: [data] as unknown[], objects: [] as unknown[] },
+    { kernel: 'k-int-hash', id: computeId, args: [iterations, 0x811c9dc5] as unknown[] },
+    { kernel: 'k-array-scan', id: scanId, args: [data] as unknown[] },
   ];
 
   const rows: PresetVmRow[] = [];
   for (const kernel of kernels) {
-    const counters = new Uint32Array(256);
-    const run = (withCounters: boolean) => () =>
-      runtime.runVm(program, kernel.id, kernel.args, {
-        objects: kernel.objects,
-        chaosPlans,
-        ...hopOptions,
-        ...fiberOptions,
-        ...tamperOptions,
-        ...(withCounters ? { counters } : {}),
-      });
-    const timingRun = run(false);
-    for (let i = 0; i < 5; i++) timingRun();
+    const runner = counterRunner(code);
+    const counters = runner.counters();
+    const globals: Record<string, unknown> = { __vmify_hot: undefined };
+    const call = () => runner(kernel.id, kernel.args, undefined, globals);
+    for (let i = 0; i < 5; i++) call();
     const samples: number[] = [];
     for (let i = 0; i < rounds; i++) {
       const start = performance.now();
-      timingRun();
+      call();
       samples.push(performance.now() - start);
     }
     const medianMs = percentile(samples, 50);
-    const checksum = run(true)() as number;
-    const instructions = runtime.totalInstructions(counters);
+    counters.fill(0);
+    const checksum = call() as number;
+    const instructions = instructionTotal(counters);
     rows.push({
       preset,
       kernel: kernel.kernel,

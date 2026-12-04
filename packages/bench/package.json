@@ -8,7 +8,6 @@
     "bench": "tsx src/run-baseline.ts",
     "measure:depth": "tsx src/measure-call-depth.ts",
     "spike:oxc": "tsx src/spike-oxc-scope.ts",
-    "spike:dispatcher": "tsx src/spike-dispatcher.ts",
     "bench:preset": "tsx src/run-preset-gate.ts",
     "bench:m33": "tsx src/run-m33-gates.ts",
     "bench:m4": "tsx src/run-m4-gates.ts",

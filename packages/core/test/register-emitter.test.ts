@@ -207,14 +207,15 @@ describe('register JsAst emitter (V2-3b-1)', () => {
     expect(parsed.errors).toEqual([]);
   });
 
-  it('rejects mesh programs on the single-node runtime', () => {
+  it('emits mesh programs on the register runtime', () => {
     const module = lower(
       'let total = 0; for (let i = 0; i < 8; i++) total += i; out = total;',
     );
     const graph = partitionModule(module, { seed: SEED, nodeCount: 2 });
     const compiled = compileRegisterModule(graph, { seed: SEED, fuse: true });
     expect(compiled.program.functions[0]?.nodes?.length).toBeGreaterThan(1);
-    expect(() => emitRegisterRuntime(compiled.program)).toThrow(/single-node|mesh/);
+    const source = emitRegisterRuntime(compiled.program);
+    expect(parseSync('mesh.mjs', source, { sourceType: 'module' }).errors).toEqual([]);
   });
 });
 

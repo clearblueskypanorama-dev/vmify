@@ -1234,27 +1234,52 @@ export function emitRegisterRuntime(
     ])),
     tryStmt(
       [
-        decl(saEx, object([
-          {
-            key: 'fs',
-            value: array([
-              call(id(mf), [
-                id(saId),
-                id(saA),
-                lit(-1),
-                id(saTv),
-                id(saCells),
-                un('void', lit(0)),
-                id(saHm),
-              ]),
+        ...(needsRel
+          ? [
+              decl(saEx, object([
+                {
+                  key: 'fs',
+                  value: array([
+                    call(id(mf), [
+                      id(saId),
+                      id(saA),
+                      lit(-1),
+                      id(saTv),
+                      id(saCells),
+                      un('void', lit(0)),
+                      id(saHm),
+                    ]),
+                  ]),
+                },
+                { key: 'cap', value: id(saCap) },
+              ])),
+              ...(fiber === undefined
+                ? []
+                : [expr(assign(id(lastEx), id(saEx)))]),
+              decl(saO, call(id(dr), [id(saCtx), id(saEx)])),
+            ]
+          : [
+              decl(saO, call(id(dr), [
+                id(saCtx),
+                object([
+                  {
+                    key: 'fs',
+                    value: array([
+                      call(id(mf), [
+                        id(saId),
+                        id(saA),
+                        lit(-1),
+                        id(saTv),
+                        id(saCells),
+                        un('void', lit(0)),
+                        id(saHm),
+                      ]),
+                    ]),
+                  },
+                  { key: 'cap', value: id(saCap) },
+                ]),
+              ])),
             ]),
-          },
-          { key: 'cap', value: id(saCap) },
-        ])),
-        ...(fiber === undefined
-          ? []
-          : [expr(assign(id(lastEx), id(saEx)))]),
-        decl(saO, call(id(dr), [id(saCtx), id(saEx)])),
         ifStmt(bin('===', prop(id(saO), 'k'), lit(2)), [
           expr(call(id(sr), [id(saCtx), prop(id(saO), 'r')])),
         ]),
@@ -1284,25 +1309,55 @@ export function emitRegisterRuntime(
     ifStmt(prop(index(id(P), id(enId)), 'a'), [
       ret(call(id(sa), [id(enCtx), id(enId), id(enArgs), array([]), id(enTv), un('void', lit(0))])),
     ]),
-    decl(enEx, object([
-      {
-        key: 'fs',
-        value: array([
-          call(id(mf), [
-            id(enId),
-            id(enArgs),
-            lit(-1),
-            id(enTv),
-            array([]),
-            un('void', lit(0)),
-            un('void', lit(0)),
-          ]),
+    ...(fiber === undefined
+      ? [
+          ret(
+            prop(
+              call(id(dr), [
+                id(enCtx),
+                object([
+                  {
+                    key: 'fs',
+                    value: array([
+                      call(id(mf), [
+                        id(enId),
+                        id(enArgs),
+                        lit(-1),
+                        id(enTv),
+                        array([]),
+                        un('void', lit(0)),
+                        un('void', lit(0)),
+                      ]),
+                    ]),
+                  },
+                  { key: 'cap', value: lit(null) },
+                ]),
+              ]),
+              'v',
+            ),
+          ),
+        ]
+      : [
+          decl(enEx, object([
+            {
+              key: 'fs',
+              value: array([
+                call(id(mf), [
+                  id(enId),
+                  id(enArgs),
+                  lit(-1),
+                  id(enTv),
+                  array([]),
+                  un('void', lit(0)),
+                  un('void', lit(0)),
+                ]),
+              ]),
+            },
+            { key: 'cap', value: lit(null) },
+          ])),
+          expr(assign(id(lastEx), id(enEx))),
+          ret(prop(call(id(dr), [id(enCtx), id(enEx)]), 'v')),
         ]),
-      },
-      { key: 'cap', value: lit(null) },
-    ])),
-    ...(fiber === undefined ? [] : [expr(assign(id(lastEx), id(enEx)))]),
-    ret(prop(call(id(dr), [id(enCtx), id(enEx)]), 'v')),
   ];
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);

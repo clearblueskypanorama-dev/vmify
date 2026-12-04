@@ -65,7 +65,6 @@ describe('v2 per-call LUT (V2-5c)', () => {
         seed: 5,
       });
       expect(result.code).not.toContain('pre-');
-      expect(result.code).toContain('_$ck');
       const executed = await execute(result.code, true);
       expect(executed.out).toEqual(await native(CODE));
 

@@ -81,13 +81,21 @@ export function runRegisterPipeline(
     nodes: compilation.functions.flatMap((fn) => fn.nodes),
     superops: compilation.program.superops ?? [],
     metadata: new Map(),
+    program: compilation.program,
   };
   const transformed = runArtifactStage(artifact, ordered, {}, context);
   if (transformed.nodes !== artifact.nodes) {
     throw new RangeError(
-      'register pipeline artifact node rewrites arrive with V2-4c; plugins may only add metadata in V2-4a',
+      'artifact plugins must rewrite `program`; node-array replacement is not supported',
     );
   }
   const hooks = collectRuntimeHooks(ordered, {}, transformed);
-  return { compilation, graph, hooks };
+  return {
+    compilation: {
+      ...compilation,
+      program: transformed.program ?? compilation.program,
+    },
+    graph,
+    hooks,
+  };
 }

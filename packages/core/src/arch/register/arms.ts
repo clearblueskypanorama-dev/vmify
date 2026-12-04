@@ -257,6 +257,61 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
     add(Op.MESH_JUMP, mesh.build());
   }
+  if (env.features.hasChaos) {
+    const chaos = new ArmBuilder(env);
+    const functionExpr = prop(id(env.f), 'fn');
+    const nodeAt = (indexExpr: JsExpr): JsExpr =>
+      index(prop(functionExpr, 'n'), indexExpr);
+    const edge = chaos.local();
+    const salt = chaos.local();
+    const slots = chaos.local();
+    const route = chaos.local();
+    const hop = chaos.local();
+    const result = chaos.local();
+    const target = chaos.local();
+    const node = chaos.local();
+    const previous = chaos.local();
+    const i = chaos.local();
+    chaos.declare(edge, index(prop(functionExpr, 'x'), index(id(env.c), bin('+', id(env.pc), lit(1)))));
+    chaos.declare(salt, bin('>>>', index(id(env.c), bin('+', id(env.pc), lit(2))), lit(0)));
+    chaos.declare(slots, id(env.s), 'let');
+    chaos.declare(route, id(salt), 'let');
+    chaos.push(forRange(i, lit(0), bin('<', id(i), prop(id(edge), 'length')), increment(i), [
+      decl(hop, index(id(edge), id(i))),
+      decl(result, call({ kind: 'global', name: '_ch' }, [
+        index(id(hop), lit(0)),
+        id(slots),
+        index(id(hop), lit(1)),
+        id(route),
+        index(id(hop), lit(2)),
+      ])),
+      expr(assign(id(slots), prop(id(result), 's'))),
+      expr(assign(id(route), prop(id(result), 'o'))),
+    ]));
+    chaos.declare(
+      target,
+      bin('%', bin('>>>', id(route), lit(16)), prop(prop(functionExpr, 'n'), 'length')),
+    );
+    chaos.declare(node, nodeAt(id(target)));
+    chaos.declare(previous, prop(id(env.f), 'nd'));
+    chaos.push(...(env.nodeBeforeSwitch?.(id(previous), id(target)) ?? []));
+    chaos.assign(id(env.s), id(slots));
+    chaos.assign(prop(id(env.f), 'sl'), id(slots));
+    chaos.assign(prop(id(env.f), 'nd'), id(target));
+    if (env.features.hasEngines) {
+      chaos.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
+    }
+    chaos.assign(prop(id(env.f), 'c'), prop(id(node), 'c'));
+    chaos.assign(prop(id(env.f), 'k'), prop(id(node), 'k'));
+    chaos.assign(id(env.c), prop(id(node), 'c'));
+    chaos.assign(id(env.k), prop(id(node), 'k'));
+    chaos.assign(
+      id(env.pc),
+      bin('%', bin('&', id(route), lit(65535)), prop(id(env.c), 'length')),
+    );
+    chaos.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
+    add(Op.CHAOS_JUMP, chaos.build());
+  }
   add(Op.JLT, [
     expr(assign(
       id(env.pc),

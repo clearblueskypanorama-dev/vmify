@@ -10,9 +10,15 @@ import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { emitStringBlindSupport } from '../../runtime/emit/blind.js';
+import { emitChaosSupport } from '../../runtime/emit/chaos.js';
 import { emitUnpackDecoder } from '../../runtime/emit/unpack.js';
 import { detectRuntimeFeatures, type RuntimeFeatures } from '../../runtime/features.js';
-import type { VmFunction, VmNodeCode, VmProgram } from '../../runtime/types.js';
+import type {
+  ChaosEngineId,
+  VmFunction,
+  VmNodeCode,
+  VmProgram,
+} from '../../runtime/types.js';
 import { collectUsedOpcodes } from '../../runtime/used.js';
 import {
   buildArgsHelpers,
@@ -69,6 +75,8 @@ export interface RegisterEmitOptions {
   readonly packed?: PackedProgram;
   /** Key blinding for literal constants, or the packed decoder mode. */
   readonly stringBlinding?: StringBlindingMode;
+  /** Chaos sidecars for engines with build plans (`M3.2b`). */
+  readonly chaosPlans?: ReadonlyMap<number, unknown>;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -214,6 +222,16 @@ function shuffleInPlace<T>(values: T[], seed: number): void {
   }
 }
 
+function collectChaosEngineIds(program: VmProgram): ChaosEngineId[] {
+  const ids = new Set<number>();
+  for (const fn of program.functions) {
+    for (const edge of fn.chaos ?? []) {
+      for (const hop of edge.hops) ids.add(hop.engine);
+    }
+  }
+  return [...ids].sort((left, right) => left - right) as ChaosEngineId[];
+}
+
 function fallbackEngineSets(
   program: VmProgram,
   used: ReadonlySet<number>,
@@ -280,22 +298,37 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
       props.push({ key: 'h', value: handlerArray(entry.handlers) });
     }
   }
+  if (entry.chaos !== undefined && entry.chaos.length > 0) {
+    props.push({
+      key: 'x',
+      value: array(
+        entry.chaos.map((edge) =>
+          array(
+            edge.hops.map((hop) =>
+              array([
+                lit(hop.engine),
+                lit(hop.ticket),
+                newExpr(global('Uint8Array'), [
+                  array(Array.from(hop.prog).map((byte) => lit(byte))),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    });
+  }
   if (entry.isAsync === true) props.push({ key: 'a', value: lit(1) });
   if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
   if (entry.engine !== undefined) props.push({ key: 'e', value: lit(entry.engine) });
   return object(props);
 }
 
-function rejectUnsupported(program: VmProgram, features: RuntimeFeatures): void {
-  if (features.hasChaos || features.hasNodePool || features.hasIntegrity) {
+function rejectUnsupported(features: RuntimeFeatures): void {
+  if (features.hasNodePool || features.hasIntegrity) {
     throw new RangeError(
-      'the register runtime still rejects chaos/pool/integrity; they arrive with V2-4d',
+      'the register runtime still rejects pool/integrity; they arrive with V2-4d-2',
     );
-  }
-  for (const entry of program.functions) {
-    if (entry.chaos !== undefined && entry.chaos.length > 0) {
-      throw new RangeError('the register runtime does not emit chaos edges yet');
-    }
   }
 }
 
@@ -312,7 +345,7 @@ export function emitRegisterRuntime(
   }
   const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
   const features = detectRuntimeFeatures(program, used);
-  rejectUnsupported(program, features);
+  rejectUnsupported(features);
 
   const hooks = options.hooks ?? [];
   const session = createRuntimeBuildSession({ seed: 0 });
@@ -390,6 +423,14 @@ export function emitRegisterRuntime(
       : blinded === undefined || blinded.table.size === 0
         ? []
         : emitStringBlindSupport(blinded.mode);
+  if (features.hasChaos) {
+    rawPrelude.push(
+      ...emitChaosSupport(collectChaosEngineIds(program), {
+        seed,
+        ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
+      }),
+    );
+  }
 
   // `_mf` builds a frame from a function table entry.
   const mfId = fresh();

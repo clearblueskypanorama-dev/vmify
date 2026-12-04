@@ -3,6 +3,7 @@ import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import type { ValidationIssue } from '../isa/validate.js';
 import type { FrameSymbols, RuntimeBuildContext } from '../js-ast/context.js';
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
+import type { VmProgram } from '../runtime/types.js';
 
 /**
  * v2 pipeline contracts (`V2-3a`, `docs/IR.md` §4.20).
@@ -57,6 +58,8 @@ export interface BundleArtifact {
   readonly nodes: readonly CompiledNode<unknown>[];
   readonly superops: readonly DynamicSuperopSpec[];
   readonly metadata: ReadonlyMap<string, unknown>;
+  /** Full program view for artifact plugins that rewrite node tables. */
+  readonly program?: VmProgram;
 }
 
 /** Minimal writer the artifact codec exposes to architecture plugins. */

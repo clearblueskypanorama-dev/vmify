@@ -111,6 +111,11 @@ export interface RegisterEmitOptions {
   readonly asyncHops?: AsyncHopPolicy;
   /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
   readonly fiber?: FiberPolicy;
+  /**
+   * Emit a dispatch counter array and expose it as `entry.counters()`
+   * (`V2-6b`). Used by bench; production builds leave this off.
+   */
+  readonly counters?: boolean;
 }
 
 const global = (name: string): JsExpr => ({ kind: 'global', name });
@@ -682,6 +687,7 @@ export function emitRegisterRuntime(
   const drThis = fresh();
   const drPc = fresh();
   const drFiberLeft = fiber === undefined ? undefined : fresh();
+  const drCounters = options.counters === true ? fresh() : undefined;
   const drError = fresh();
   const drBid = fresh();
   const drHandler = fresh();
@@ -1033,6 +1039,20 @@ export function emitRegisterRuntime(
             ...(drFiberLeft === undefined
               ? []
               : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+            ...(drCounters === undefined
+              ? []
+              : [
+                  expr(
+                    assign(
+                      index(id(drCounters), index(id(drCode), id(drPc))),
+                      bin(
+                        '+',
+                        index(id(drCounters), index(id(drCode), id(drPc))),
+                        lit(1),
+                      ),
+                    ),
+                  ),
+                ]),
             switchStmt,
           ]),
         ],
@@ -1363,7 +1383,10 @@ export function emitRegisterRuntime(
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
   const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
   const entryStatements: JsStmt[] =
-    synthesis === undefined && perCall === undefined && fiber === undefined
+    synthesis === undefined &&
+    perCall === undefined &&
+    fiber === undefined &&
+    drCounters === undefined
       ? [ret(entryArrow)]
       : (() => {
           const entrySym = fresh();
@@ -1411,6 +1434,12 @@ export function emitRegisterRuntime(
               ]),
             )));
           }
+          if (drCounters !== undefined) {
+            statements.push(expr(assign(
+              prop(id(entrySym), 'counters'),
+              fn([], [ret(id(drCounters))], true),
+            )));
+          }
           statements.push(ret(id(entrySym)));
           return statements;
         })();
@@ -1422,6 +1451,9 @@ export function emitRegisterRuntime(
         : call(rawGlobal('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
     ),
     decl(D, lit(maxDepth)),
+    ...(drCounters === undefined
+      ? []
+      : [decl(drCounters, newExpr(global('Uint32Array'), [lit(256)]))]),
     ...(fiber === undefined ? [] : [decl(lastEx, un('void', lit(0)), 'let')]),
     ...prelude,
     ...session.topStatements(),

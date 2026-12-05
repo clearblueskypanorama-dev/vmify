@@ -46,7 +46,12 @@ export function builtinFeaturePlugins(
       }),
     );
     plugins.push(
-      nodePoolPlugin({ seed, maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES }),
+      nodePoolPlugin({
+        seal: true,
+        tamper: profile.tamperResponse,
+        rolling: profile.rollingFetch && profile.entangledCanopy,
+        maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+      }),
     );
   }
   if (profile.handlerMba) {

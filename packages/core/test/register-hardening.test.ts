@@ -10,6 +10,7 @@ import type { ModuleIR } from '../src/ir/types.js';
 import { packProgram } from '../src/pack/index.js';
 import { chaosCanopyPlugin } from '../src/features/chaos-canopy/index.js';
 import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
+import { nodePoolPlugin } from '../src/features/node-pool/index.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import type { BundleArtifact, RuntimeHooks } from '../src/pipeline/types.js';
@@ -100,6 +101,26 @@ function integrityHooks(
   return integritySealPlugin(options).createRuntimeHooks!(options, artifact);
 }
 
+function nodePoolHooks(
+  program: VmProgram,
+  tamper: 'passive' | 'degrade' | 'trap' = 'passive',
+  rolling = false,
+): RuntimeHooks {
+  const options = {
+    seal: true,
+    tamper,
+    rolling,
+    maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+  };
+  const artifact: BundleArtifact = {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  };
+  return nodePoolPlugin(options).createRuntimeHooks!(options, artifact);
+}
+
 function sandbox(): Record<string, unknown> {
   const box = Object.create(globalThis) as Record<string, unknown>;
   box.out = undefined;
@@ -139,7 +160,7 @@ function emit(
     maps,
     seed: SEED,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
-    hooks: [integrityHooks(sealed, tamper)],
+    hooks: [integrityHooks(sealed, tamper), nodePoolHooks(sealed, tamper)],
     ...extra,
   });
 }
@@ -219,7 +240,7 @@ describe('register integrity, seal and node pool (V2-4d-2)', () => {
       runtimeFnName: '__run',
       analysis: analyzeProgram(program),
       maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
-      hooks: [integrityHooks(sealed)],
+      hooks: [integrityHooks(sealed), nodePoolHooks(sealed)],
     });
     expect(await runtimeOf(source)(0, [])).toBe(thrown);
   });

@@ -46,6 +46,13 @@ export interface FrameInitSymbols {
   readonly program: SymId;
 }
 
+/** Node-pool reader symbols shared by the frame factory and the dispatcher (`V2-8f`). */
+export interface NodePoolSymbols {
+  readonly na: SymId;
+  readonly nr: SymId;
+  readonly ne: SymId;
+}
+
 /** Dispatcher locals that change during a cross-node catch transfer (`V2-8f`). */
 export interface CatchTransferSymbols extends NodeSwitchSymbols {
   readonly code: SymId;
@@ -138,11 +145,19 @@ export interface RuntimeHooks {
   onRuntimeStart?(ctx: RuntimeBuildContext, info: RuntimeStartInfo): void;
   /** Validate a freshly resolved function entry before its frame is built (`V2-8f`). */
   onFrameValidate?(syms: FrameInitSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Allocate frame-factory locals before the frame body is assembled (`V2-8f`). */
+  prepareFrame?(ctx: RuntimeBuildContext): { readonly code?: SymId } | undefined;
   /** Resolve the initial node code for a sealed node pool (`V2-8f`). */
   resolveFrameCode?(
     syms: FrameInitSymbols,
     ctx: RuntimeBuildContext,
-  ): { readonly sym: SymId; readonly statements: readonly JsStmt[] } | undefined;
+  ):
+    | {
+        readonly sym: SymId;
+        readonly statements: readonly JsStmt[];
+        readonly symbols?: NodePoolSymbols;
+      }
+    | undefined;
   /** Rewrite dispatcher locals during a cross-node catch transfer (`V2-8f`). */
   onCatchTransfer?(syms: CatchTransferSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
   extraFrameProperties?(

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
+import { nodePoolPlugin } from '../src/features/node-pool/index.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { lowerProgram } from '../src/ir/lower.js';
@@ -83,6 +84,16 @@ function emit(
     integrityOptions,
     artifact,
   );
+  const nodePoolOptions = {
+    seal: true,
+    tamper,
+    rolling: true,
+    maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+  };
+  const nodePool = nodePoolPlugin(nodePoolOptions).createRuntimeHooks!(
+    nodePoolOptions,
+    artifact,
+  );
   return emitRegisterRuntime(program, {
     runtimeFnName: '__run',
     seed: SEED,
@@ -94,7 +105,7 @@ function emit(
     stringBlinding: 'utf16',
     palette,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
-    hooks: [keyBlinding, integrity],
+    hooks: [keyBlinding, integrity, nodePool],
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     tamper,

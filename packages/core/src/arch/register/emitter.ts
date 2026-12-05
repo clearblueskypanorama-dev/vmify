@@ -22,7 +22,6 @@ import {
   type SynthesisOptions,
 } from '../../runtime/codegen/synthesis.js';
 import { analyzeProgramFeatures, type ProgramFeatures } from '../../runtime/analysis.js';
-import { DEFAULT_MAX_RESIDENT_NODES } from '../../runtime/pool.js';
 import type {
   AsyncHopPolicy,
   ChaosEngineId,
@@ -45,7 +44,6 @@ import {
   buildKeyChainHelper,
   buildMeshHelpers,
   buildNumericHelpers,
-  buildNodePoolHelper,
   buildPerCallHelper,
   buildPoisonHelper,
   buildSynthesisHelper,
@@ -73,7 +71,7 @@ import {
   composeInt32Binary,
   composeReadConst,
 } from '../../pipeline/runner.js';
-import type { ConstEmitter, RuntimeHooks } from '../../pipeline/types.js';
+import type { ConstEmitter, NodePoolSymbols, RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
 import { wrapInt32Mba, type Int32Op, type MbaOptions } from './mba.js';
 import { buildMergedArm, selectMergeGroups } from './merge.js';
@@ -565,23 +563,6 @@ export function emitRegisterRuntime(
     ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
     ...(poisonGroup === undefined ? [] : [poisonGroup]),
     ...(constRecordGroup === undefined ? [] : [constRecordGroup]),
-    ...(features.hasNodePool
-      ? [
-          helperGroupFrom(
-            'node-pool',
-            'runtime',
-            ['_na', '_nr', '_ne'],
-            (ctx) =>
-              buildNodePoolHelper(ctx, {
-                maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
-                P,
-                ...(features.hasRolling ? { rolling: true } : {}),
-                ...(omitDigest ? { computeKeys: true } : {}),
-                ...(keyChainGroup === undefined ? {} : { keyChain: keyChainGroup.def }),
-              }),
-          ),
-        ]
-      : []),
   ];
   const baseSymbols = new Map<string, SymId>([
     ['_P', P],
@@ -671,7 +652,17 @@ export function emitRegisterRuntime(
   const mfFrame = fresh();
   const mfNode = features.hasMesh ? fresh() : mfFn;
   const mfQ = features.hasPermutation ? fresh() : undefined;
-  const mfCode = features.hasNodePool ? fresh() : undefined;
+  const preparedFrame = hooks
+    .find((hook) => hook.prepareFrame !== undefined)
+    ?.prepareFrame?.(buildContext);
+  const mfCode = preparedFrame?.code;
+  let frameCode:
+    | {
+        readonly sym: SymId;
+        readonly statements: readonly JsStmt[];
+        readonly symbols?: NodePoolSymbols;
+      }
+    | undefined;
   const extraFrameProps = hooks.flatMap(
     (hook) => hook.extraFrameProperties?.(mfFn, mfId, buildContext) ?? [],
   );
@@ -693,16 +684,15 @@ export function emitRegisterRuntime(
     ...(mfQ === undefined ? [] : [decl(mfQ, prop(id(mfNode), 'y'))]),
     ...(mfCode === undefined
       ? []
-      : [
-          decl(
-            mfCode,
-            cond(
-              bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
-              call(helper('_na'), [id(mfId), lit(0)]),
-              prop(id(mfNode), 'c'),
-            ),
-          ),
-        ]),
+      : (() => {
+          frameCode = hooks
+            .find((hook) => hook.resolveFrameCode !== undefined)
+            ?.resolveFrameCode?.(
+              { fn: mfFn, fnId: id(mfId), node: mfNode, program: P },
+              buildContext,
+            );
+          return frameCode?.statements ?? [];
+        })()),
     decl(mfSl, call(prop(newExpr(global('Array'), [prop(id(mfFn), 's')]), 'fill'), [
       un('void', lit(0)),
     ])),
@@ -732,7 +722,7 @@ export function emitRegisterRuntime(
       { key: 'fn', value: id(mfFn) },
       { key: 'sl', value: id(mfSl) },
       { key: 'pc', value: lit(0) },
-      { key: 'c', value: mfCode === undefined ? prop(id(mfNode), 'c') : id(mfCode) },
+      { key: 'c', value: frameCode === undefined ? prop(id(mfNode), 'c') : id(frameCode.sym) },
       { key: 'k', value: prop(id(mfNode), 'k') },
       { key: 'rd', value: id(mfRd) },
       { key: 'tv', value: id(mfTv) },
@@ -771,7 +761,7 @@ export function emitRegisterRuntime(
       ...(features.hasEngines
         ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
         : []),
-      ...(features.hasNodePool ? [{ key: 'fid', value: id(mfId) }] : []),
+      ...extraFrameProps,
       ...(hops === undefined
         ? []
         : [
@@ -787,7 +777,6 @@ export function emitRegisterRuntime(
             { key: 'pn', value: lit(-1) },
             { key: 'ep', value: un('void', lit(0)) },
           ]),
-      ...extraFrameProps,
     ])),
     ...(perCall === undefined
       ? []
@@ -820,6 +809,7 @@ export function emitRegisterRuntime(
       : [expr(call(id(lease.le), [id(mfFrame), id(mfNode), lit(0)]))]),
     ret(id(mfFrame)),
   ];
+  const nodePoolSymbols = frameCode?.symbols;
 
   const engineSets = features.hasEngines
     ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
@@ -971,6 +961,7 @@ export function emitRegisterRuntime(
         : call(id(imulSym), [lhs, rhs]),
     ...(release === undefined ? {} : { release: release.sym }),
     ...(perCall === undefined ? {} : { perCall: true }),
+    ...(nodePoolSymbols === undefined ? {} : { nodePool: nodePoolSymbols }),
     ...(hops === undefined
       ? {}
       : {
@@ -1225,21 +1216,21 @@ export function emitRegisterRuntime(
                 expr(assign(prop(id(drFrame), 'sl'), id(drSlots))),
               ]
             : []),
-          ...(features.hasNodePool
-            ? [
+          ...(nodePoolSymbols === undefined
+            ? []
+            : [
                 decl(
                   drCatchCode,
                   cond(
                     bin('!==', id(drCatchNode), id(drCatchPrevious)),
-                    call(helper('_na'), [
+                    call(id(nodePoolSymbols.na), [
                       prop(id(drFrame), 'fid'),
                       id(drCatchNode),
                     ]),
                     id(drCode),
                   ),
                 ),
-              ]
-            : []),
+              ]),
           expr(assign(handlerNode, id(drCatchNode))),
           ...(features.hasRolling
             ? [
@@ -1259,31 +1250,31 @@ export function emitRegisterRuntime(
             : []),
           expr(assign(
             prop(id(drFrame), 'c'),
-            features.hasNodePool
-              ? id(drCatchCode)
-              : prop(id(drCatchNodeCode), 'c'),
+            nodePoolSymbols === undefined
+              ? prop(id(drCatchNodeCode), 'c')
+              : id(drCatchCode),
           )),
           expr(assign(prop(id(drFrame), 'k'), prop(id(drCatchNodeCode), 'k'))),
           expr(assign(
             id(drCode),
-            features.hasNodePool
-              ? id(drCatchCode)
-              : prop(id(drCatchNodeCode), 'c'),
+            nodePoolSymbols === undefined
+              ? prop(id(drCatchNodeCode), 'c')
+              : id(drCatchCode),
           )),
           expr(assign(id(drConsts), prop(id(drCatchNodeCode), 'k'))),
-          ...(features.hasNodePool
-            ? [
+          ...(nodePoolSymbols === undefined
+            ? []
+            : [
                 ifStmt(
                   bin('!==', id(drCatchNode), id(drCatchPrevious)),
                   [
-                    expr(call(helper('_nr'), [
+                    expr(call(id(nodePoolSymbols.nr), [
                       prop(id(drFrame), 'fid'),
                       id(drCatchPrevious),
                     ])),
                   ],
                 ),
-              ]
-            : []),
+              ]),
           ...hotNodeAfterSwitch(id(drCatchPrevious), id(drCatchNode)),
         ]),
       ]
@@ -1322,9 +1313,9 @@ export function emitRegisterRuntime(
       ? []
       : [expr(call(helper('_xl'), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
-    ...(features.hasNodePool
-      ? [expr(call(helper('_nr'), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]
-      : []),
+    ...(nodePoolSymbols === undefined
+      ? []
+      : [expr(call(id(nodePoolSymbols.nr), [prop(id(drFrame), 'fid'), prop(id(drFrame), 'nd')]))]),
     decl(drCaller, index(id(drFs), bin('-', prop(id(drFs), 'length'), lit(1)))),
     ifStmt(bin('===', id(drCaller), un('void', lit(0))), [throwStmt(id(drError))]),
     expr(assign(id(drFrame), id(drCaller))),
@@ -1539,19 +1530,19 @@ export function emitRegisterRuntime(
       ...(perCall === undefined
         ? []
         : [expr(call(helper('_xl'), [id(relFrame)]))]),
-      ...(features.hasNodePool
-        ? [expr(call(helper('_nr'), [
+      ...(nodePoolSymbols === undefined
+        ? []
+        : [expr(call(id(nodePoolSymbols.nr), [
             prop(id(relFrame), 'fid'),
             prop(id(relFrame), 'nd'),
-          ]))]
-        : []),
+          ]))]),
     ]),
   ];
 
   const needsRel =
     release !== undefined ||
     perCall !== undefined ||
-    features.hasNodePool ||
+    nodePoolSymbols !== undefined ||
     hops !== undefined;
   const captureSemantic =
     options.zeroIntrinsicCore === true && options.captureIntrinsics === true;
@@ -1596,8 +1587,9 @@ export function emitRegisterRuntime(
   );
 
   const hrBody: JsStmt[] = [
-    ...(features.hasNodePool
-      ? [
+    ...(nodePoolSymbols === undefined
+      ? []
+      : [
           ifStmt(
             bin(
               '!==',
@@ -1607,15 +1599,14 @@ export function emitRegisterRuntime(
             [
               expr(assign(
                 prop(prop(id(hrR), 'f'), 'c'),
-                call(helper('_ne'), [
+                call(id(nodePoolSymbols.ne), [
                   prop(prop(id(hrR), 'f'), 'fid'),
                   prop(prop(id(hrR), 'f'), 'nd'),
                 ]),
               )),
             ],
           ),
-        ]
-      : []),
+        ]),
     tryStmt(
       [
         decl(hrO, call(id(dr), [
@@ -1638,19 +1629,19 @@ export function emitRegisterRuntime(
   ];
 
   const raBody: JsStmt[] = [
-    ...(features.hasNodePool
-      ? [
+    ...(nodePoolSymbols === undefined
+      ? []
+      : [
           ifStmt(
             bin('!==', prop(prop(raFrame, 'fn'), 'n'), un('void', lit(0))),
             [
               expr(assign(
                 prop(raFrame, 'c'),
-                call(helper('_ne'), [prop(raFrame, 'fid'), prop(raFrame, 'nd')]),
+                call(id(nodePoolSymbols.ne), [prop(raFrame, 'fid'), prop(raFrame, 'nd')]),
               )),
             ],
           ),
-        ]
-      : []),
+        ]),
     ifStmt(id(raOk), [
       expr(assign(prop(raFrame, 'pc'), prop(id(raR), 'rp'))),
       expr(assign(index(prop(raFrame, 'sl'), prop(id(raR), 'dst')), id(raV))),

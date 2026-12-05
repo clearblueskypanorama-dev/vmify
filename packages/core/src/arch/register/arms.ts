@@ -2,6 +2,7 @@ import type { DynamicSuperopArg, DynamicSuperopSpec } from '../../isa/dynamic-su
 import { Op } from '../../isa/spec.js';
 import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import type { NodePoolSymbols } from '../../pipeline/types.js';
 import type { ProgramFeatures } from '../../runtime/analysis.js';
 
 /**
@@ -47,6 +48,8 @@ export interface NativeArmEnvironment {
   readonly release?: SymId;
   /** Per-call LUT active (`V2-5c`); arms release it before popping a frame. */
   readonly perCall?: boolean;
+  /** Sealed node-pool readers (`V2-8f`); absent keeps the plain node table. */
+  readonly nodePool?: NodePoolSymbols;
   /** Post-await mesh handoff (`V2-5c`). */
   readonly hops?: {
     readonly budget: number;
@@ -363,13 +366,14 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       );
       mesh.assign(prop(id(env.f), 'sl'), id(env.s));
     }
-    const nextCode = env.features.hasNodePool ? mesh.local() : undefined;
-    if (nextCode !== undefined) {
+    const nodePool = env.nodePool;
+    const nextCode = nodePool === undefined ? undefined : mesh.local();
+    if (nodePool !== undefined && nextCode !== undefined) {
       mesh.declare(
         nextCode,
         cond(
           bin('!==', id(target), id(previous)),
-          call(env.helper('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          call(id(nodePool.na), [prop(id(env.f), 'fid'), id(target)]),
           id(env.c),
         ),
       );
@@ -389,10 +393,10 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     mesh.assign(id(env.c), nextCode === undefined ? prop(id(node), 'c') : id(nextCode));
     mesh.assign(id(env.k), prop(id(node), 'k'));
     mesh.assign(id(env.pc), id(targetPc));
-    if (nextCode !== undefined) {
+    if (nodePool !== undefined) {
       mesh.push(ifStmt(
         bin('!==', id(target), id(previous)),
-        [expr(call(env.helper('_nr'), [
+        [expr(call(id(nodePool.nr), [
           prop(id(env.f), 'fid'),
           id(previous),
         ]))],
@@ -449,13 +453,14 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     chaos.push(...(env.nodeBeforeSwitch?.(id(previous), id(target)) ?? []));
     chaos.assign(id(env.s), id(slots));
     chaos.assign(prop(id(env.f), 'sl'), id(slots));
-    const nextCode = env.features.hasNodePool ? chaos.local() : undefined;
-    if (nextCode !== undefined) {
+    const nodePool = env.nodePool;
+    const nextCode = nodePool === undefined ? undefined : chaos.local();
+    if (nodePool !== undefined && nextCode !== undefined) {
       chaos.declare(
         nextCode,
         cond(
           bin('!==', id(target), id(previous)),
-          call(env.helper('_na'), [prop(id(env.f), 'fid'), id(target)]),
+          call(id(nodePool.na), [prop(id(env.f), 'fid'), id(target)]),
           id(env.c),
         ),
       );
@@ -480,10 +485,10 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       bin('%', bin('&', id(route), lit(65535)), prop(id(env.c), 'length')),
     );
     chaos.declare(targetPc, id(env.pc));
-    if (nextCode !== undefined) {
+    if (nodePool !== undefined) {
       chaos.push(ifStmt(
         bin('!==', id(target), id(previous)),
-        [expr(call(env.helper('_nr'), [
+        [expr(call(id(nodePool.nr), [
           prop(id(env.f), 'fid'),
           id(previous),
         ]))],
@@ -1360,8 +1365,9 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
       b.push(expr(call(env.helper('_xl'), [id(env.f)])));
     }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
-    if (features.hasNodePool) {
-      b.push(expr(call(env.helper('_nr'), [
+    const nodePool = env.nodePool;
+    if (nodePool !== undefined) {
+      b.push(expr(call(id(nodePool.nr), [
         prop(id(env.f), 'fid'),
         prop(id(env.f), 'nd'),
       ])));
@@ -1377,10 +1383,10 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     root.push(ret(object([{ key: 'k', value: lit(0) }, { key: 'v', value: id(v) }])));
     b.push(ifStmt(bin('===', id(ca), un('void', lit(0))), root));
     b.assign(index(prop(id(ca), 'sl'), prop(id(env.f), 'rd')), id(v));
-    if (features.hasNodePool) {
+    if (nodePool !== undefined) {
       b.push(ifStmt(
         bin('!==', prop(prop(id(ca), 'fn'), 'n'), un('void', lit(0))),
-        [expr(assign(prop(id(ca), 'c'), call(env.helper('_ne'), [
+        [expr(assign(prop(id(ca), 'c'), call(id(nodePool.ne), [
           prop(id(ca), 'fid'),
           prop(id(ca), 'nd'),
         ])))],

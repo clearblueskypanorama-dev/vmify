@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { syncFiberPlugin } from '../src/features/sync-fiber/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
@@ -27,8 +28,9 @@ const V2_RECIPE: PipelineRecipe = {
 
 const V2_RUNTIME = {
   asyncHops: { budget: 8, seed: 1 },
-  fiber: { budget: 64, ratio: 0.15, seed: 1 },
 } as const;
+
+const FIBER = { seed: 1, budget: 64, ratio: 0.15, reversibleDecoys: false } as const;
 
 type Runner = (sandbox: Record<string, unknown>) => unknown;
 type EmittedRunner = (
@@ -138,9 +140,16 @@ async function execute(run: Runner): Promise<Snapshot> {
 }
 
 function emitV2(program: VmProgram): EmittedRunner {
+  const fiber = syncFiberPlugin(FIBER).createRuntimeHooks!(FIBER, {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  });
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__contract_v2',
     seed: 1,
+    hooks: [fiber],
     ...V2_RUNTIME,
   });
   const factory = new Function(`${code}\nreturn __contract_v2;`) as () => EmittedRunner;

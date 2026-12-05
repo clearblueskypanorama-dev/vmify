@@ -5,6 +5,7 @@ import {
   planDispatchSlices,
   selectDispatcherTopology,
 } from '../src/arch/register/dispatcher.js';
+import { syncFiberPlugin } from '../src/features/sync-fiber/index.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { lowerProgram } from '../src/ir/lower.js';
@@ -75,6 +76,26 @@ function emitSplit(
   const logical = pipeline.compilation.program;
   const maps = buildEngineMaps(SEED);
   const physical = remapProgramOpcodes(logical, maps);
+  const fiberOptions =
+    options.fiberBudget === undefined
+      ? undefined
+      : {
+          seed: SEED,
+          budget: options.fiberBudget,
+          ratio: 0.35,
+          reversibleDecoys: false,
+        };
+  const hooks =
+    fiberOptions === undefined
+      ? undefined
+      : [
+          syncFiberPlugin(fiberOptions).createRuntimeHooks!(fiberOptions, {
+            nodes: [],
+            superops: physical.superops ?? [],
+            metadata: new Map(),
+            program: physical,
+          }),
+        ];
   const source = emitRegisterRuntime(physical, {
     runtimeFnName: '__run',
     analysis: analyzeProgram(logical),
@@ -82,15 +103,7 @@ function emitSplit(
     seed: SEED,
     nodeSlices: true,
     hotEngines: pipeline.hotEngines,
-    ...(options.fiberBudget === undefined
-      ? {}
-      : {
-          fiber: {
-            budget: options.fiberBudget,
-            ratio: 0.35,
-            seed: SEED,
-          },
-        }),
+    ...(hooks === undefined ? {} : { hooks }),
   });
   return { module, pipeline, source };
 }

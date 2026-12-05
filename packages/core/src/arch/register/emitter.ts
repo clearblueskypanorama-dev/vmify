@@ -17,7 +17,6 @@ import { analyzeProgramFeatures, type ProgramFeatures } from '../../runtime/anal
 import type {
   AsyncHopPolicy,
   ChaosEngineId,
-  FiberPolicy,
   TamperPolicy,
   VmFunction,
   VmNodeCode,
@@ -29,7 +28,6 @@ import {
   buildClassHelpers,
   buildClosureHelpers,
   buildConstRecordHelper,
-  buildFiberHelper,
   buildGlobalHelpers,
   buildHandlerHelpers,
   buildKeyChainHelper,
@@ -38,7 +36,6 @@ import {
   buildPoisonHelper,
   buildTdzHelper,
   HELPER_IMUL32,
-  HELPER_LEASE,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
 import {
@@ -60,7 +57,13 @@ import {
   composeInt32Binary,
   composeReadConst,
 } from '../../pipeline/runner.js';
-import type { ConstEmitter, NodePoolSymbols, RuntimeHooks } from '../../pipeline/types.js';
+import type {
+  ConstEmitter,
+  DispatcherKernel,
+  KernelContribution,
+  NodePoolSymbols,
+  RuntimeHooks,
+} from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
 import { buildMergedArm, selectMergeGroups } from './merge.js';
 import { applyOperandOffsets } from './operand-words.js';
@@ -113,10 +116,6 @@ export interface RegisterEmitOptions {
   readonly mergedHandlers?: boolean;
   /** Post-await cross-node handoff (`V2-5c`); needs async + mesh. */
   readonly asyncHops?: AsyncHopPolicy;
-  /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
-  readonly fiber?: FiberPolicy;
-  /** Two-tier reversible fiber decoys (`V2-8e`); needs mesh and fiber. */
-  readonly reversibleFiberDecoys?: boolean;
   /**
    * Emit a dispatch counter array and expose it as `entry.counters()`
    * (`V2-6b`). Used by bench; production builds leave this off.
@@ -401,10 +400,6 @@ export function emitRegisterRuntime(
     options.asyncHops !== undefined && features.hasAsync && features.hasMesh
       ? options.asyncHops
       : undefined;
-  const fiber = options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
-  const reversibleDecoys =
-    options.reversibleFiberDecoys === true && features.hasMesh && fiber !== undefined;
-  const lease = reversibleDecoys ? buildContext.useHelperGroup(HELPER_LEASE) : undefined;
   const hopCounter = hops === undefined ? undefined : fresh();
 
   const P = fresh();
@@ -414,6 +409,21 @@ export function emitRegisterRuntime(
   const sr = fresh();
   const ra = fresh();
   const sa = fresh();
+
+  const kernel: DispatcherKernel = {
+    mesh: features.hasMesh,
+    async: features.hasAsync,
+    seed,
+    program: P,
+    run: dr,
+    resume: sr,
+    frameFactory: mf,
+    fresh,
+  };
+  const contributions = hooks.flatMap((hook) => {
+    const installed = hook.installKernel?.(kernel, buildContext);
+    return installed === undefined ? [] : [installed];
+  });
 
   const keyChainGroup =
     features.hasRolling || omitDigest
@@ -471,13 +481,6 @@ export function emitRegisterRuntime(
     ),
     helperGroupFrom('class', 'runtime', ['_VC', '_Cls', '_ic', '_sb'], withFresh(buildClassHelpers)),
     helperGroupFrom('mesh', 'runtime', ['_mv'], withFresh(buildMeshHelpers)),
-    ...(fiber === undefined
-      ? []
-      : [
-          helperGroupFrom('fiber', 'runtime', ['_fs'], (ctx) =>
-            buildFiberHelper(ctx, fiber),
-          ),
-        ]),
     ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
     ...(poisonGroup === undefined ? [] : [poisonGroup]),
     ...(constRecordGroup === undefined ? [] : [constRecordGroup]),
@@ -510,6 +513,9 @@ export function emitRegisterRuntime(
   const packedPerCall = hooks.some(
     (hook) => hook.packedFeatures?.().perCall === true,
   );
+  const packedQuiescent =
+    hooks.some((hook) => hook.packedFeatures?.().quiescent === true) ||
+    contributions.some((item) => item.packedFeatures?.().quiescent === true);
   // Helpers are built on first reference, so unused groups never reach the
   // bundle and their symbols never shift the arena.
   const helper = (name: string): JsExpr => {
@@ -543,7 +549,7 @@ export function emitRegisterRuntime(
             ...(packedPerCall ? { perCall: true } : {}),
             ...(options.palette === undefined ? {} : { palette: options.palette }),
             ...(features.hasRolling ? { rolling: true } : {}),
-            ...(reversibleDecoys ? { quiescent: true } : {}),
+            ...(packedQuiescent ? { quiescent: true } : {}),
           }),
         );
   const rawPrelude: string[] = hooks.flatMap(
@@ -658,14 +664,6 @@ export function emitRegisterRuntime(
       { key: 'hm', value: id(mfHm) },
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
-      ...(reversibleDecoys
-        ? [
-            { key: 'ms', value: lit(-1) },
-            { key: 'mm', value: lit(0) },
-            { key: 'mp', value: lit(-1) },
-            { key: 'mq', value: lit(-1) },
-          ]
-        : []),
       ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
       ...(features.hasRolling
         ? [
@@ -697,9 +695,13 @@ export function emitRegisterRuntime(
           ]),
     ])),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
-    ...(lease === undefined || !features.hasMesh
-      ? []
-      : [expr(call(id(lease.le), [id(mfFrame), id(mfNode), lit(0)]))]),
+    ...contributions.flatMap(
+      (item) =>
+        item.onFrameBuilt?.(
+          { frame: mfFrame, node: features.hasMesh ? mfNode : mfFn },
+          buildContext,
+        ) ?? [],
+    ),
     ret(id(mfFrame)),
   ];
   const nodePoolSymbols = frameCode?.symbols;
@@ -726,7 +728,6 @@ export function emitRegisterRuntime(
   const drSlots = fresh();
   const drThis = fresh();
   const drPc = fresh();
-  const drFiberLeft = fiber === undefined ? undefined : fresh();
   const drCounters = options.counters === true ? fresh() : undefined;
   const drSliceResult = sliced ? fresh() : undefined;
   const drError = fresh();
@@ -769,34 +770,46 @@ export function emitRegisterRuntime(
       ? (frame, indexExpr) => call(helper('_rc'), [id(frame.frame), indexExpr])
       : buildContext.readConst,
   );
+  const kernelSwitch = (
+    allowTier2: boolean,
+    fromNode: JsExpr,
+    toNode: JsExpr,
+  ) => ({
+    frame: frameSymbols,
+    fromNode,
+    toNode,
+    allowTier2,
+    splitDispatch: sliced,
+    hasHandlers: features.hasHandlers,
+    helper,
+  });
   const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => [
-    ...(lease === undefined
-      ? []
-      : [expr(call(id(lease.fl), [id(drFrame)]))]),
+    ...contributions.flatMap(
+      (item) =>
+        item.onNodeBeforeSwitch?.(kernelSwitch(false, fromNode, toNode), buildContext) ?? [],
+    ),
     ...hooks.flatMap(
       (hook) =>
         hook.onNodeBeforeSwitch?.(
-          { frame: frameSymbols, fromNode, toNode },
+          { frame: frameSymbols, fromNode, toNode, allowTier2: false },
           buildContext,
         ) ?? [],
     ),
   ];
   const nodeAfterSwitchFor = (allowTier2: boolean) =>
-    (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => {
-      const switched = hooks.flatMap(
+    (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => [
+      ...contributions.flatMap(
+        (item) =>
+          item.onNodeAfterSwitch?.(kernelSwitch(allowTier2, fromNode, toNode), buildContext) ?? [],
+      ),
+      ...hooks.flatMap(
         (hook) =>
           hook.onNodeAfterSwitch?.(
-            { frame: frameSymbols, fromNode, toNode },
+            { frame: frameSymbols, fromNode, toNode, allowTier2 },
             buildContext,
           ) ?? [],
-      );
-      if (lease === undefined) return switched;
-      const node = index(prop(prop(id(drFrame), 'fn'), 'n'), toNode);
-      return [
-        ...switched,
-        expr(call(id(lease.le), [id(drFrame), node, lit(allowTier2 ? 1 : 0)])),
-      ];
-    };
+      ),
+    ];
   const hotNodeAfterSwitch = nodeAfterSwitchFor(false);
   const coldNodeAfterSwitch = nodeAfterSwitchFor(true);
   const nodeAfterSwitch = coldNodeAfterSwitch;
@@ -821,6 +834,19 @@ export function emitRegisterRuntime(
       plain,
     );
   };
+  const nodeScheduler = (node: JsExpr, targetPc: JsExpr): readonly JsStmt[] =>
+    contributions.flatMap(
+      (item) =>
+        item.onNodeScheduler?.(
+          {
+            ...kernelSwitch(true, node, node),
+            toNode: node,
+            toPc: targetPc,
+            fresh,
+          },
+          buildContext,
+        ) ?? [],
+    );
   const armEnv: NativeArmEnvironment = {
     f: drFrame,
     c: drCode,
@@ -856,50 +882,19 @@ export function emitRegisterRuntime(
             allowPrelude: hops.allowPrelude === true,
           },
         }),
-    ...(fiber === undefined
-      ? {}
-      : { fiber: { budget: fiber.budget, left: drFiberLeft! } }),
     ...(sliced ? { splitDispatch: true } : {}),
     nodeBeforeSwitch,
     nodeAfterSwitch,
+    nodeScheduler,
   };
-  const leaseBarrier = reversibleDecoys && lease !== undefined
-    ? (): readonly JsStmt[] => [expr(call(id(lease.fl), [id(drFrame)]))]
-    : undefined;
-  const decoyRead = lease === undefined
-    ? undefined
-    : (at: JsExpr): JsExpr =>
-        cond(
-          bin('===', at, prop(id(drFrame), 'ms')),
-          bin('|', bin('^', index(id(drSlots), at), prop(id(drFrame), 'mm')), lit(0)),
-          index(id(drSlots), at),
-        );
-  const decoyWrite = lease === undefined
-    ? undefined
-    : (at: JsExpr, value: JsExpr): JsStmt => {
-        const t = fresh();
-        const leaseSlot = prop(id(drFrame), 'ms');
-        return {
-          kind: 'block',
-          stmts: [
-            decl(t, value, 'let'),
-            ifStmt(bin('===', at, leaseSlot), [
-              ifStmt(call(id(lease.i32), [id(t)]), [
-                expr(assign(
-                  index(id(drSlots), at),
-                  bin('|', bin('^', id(t), prop(id(drFrame), 'mm')), lit(0)),
-                )),
-              ], [
-                expr(assign(leaseSlot, lit(-1))),
-                expr(assign(prop(id(drFrame), 'mm'), lit(0))),
-                expr(assign(index(id(drSlots), at), id(t))),
-              ]),
-            ], [
-              expr(assign(index(id(drSlots), at), id(t))),
-            ]),
-          ],
-        };
-      };
+  const armInstrumentation = contributions
+    .map((item) =>
+      item.armInstrumentation?.({ frame: drFrame, slots: drSlots, fresh }),
+    )
+    .find((item) => item !== undefined);
+  const leaseBarrier = armInstrumentation?.leaseBarrier;
+  const decoyRead = armInstrumentation?.readSlot;
+  const decoyWrite = armInstrumentation?.writeSlot;
   const hotArmEnv: NativeArmEnvironment = leaseBarrier === undefined
     ? armEnv
     : { ...armEnv, leaseBarrier, nodeAfterSwitch: hotNodeAfterSwitch };
@@ -1182,9 +1177,9 @@ export function emitRegisterRuntime(
     ),
     ifStmt(bin('!==', id(drHandler), un('void', lit(0))), [
       ...catchTransfer,
-      ...(lease === undefined
-        ? []
-        : [expr(call(id(lease.fl), [id(drFrame)]))]),
+      ...contributions.flatMap(
+        (item) => item.releaseFrame?.(drFrame, buildContext) ?? [],
+      ),
       ifStmt(bin('>=', index(id(drHandler), lit(3)), lit(0)), [
         expr(assign(index(id(drSlots), index(id(drHandler), lit(3))), id(drError))),
       ]),
@@ -1230,6 +1225,17 @@ export function emitRegisterRuntime(
             ),
           ),
         ];
+  const instructionStatements = contributions.flatMap(
+    (item) => item.onInstruction?.() ?? [],
+  );
+  const sliceResult: readonly JsStmt[] =
+    drSliceResult === undefined
+      ? []
+      : contributions.some((item) => item.onSliceResult !== undefined)
+        ? contributions.flatMap(
+            (item) => item.onSliceResult?.(id(drSliceResult), drEx) ?? [],
+          )
+        : [ifStmt(bin('!==', id(drSliceResult), lit(1)), [ret(id(drSliceResult))])];
   const sliceDecls: JsStmt[] = [];
   const sliceCases: {
     tests: readonly JsExpr[];
@@ -1251,9 +1257,7 @@ export function emitRegisterRuntime(
                 ),
                 [ret(lit(1))],
               ),
-              ...(drFiberLeft === undefined
-                ? []
-                : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+              ...instructionStatements,
               ...countInstruction,
               buildDispatch(
                 engineSets.get(engine) ?? used,
@@ -1281,9 +1285,7 @@ export function emitRegisterRuntime(
             [
               ...pendingThrow,
               forInf([
-                ...(drFiberLeft === undefined
-                  ? []
-                  : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+                ...instructionStatements,
                 ...countInstruction,
                 switchStmt,
               ]),
@@ -1305,28 +1307,7 @@ export function emitRegisterRuntime(
                 cases: sliceCases,
                 defaultBody: [badEngine],
               },
-              ...(drFiberLeft === undefined
-                ? [ifStmt(bin('!==', id(drSliceResult), lit(1)), [ret(id(drSliceResult))])]
-                : [
-                    ifStmt(
-                      bin('===', id(drSliceResult), lit(2)),
-                      [
-                        expr(assign(
-                          id(drFiberLeft),
-                          call(helper('_fs'), [
-                            id(drEx),
-                            bin('-', lit(fiber!.budget), id(drFiberLeft)),
-                          ]),
-                        )),
-                      ],
-                      [
-                        ifStmt(
-                          bin('!==', id(drSliceResult), lit(1)),
-                          [ret(id(drSliceResult))],
-                        ),
-                      ],
-                    ),
-                  ]),
+              ...sliceResult,
             ],
             drError,
             [forInf(handlerSearch)],
@@ -1345,9 +1326,7 @@ export function emitRegisterRuntime(
     decl(drSlots, prop(id(drFrame), 'sl'), 'let'),
     decl(drThis, prop(id(drFrame), 'tv'), 'let'),
     decl(drPc, prop(id(drFrame), 'pc'), 'let'),
-    ...(drFiberLeft === undefined
-      ? []
-      : [decl(drFiberLeft, lit(fiber!.budget), 'let')]),
+    ...contributions.flatMap((item) => item.onDispatcherStart?.() ?? []),
     ...dispatchHoisted,
     ...(drSliceResult === undefined
       ? []
@@ -1366,7 +1345,7 @@ export function emitRegisterRuntime(
   const rel = fresh();
   const relFs = fresh();
   const relFrame = fresh();
-  const lastEx = fresh();
+  const continuation = fresh();
   const raCtx = fresh();
   const raR = fresh();
   const raOk = fresh();
@@ -1403,9 +1382,9 @@ export function emitRegisterRuntime(
   const relBody: JsStmt[] = [
     whileStmt(bin('>', prop(id(relFs), 'length'), lit(0)), [
       decl(relFrame, call(prop(id(relFs), 'pop'), [])),
-      ...(lease === undefined
-        ? []
-        : [expr(call(id(lease.fl), [id(relFrame)]))]),
+      ...contributions.flatMap(
+        (item) => item.releaseFrame?.(relFrame, buildContext) ?? [],
+      ),
       ...(release === undefined
         ? []
         : [expr(call(id(release.sym), [id(relFrame)]))]),
@@ -1421,7 +1400,8 @@ export function emitRegisterRuntime(
   const needsRel =
     release !== undefined ||
     nodePoolSymbols !== undefined ||
-    hops !== undefined;
+    hops !== undefined ||
+    contributions.some((item) => item.requiresReleaseAll === true);
   const captureSemantic =
     options.zeroIntrinsicCore === true && options.captureIntrinsics === true;
   const queueMicrotaskSym = captureSemantic
@@ -1543,6 +1523,25 @@ export function emitRegisterRuntime(
     ),
   ];
 
+  const asyncStart = contributions.filter((item) => item.onAsyncStart !== undefined);
+  const asyncScope = needsRel || asyncStart.length > 0;
+  const asyncFrame = object([
+    {
+      key: 'fs',
+      value: array([
+        call(id(mf), [
+          id(saId),
+          id(saA),
+          lit(-1),
+          id(saTv),
+          id(saCells),
+          un('void', lit(0)),
+          id(saHm),
+        ]),
+      ]),
+    },
+    { key: 'cap', value: id(saCap) },
+  ]);
   const saBody: JsStmt[] = [
     decl(saRs, undefined, 'let'),
     decl(saRj, undefined, 'let'),
@@ -1560,58 +1559,22 @@ export function emitRegisterRuntime(
       { key: 'rs', value: id(saRs) },
       { key: 'rj', value: id(saRj) },
     ])),
-    ...(needsRel ? [decl(saEx, undefined, 'let')] : []),
+    ...(asyncScope ? [decl(saEx, undefined, 'let')] : []),
     tryStmt(
       [
-        ...(needsRel
+        ...(asyncScope
           ? [
-              expr(assign(
-                id(saEx),
-                object([
-                  {
-                    key: 'fs',
-                    value: array([
-                      call(id(mf), [
-                        id(saId),
-                        id(saA),
-                        lit(-1),
-                        id(saTv),
-                        id(saCells),
-                        un('void', lit(0)),
-                        id(saHm),
-                      ]),
-                    ]),
-                  },
-                  { key: 'cap', value: id(saCap) },
-                ]),
-              )),
-              ...(fiber === undefined
-                ? []
-                : [expr(assign(id(lastEx), id(saEx)))]),
+              expr(assign(id(saEx), asyncFrame)),
+              ...asyncStart.flatMap(
+                (item) =>
+                  item.onAsyncStart?.(
+                    { execution: saEx, frames: prop(id(saEx), 'fs'), continuation },
+                    buildContext,
+                  ) ?? [],
+              ),
               decl(saO, call(id(dr), [id(saCtx), id(saEx)])),
             ]
-          : [
-              decl(saO, call(id(dr), [
-                id(saCtx),
-                object([
-                  {
-                    key: 'fs',
-                    value: array([
-                      call(id(mf), [
-                        id(saId),
-                        id(saA),
-                        lit(-1),
-                        id(saTv),
-                        id(saCells),
-                        un('void', lit(0)),
-                        id(saHm),
-                      ]),
-                    ]),
-                  },
-                  { key: 'cap', value: id(saCap) },
-                ]),
-              ])),
-            ]),
+          : [decl(saO, call(id(dr), [id(saCtx), asyncFrame]))]),
         ifStmt(bin('===', prop(id(saO), 'k'), lit(2)), [
           expr(call(id(sr), [id(saCtx), prop(id(saO), 'r')])),
         ]),
@@ -1633,63 +1596,48 @@ export function emitRegisterRuntime(
   const enTv = fresh();
   const enEnv = fresh();
   const enCtx = fresh();
-  const enEx = fresh();
+  const entryScratch = fresh();
   const enArgs = fresh();
+  const entryExecution = object([
+    {
+      key: 'fs',
+      value: array([
+        call(id(mf), [
+          id(enId),
+          id(enArgs),
+          lit(-1),
+          id(enTv),
+          array([]),
+          un('void', lit(0)),
+          un('void', lit(0)),
+        ]),
+      ]),
+    },
+    { key: 'cap', value: lit(null) },
+  ]);
+  const entryWrap = contributions
+    .map((item) =>
+      item.wrapEntryExecution?.(
+        {
+          context: enCtx,
+          execution: entryExecution,
+          run: dr,
+          scratch: entryScratch,
+          continuation,
+        },
+        buildContext,
+      ),
+    )
+    .find((item) => item !== undefined);
   const entryBody: JsStmt[] = [
     decl(enCtx, object([{ key: 'env', value: id(enEnv) }])),
     decl(enArgs, cond(id(enA), call(prop(global('Array'), 'from'), [id(enA)]), array([]))),
     ifStmt(prop(index(id(P), id(enId)), 'a'), [
       ret(call(id(sa), [id(enCtx), id(enId), id(enArgs), array([]), id(enTv), un('void', lit(0))])),
     ]),
-    ...(fiber === undefined
-      ? [
-          ret(
-            prop(
-              call(id(dr), [
-                id(enCtx),
-                object([
-                  {
-                    key: 'fs',
-                    value: array([
-                      call(id(mf), [
-                        id(enId),
-                        id(enArgs),
-                        lit(-1),
-                        id(enTv),
-                        array([]),
-                        un('void', lit(0)),
-                        un('void', lit(0)),
-                      ]),
-                    ]),
-                  },
-                  { key: 'cap', value: lit(null) },
-                ]),
-              ]),
-              'v',
-            ),
-          ),
-        ]
-      : [
-          decl(enEx, object([
-            {
-              key: 'fs',
-              value: array([
-                call(id(mf), [
-                  id(enId),
-                  id(enArgs),
-                  lit(-1),
-                  id(enTv),
-                  array([]),
-                  un('void', lit(0)),
-                  un('void', lit(0)),
-                ]),
-              ]),
-            },
-            { key: 'cap', value: lit(null) },
-          ])),
-          expr(assign(id(lastEx), id(enEx))),
-          ret(prop(call(id(dr), [id(enCtx), id(enEx)]), 'v')),
-        ]),
+    ...(entryWrap === undefined
+      ? [ret(prop(call(id(dr), [id(enCtx), entryExecution]), 'v'))]
+      : [...entryWrap.statements, ret(entryWrap.call)]),
   ];
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
@@ -1697,7 +1645,7 @@ export function emitRegisterRuntime(
   const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
   const entryStatements: JsStmt[] =
     !hasEntryDecoration &&
-    fiber === undefined &&
+    entryWrap === undefined &&
     drCounters === undefined &&
     hopCounter === undefined
       ? [ret(entryArrow)]
@@ -1706,30 +1654,6 @@ export function emitRegisterRuntime(
           const statements: JsStmt[] = [decl(entrySym, entryArrow)];
           for (const hook of hooks) {
             statements.push(...(hook.decorateEntry?.(entrySym, buildContext) ?? []));
-          }
-          if (fiber !== undefined) {
-            const st = fresh();
-            statements.push(expr(assign(
-              prop(id(entrySym), 'fiberStats'),
-              fn([], [
-                decl(st, prop(id(lastEx), 'f')),
-                ret(cond(
-                  id(st),
-                  object([
-                    { key: 'business', value: prop(id(st), 'a') },
-                    { key: 'maintenance', value: prop(id(st), 'm') },
-                    { key: 'decoy', value: prop(id(st), 'd') },
-                    { key: 'slices', value: prop(id(st), 'n') },
-                  ]),
-                  object([
-                    { key: 'business', value: lit(0) },
-                    { key: 'maintenance', value: lit(0) },
-                    { key: 'decoy', value: lit(0) },
-                    { key: 'slices', value: lit(0) },
-                  ]),
-                )),
-              ]),
-            )));
           }
           if (drCounters !== undefined) {
             statements.push(expr(assign(
@@ -1763,7 +1687,7 @@ export function emitRegisterRuntime(
       ? []
       : [decl(drCounters, newExpr(global('Uint32Array'), [lit(256)]))]),
     ...(hopCounter === undefined ? [] : [decl(hopCounter, lit(0), 'let')]),
-    ...(fiber === undefined ? [] : [decl(lastEx, un('void', lit(0)), 'let')]),
+    ...contributions.flatMap((item) => item.topLevelDeclarations?.() ?? []),
     ...session.topStatements('runtime'),
     ...(release === undefined ? [] : [release.stmt]),
     ...topLevelInit,

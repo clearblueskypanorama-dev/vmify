@@ -26,6 +26,8 @@ export interface NodeSwitchSymbols {
   readonly frame: FrameSymbols;
   readonly fromNode: JsExpr;
   readonly toNode: JsExpr;
+  /** The cold path may lease a Tier 2 slot; the hot path stays Tier 1 (`V2-8e`). */
+  readonly allowTier2?: boolean;
 }
 
 /** Emits one constant from the literal function table (`V2-8f`). */
@@ -63,6 +65,134 @@ export interface NodePoolSymbols {
 export interface CatchTransferSymbols extends NodeSwitchSymbols {
   readonly code: SymId;
   readonly consts: SymId;
+}
+
+/**
+ * Dispatcher symbols a feature kernel receives once, before the frame factory
+ * and dispatcher are assembled (`V2-8f`).
+ *
+ * The kernel exposes only stable identifiers and feature probes. Everything
+ * feature-specific belongs to the plugin contribution, so the emitter never
+ * has to know `fiber`, `hops` or their frame fields.
+ */
+export interface DispatcherKernel {
+  readonly mesh: boolean;
+  readonly async: boolean;
+  readonly seed: number;
+  readonly program: SymId;
+  readonly run: SymId;
+  readonly resume: SymId;
+  readonly frameFactory: SymId;
+  fresh(hint?: string): SymId;
+}
+
+/** Frame symbols offered after the object literal is built (`V2-8f`). */
+export interface KernelFrameSymbols {
+  readonly frame: SymId;
+  readonly node: SymId;
+}
+
+/** Node-switch symbols with the helper graph the arms share (`V2-8f`). */
+export interface KernelNodeSwitchSymbols extends NodeSwitchSymbols {
+  readonly allowTier2: boolean;
+  readonly splitDispatch: boolean;
+  readonly hasHandlers: boolean;
+  helper(name: string): JsExpr;
+}
+
+/** Post-switch scheduler symbols; `toPc` is the resumed target (`V2-8f`). */
+export interface KernelSchedulerSymbols extends KernelNodeSwitchSymbols {
+  readonly toPc: JsExpr;
+  fresh(hint?: string): SymId;
+}
+
+/** Input to the synchronous entry wrapper (`V2-8f`). */
+export interface KernelEntryExecutionSymbols {
+  readonly context: SymId;
+  /** Standard `{ fs, cap }` object literal for one root frame. */
+  readonly execution: JsExpr;
+  readonly run: SymId;
+  /** Entry-local slot the wrapper may use to materialise the execution object. */
+  readonly scratch: SymId;
+  /** Top-level slot shared with `onAsyncStart` and the entry decorator. */
+  readonly continuation: SymId;
+}
+
+export interface KernelEntryExecution {
+  readonly statements: readonly JsStmt[];
+  /** Complete expression the emitter returns, usually `run(ctx, ex).v`. */
+  readonly call: JsExpr;
+}
+
+/** Symbols available once an async entry frame exists (`V2-8f`). */
+export interface KernelAsyncStartSymbols {
+  readonly execution: SymId;
+  readonly frames: JsExpr;
+  /** The same top-level slot the synchronous entry wrapper uses. */
+  readonly continuation: SymId;
+}
+
+/** Shared arm-builder instrumentation supplied by one kernel (`V2-8e`). */
+export interface ArmInstrumentationSymbols {
+  readonly frame: SymId;
+  readonly slots: SymId;
+  fresh(hint?: string): SymId;
+}
+
+export interface ArmInstrumentation {
+  readonly leaseBarrier?: () => readonly JsStmt[];
+  readonly readSlot?: (index: JsExpr) => JsExpr;
+  readonly writeSlot?: (index: JsExpr, value: JsExpr) => JsStmt;
+}
+
+/**
+ * The single contribution a vertical kernel makes to the dispatcher
+ * (`V2-8f`). Hooks receive only the symbols they need; the emitter stays a
+ * kernel loop and never branches on a feature name.
+ */
+export interface KernelContribution {
+  /** Force the core release-all helper even when no other plugin needs it. */
+  readonly requiresReleaseAll?: boolean;
+  /** Packed payload flags the feature adds (`V2-8f`). */
+  packedFeatures?(): { readonly quiescent?: boolean };
+  /** Top-level `let` declarations the kernel reads across calls. */
+  topLevelDeclarations?(): readonly JsStmt[];
+  /** Dispatcher-local declarations rebuilt on every `run` call. */
+  onDispatcherStart?(): readonly JsStmt[];
+  /** Per-instruction bookkeeping before handlers run. */
+  onInstruction?(): readonly JsStmt[];
+  /** Slice-boundary result handling; `result` is the raw arm value. */
+  onSliceResult?(result: JsExpr, execution: SymId): readonly JsStmt[];
+  /** Statements after the frame object literal is built. */
+  onFrameBuilt?(syms: KernelFrameSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Per-frame lease restore inside release-all and catch unwind. */
+  releaseFrame?(frame: SymId, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Instrument the shared arm builder (`V2-8e`). */
+  armInstrumentation?(syms: ArmInstrumentationSymbols): ArmInstrumentation | undefined;
+  /** Extra node-switch statements with helper access. */
+  onNodeBeforeSwitch?(
+    syms: KernelNodeSwitchSymbols,
+    ctx: RuntimeBuildContext,
+  ): readonly JsStmt[];
+  onNodeAfterSwitch?(
+    syms: KernelNodeSwitchSymbols,
+    ctx: RuntimeBuildContext,
+  ): readonly JsStmt[];
+  /** Statements appended after a mesh node switch, before the next arm (`V2-8f`). */
+  onNodeScheduler?(
+    syms: KernelSchedulerSymbols,
+    ctx: RuntimeBuildContext,
+  ): readonly JsStmt[];
+  /** Wrap the synchronous entry execution (`V2-8f`). */
+  wrapEntryExecution?(
+    syms: KernelEntryExecutionSymbols,
+    ctx: RuntimeBuildContext,
+  ): KernelEntryExecution | undefined;
+  /** Statements after an async entry frame is built (`V2-8f`). */
+  onAsyncStart?(
+    syms: KernelAsyncStartSymbols,
+    ctx: RuntimeBuildContext,
+  ): readonly JsStmt[];
 }
 
 export interface CompileContext {
@@ -148,8 +278,10 @@ export interface RuntimeHooks {
   wrapConstEmit?(next: ConstEmitter): ConstEmitter;
   /** Register helpers before the frame factory and function table are built (`V2-8f`). */
   onRuntimeStart?(ctx: RuntimeBuildContext, info: RuntimeStartInfo): void;
+  /** Install a dispatcher kernel that owns a full runtime feature (`V2-8f`). */
+  installKernel?(kernel: DispatcherKernel, ctx: RuntimeBuildContext): KernelContribution | undefined;
   /** Packed-table features the emitter honours before reading the payload (`V2-8f`). */
-  packedFeatures?(): { readonly perCall?: boolean };
+  packedFeatures?(): { readonly perCall?: boolean; readonly quiescent?: boolean };
   /** Decorate the returned entry function after it is built (`V2-8f`). */
   decorateEntry?(entrySym: SymId, ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Validate a freshly resolved function entry before its frame is built (`V2-8f`). */

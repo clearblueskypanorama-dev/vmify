@@ -251,16 +251,6 @@ export function emitPresetProgram(
           },
         }
       : {}),
-    ...(profile.fiberInterleaving
-      ? {
-          fiber: {
-            budget: profile.fiberSliceBudget,
-            ratio: profile.decoyRatio,
-            seed,
-          },
-        }
-      : {}),
-    ...(profile.reversibleFiberDecoys ? { reversibleFiberDecoys: true } : {}),
     ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     ...(options.counters === true ? { counters: true } : {}),
   });

@@ -54,18 +54,15 @@ export interface NativeArmEnvironment {
     readonly seed: number;
     readonly allowPrelude: boolean;
   };
-  /** Fiber slice state (`V2-5c`); `left` lives in the dispatcher. */
-  readonly fiber?: {
-    readonly budget: number;
-    readonly left: SymId;
-  };
   /**
    * Engine-sliced dispatcher (`V2-8b-3b`). Fiber handoff returns to `_dr`
-   * instead of running `_fs` inside the arm.
+   * instead of running its scheduler inside the arm.
    */
   readonly splitDispatch?: boolean;
   readonly nodeBeforeSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
   readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
+  /** Feature-owned scheduler appended after a node switch (`V2-8f`). */
+  readonly nodeScheduler?: (node: JsExpr, targetPc: JsExpr) => readonly JsStmt[];
 }
 
 const {
@@ -298,46 +295,6 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ]),
     ];
   };
-  const fiberSlice = (node: JsExpr, targetPc: JsExpr): readonly JsStmt[] => {
-    if (env.fiber === undefined) return [];
-    const frame = id(env.f);
-    const action: JsStmt[] =
-      env.splitDispatch === true
-        ? [ret(lit(2))]
-        : [expr(assign(
-            id(env.fiber.left),
-            call(env.helper('_fs'), [
-              id(env.ex),
-              bin('-', lit(env.fiber.budget), id(env.fiber.left)),
-            ]),
-          ))];
-    const due = bin(
-      '&&',
-      un('!', prop(prop(frame, 'fn'), 'a')),
-      bin('<=', id(env.fiber.left), lit(0)),
-    );
-    if (!env.features.hasHandlers) {
-      return [ifStmt(due, action)];
-    }
-    const bid = env.fresh();
-    return [
-      ifStmt(due, [
-        decl(bid, call(env.helper('_bi'), [prop(frame, 'fn'), node, targetPc])),
-        ifStmt(
-          bin(
-            '||',
-            bin('===', id(bid), un('void', lit(0))),
-            bin(
-              '===',
-              call(env.helper('_ha'), [prop(frame, 'fn'), node, id(bid)]),
-              un('void', lit(0)),
-            ),
-          ),
-          action,
-        ),
-      ]),
-    ];
-  };
   if (env.features.hasMesh) {
     const mesh = new ArmBuilder(env);
     const target = mesh.local();
@@ -401,7 +358,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
-    mesh.push(...fiberSlice(id(target), id(targetPc)));
+    mesh.push(...(env.nodeScheduler?.(id(target), id(targetPc)) ?? []));
     mesh.push(...hopStatements(id(target), id(previous), id(targetPc)));
     add(Op.MESH_JUMP, mesh.build());
   }
@@ -493,7 +450,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     chaos.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
-    chaos.push(...fiberSlice(id(target), id(targetPc)));
+    chaos.push(...(env.nodeScheduler?.(id(target), id(targetPc)) ?? []));
     chaos.push(...hopStatements(id(target), id(previous), id(targetPc)));
     add(Op.CHAOS_JUMP, chaos.build());
   }

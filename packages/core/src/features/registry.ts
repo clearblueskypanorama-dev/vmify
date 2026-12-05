@@ -77,6 +77,7 @@ export function builtinFeaturePlugins(
         seed,
         budget: profile.fiberSliceBudget,
         ratio: profile.decoyRatio,
+        reversibleDecoys: profile.reversibleFiberDecoys,
       }),
     );
   }

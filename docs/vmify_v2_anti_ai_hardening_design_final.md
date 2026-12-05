@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-2` 완료 상태 (HEAD `8a1ea2f`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3a` 완료 상태 (HEAD `e7409ed`)
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -16,7 +16,8 @@
 | `V2-8a-3` | 디스패처 토폴로지 4종, 콜드 엔진 시드 선택, `roleBlindMixing` | 완료 `ef188f1` |
 | `V2-8b-1` | 엔진 독립 오퍼랜드 순열 | 완료 `d954027` |
 | `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
-| `V2-8b-3` | 온도 기반 파티셔닝 + 다중 핫 엔진 + `_d0.._d3` | 설계 확정, 미구현 |
+| `V2-8b-3a` | 온도 기반 파티셔닝 + 다중 핫 엔진 + 카모플라주 스필오버 | 완료 `e7409ed` |
+| `V2-8b-3b` | `_d0.._d3` 노드 슬라이스 디스패처 | 설계 확정, 미구현 |
 | `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, 미구현 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
@@ -482,20 +483,20 @@ const wordOffset = (op: number, logicalIndex: number): number =>
 
 ## 10. V2-8b-3 — 온도 기반 파티셔닝 + 다중 핫 엔진 + `_d0.._d3`
 
-### 10.1 `planThermalMixedFunction`
+### 10.1 `planThermalFunction` (`V2-8b-3a`)
 
-* `mesh/regions.ts`의 DSU(Tarjan SCC, `try/catch/finally`, `AWAIT → resumeBlock`)를 그대로 유지한다.
-* 엔트리 블록을 포함한 리전은 항상 node 0.
-* `HotRegion`은 전용 node를 우선 배정하고, 엔진 ID는 `prng.nextInt(4)`로 시드별 분산한다. 2개 이상 hot이면 서로 다른 엔진 ID를 우선 부여.
-* 남은 node 예산 안에서 `ColdRegion`을 시드 셔플 + 크기 균형으로 분배.
-* **카모플라주 스필오버**: hot node의 고유 오피코드가 적으면 인접 소형 cold 리프를 합류시키거나 같은 엔진 ID를 공유시킨다. 도메인 인코딩 대상 hot 리전은 독립 node로 유지하고, 다른 cold node에 같은 `engineVariant`만 공유해 디스패처 테이블만 섞는다.
-* 상수:
-  * `MAX_HOT_SPILLOVER_BLOCKS = 2`
-  * `MAX_HOT_EXTRA_OPCODES = 4`
-  * `try/catch`·비동기 리전은 스필오버 제외.
-* V8 게이트: `k-int-hash`, `k-array-scan`, `k-branch-fsm`의 `ns/op` 기준선을 `packages/bench/src/standalone.ts` 프로세스 격리로 먼저 고정한다. 5% 초과 시 스필오버를 0으로 두는 것은 **CI/빌드 상수 결정**이지 런타임 자동 폴백이 아니다.
+* `mesh/partition.ts`의 `thermal: true` 경로. `buildRegions`의 DSU(SCC, try/finally, `AWAIT → resumeBlock`)를 그대로 쓰고, `loopDepth >= 1` 블록을 hot으로 본다.
+* hot 리전을 **hot 엣지로 연결된 컴포넌트**로 합친다. 컴포넌트 단위로 전용 노드를 배정하므로 hot 엣지가 노드를 넘지 않는다.
+* 엔트리 리전은 node 0. 남은 hot 컴포넌트는 첫 블록 순서로 전용 노드에 배정한다.
+* 예산 초과 시 앞쪽 컴포넌트만 전용 노드로 두고, 나머지는 가장 작은 hot 노드에 병합한다. 컴포넌트 사이에는 hot 엣지가 없으므로 불변식이 유지된다. 아키타입 폴백은 쓰지 않는다.
+* 남은 cold 리전은 시드 셔플 후 크기 균형으로 cold 노드에 분배한다.
+* **카모플라주 스필오버**: hot 노드에 직접 CFG 인접하고 바깥 successor가 없는 cold 리프 리전만, 리전 크기 ≤ `MAX_HOT_SPILLOVER_BLOCKS`(2)와 추가 오피코드 ≤ `MAX_HOT_EXTRA_OPCODES`(4) 한도에서 합류시킨다. try/catch/finally·`AWAIT` 리전은 제외한다.
+* 엔진: 시드 순열 `[0..3]`. hot 노드는 서로 다른 엔진을 우선 배정하고 cold 노드는 남은 엔진을 순서대로 받는다. `MeshFunctionPlan.nodeEngines`로 반환해 `graph/partition.ts`가 `engineVariant`로 쓴다.
+* 배정 후 기존 `verifyArchetypeLayout`을 재검증하고, 실패하면 단일 노드 폴백한다.
+* 게이트: `MeshProfile.thermalPartition`(fast/balanced `false`, hardened `true`) → `runRegisterPipeline({ thermalPartition })` → `partitionModule`. `balanced`는 바이트 동결.
+* V8 측정(hardened, seed 1, 20k iter, 5 rounds): `k-int-hash` 39.0 → 20.7 ns/op, `k-array-scan` 32.7 → 24.7 ns/op. 스필오버 캡을 0으로 낮출 필요가 없었다.
 
-### 10.2 엔진 디스패처 분리
+### 10.2 엔진 디스패처 분리 — `_d0.._d3` (`V2-8b-3b`, 미구현)
 
 * 단일 `_dr` 안에 4개 엔진 루프를 인라인하지 않고 `_d0.._d3` 노드 슬라이스 함수로 분리한다.
 * `_dk`는 내부에 `for(;;)`/fiber `while`과 `switch`를 소유하고, **노드 슬라이스 진입 단위**로 호출된다. 명령어 단위 함수 호출 금지.
@@ -673,7 +674,8 @@ const _im = (a, b) => {
 | :--- | :--- |
 | b-1 | `isa-maps.test.ts`, `register-isa` 확장, `size-gate`, `preset-mesh` |
 | b-2 | `pack` 콜드 superop 픽스처, `register-emitter` 슈퍼오퍼, `differential` |
-| b-3 | `thermal-partition.test.ts`, `standalone` `ns/op`, `kernelIntHash`/`kernelArrayScan`/`k-branch-fsm` |
+| b-3a | `thermal-partition.test.ts`, `standalone` `ns/op`(int-hash/array-scan) |
+| b-3b | 복귀 5조건 단위 테스트, `register-emitter`/`register-chaos`/`async-contract`, standalone 게이트 |
 | c | `entangled-canopy.test.ts`, `silent-poison.test.ts`, `pack`/`wire-vector`, `anti-hook` |
 | d | `encoded-hot-loop.test.ts`, `differential`, `k-int-hash`/배열 스캔/FSM |
 | e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계 |
@@ -692,7 +694,7 @@ const _im = (a, b) => {
 | 항목 | 확정 |
 | :--- | :--- |
 | `balanced` 정책 | b~d 바이트 동결. `MeshProfileOverride`로 개별 opt-in만 허용. `V2-8e`에서 기본값 승격 재평가 |
-| `V2-8b` 분할 | `b-1` 오퍼랜드 순열 / `b-2` 콜드 슈퍼오퍼 / `b-3` 온도 파티셔닝·엔진 분리 |
+| `V2-8b` 분할 | `b-1` 오퍼랜드 순열 / `b-2` 콜드 슈퍼오퍼 / `b-3a` 온도 파티셔닝 / `b-3b` 디스패처 분리 |
 | 마일스톤 번호 | `V2-8f` = features/* verticalization, `V2-8g` = Red-Team harness, `V2-9` = 이종 ISA |
 | `tamperResponse` | `degrade`를 Silent Poisoning으로 인플레이스 재정의, hardened 기본값으로 승격. `passive`/`trap` 유지 |
 | `H` 커버리지 | `consts` + `handlers` 포함. 문자열/int32는 완전, bigint/비정수 double/객체는 태그 단독 |
@@ -721,7 +723,7 @@ const _im = (a, b) => {
 5. **bigint/비정수 double/객체 상수는 값 변조를 감지하지 않는다.** 태그만 fold한다.
 6. **packed 팔레트/constRecord는 `V2-8c` 선행이다.** 그 전까지 packed hardened의 문자열 표현은 평문 또는 기존 `TAG_BLINDED_STRING` 경로다.
 7. **`V2-8d`의 `MUL_I32` 승격은 정적 분석에 의존한다.** `graph/liveness.ts`/def-use가 없으면 `C`가 정적 상수인지 증명할 수 없다.
-8. **V8 성능은 b-3 게이트에서만 확정된다.** 다중 핫 엔진 분산과 카모플라주는 `ns/op` 회귀 위험이 있으며, 5% 초과 시 스필오버를 0으로 두는 것은 CI/빌드 상수 결정이다.
+8. **V8 성능은 b-3a에서 측정됐다.** hardened `ns/op`는 thermal on이 개선됐고(§10.1), `_d0.._d3`는 b-3b에서 다시 측정한다. 5% 초과 시 스필오버를 0으로 두는 것은 CI/빌드 상수 결정이다.
 9. **`WIRE_VERSION=6`은 구 번들 호환을 깨뜨린다.** `ADR-0009` 원칙에 따른 의도적 단절이다.
 
 ---
@@ -746,13 +748,20 @@ const _im = (a, b) => {
 - [x] `mesh/profile.ts` `coldSuperops` 게이트, `pipeline/register.ts`·`compile.ts` 플러밍
 - [x] `cold-superops.test.ts` 단위·차분·packed 검증
 
-### b-3
+### b-3a
 
-- [ ] `mesh/partition.ts` `planThermalMixedFunction`
-- [ ] `graph/partition.ts` 엔진 분산/스필오버 캡
+- [x] `mesh/partition.ts` `planThermalFunction`(hot 컴포넌트·전용 노드·예산 병합·콜드 균형)
+- [x] `graph/partition.ts` `nodeEngines` 배정, `thermalPartition` 옵션
+- [x] 카모플라주 스필오버 캡과 try/await 제외
+- [x] `mesh/profile.ts` `thermalPartition` 게이트, 파이프라인 플러밍
+- [x] `thermal-partition.test.ts`, hardened `ns/op` 측정
+
+### b-3b
+
 - [ ] `arch/register/emitter.ts` `_d0.._d3` 노드 슬라이스
-- [ ] `standalone.ts` `k-int-hash`/`k-array-scan`/`k-branch-fsm` 기준선
-- [ ] `thermal-partition.test.ts`
+- [ ] 동일 엔진 `CALL*`/`RET` 내부 처리와 복귀 5조건
+- [ ] 핸들러·노드풀·파이버·카운터 심볼 전달
+- [ ] 복귀 조건 단위 테스트와 standalone 게이트
 
 ### c
 

@@ -106,6 +106,37 @@ export interface KernelSchedulerSymbols extends KernelNodeSwitchSymbols {
   fresh(hint?: string): SymId;
 }
 
+/** Symbols available when the shared arm builder emits `AWAIT` (`V2-8f`). */
+export interface KernelAwaitSymbols {
+  readonly frame: SymId;
+}
+
+/** Reserved slots for the async resume trampoline (`V2-8f`). */
+export interface KernelResumeSupportSymbols {
+  readonly hop: SymId;
+  readonly context: SymId;
+  readonly state: SymId;
+  readonly result: SymId;
+  readonly error: SymId;
+}
+
+/** Symbols available to the resume trampoline (`V2-8f`). */
+export interface KernelResumeSymbols {
+  readonly context: SymId;
+  readonly state: SymId;
+  readonly promise: JsExpr;
+  readonly microtask: JsExpr;
+  readonly resume: KernelResumeSupportSymbols;
+  fresh(hint?: string): SymId;
+}
+
+/** Late dispatcher symbols for feature support functions (`V2-8f`). */
+export interface KernelRuntimeSymbols {
+  readonly releaseAll?: SymId;
+  readonly nodePool?: NodePoolSymbols;
+  readonly resume: KernelResumeSupportSymbols;
+}
+
 /** Input to the synchronous entry wrapper (`V2-8f`). */
 export interface KernelEntryExecutionSymbols {
   readonly context: SymId;
@@ -183,6 +214,15 @@ export interface KernelContribution {
     syms: KernelSchedulerSymbols,
     ctx: RuntimeBuildContext,
   ): readonly JsStmt[];
+  /** Statements emitted by the shared arm builder for `AWAIT` (`V2-8f`). */
+  onAwait?(syms: KernelAwaitSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Support functions emitted next to the resume trampoline (`V2-8f`). */
+  runtimeSupport?(
+    syms: KernelRuntimeSymbols,
+    ctx: RuntimeBuildContext,
+  ): readonly JsStmt[];
+  /** Statements prepended to the resume trampoline (`V2-8f`). */
+  onResume?(syms: KernelResumeSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Wrap the synchronous entry execution (`V2-8f`). */
   wrapEntryExecution?(
     syms: KernelEntryExecutionSymbols,

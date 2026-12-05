@@ -15,7 +15,6 @@ import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/c
 import { unpackHelper } from '../../runtime/codegen/unpack.js';
 import { analyzeProgramFeatures, type ProgramFeatures } from '../../runtime/analysis.js';
 import type {
-  AsyncHopPolicy,
   ChaosEngineId,
   TamperPolicy,
   VmFunction,
@@ -114,8 +113,6 @@ export interface RegisterEmitOptions {
   readonly tamper?: TamperPolicy;
   /** Share decode across same-signature cold handler arms (`V2-5a`). */
   readonly mergedHandlers?: boolean;
-  /** Post-await cross-node handoff (`V2-5c`); needs async + mesh. */
-  readonly asyncHops?: AsyncHopPolicy;
   /**
    * Emit a dispatch counter array and expose it as `entry.counters()`
    * (`V2-6b`). Used by bench; production builds leave this off.
@@ -396,11 +393,6 @@ export function emitRegisterRuntime(
   const omitDigest = options.tamper === 'degrade';
   const recordConst = options.palette !== undefined;
   const overlayRecords = recordConst;
-  const hops =
-    options.asyncHops !== undefined && features.hasAsync && features.hasMesh
-      ? options.asyncHops
-      : undefined;
-  const hopCounter = hops === undefined ? undefined : fresh();
 
   const P = fresh();
   const D = fresh();
@@ -686,13 +678,6 @@ export function emitRegisterRuntime(
         ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
         : []),
       ...extraFrameProps,
-      ...(hops === undefined
-        ? []
-        : [
-            { key: 'aw', value: lit(0) },
-            { key: 'hc', value: lit(0) },
-            { key: 'vn', value: lit(1) },
-          ]),
     ])),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
     ...contributions.flatMap(
@@ -834,18 +819,25 @@ export function emitRegisterRuntime(
       plain,
     );
   };
-  const nodeScheduler = (node: JsExpr, targetPc: JsExpr): readonly JsStmt[] =>
+  const nodeScheduler = (
+    fromNode: JsExpr,
+    toNode: JsExpr,
+    targetPc: JsExpr,
+  ): readonly JsStmt[] =>
     contributions.flatMap(
       (item) =>
         item.onNodeScheduler?.(
           {
-            ...kernelSwitch(true, node, node),
-            toNode: node,
+            ...kernelSwitch(true, fromNode, toNode),
             toPc: targetPc,
             fresh,
           },
           buildContext,
         ) ?? [],
+    );
+  const awaitHook = (): readonly JsStmt[] =>
+    contributions.flatMap(
+      (item) => item.onAwait?.({ frame: drFrame }, buildContext) ?? [],
     );
   const armEnv: NativeArmEnvironment = {
     f: drFrame,
@@ -873,19 +865,11 @@ export function emitRegisterRuntime(
         : call(id(imulSym), [lhs, rhs]),
     ...(release === undefined ? {} : { release: release.sym }),
     ...(nodePoolSymbols === undefined ? {} : { nodePool: nodePoolSymbols }),
-    ...(hops === undefined
-      ? {}
-      : {
-          hops: {
-            budget: hops.budget,
-            seed: hops.seed,
-            allowPrelude: hops.allowPrelude === true,
-          },
-        }),
     ...(sliced ? { splitDispatch: true } : {}),
     nodeBeforeSwitch,
     nodeAfterSwitch,
     nodeScheduler,
+    awaitHook,
   };
   const armInstrumentation = contributions
     .map((item) =>
@@ -1337,11 +1321,13 @@ export function emitRegisterRuntime(
   // Async resume plumbing.
   const srCtx = fresh();
   const srR = fresh();
-  const hr = fresh();
-  const hrCtx = fresh();
-  const hrR = fresh();
-  const hrO = fresh();
-  const hrE = fresh();
+  const resumeSupport = {
+    hop: fresh(),
+    context: fresh(),
+    state: fresh(),
+    result: fresh(),
+    error: fresh(),
+  };
   const rel = fresh();
   const relFs = fresh();
   const relFrame = fresh();
@@ -1400,7 +1386,6 @@ export function emitRegisterRuntime(
   const needsRel =
     release !== undefined ||
     nodePoolSymbols !== undefined ||
-    hops !== undefined ||
     contributions.some((item) => item.requiresReleaseAll === true);
   const captureSemantic =
     options.zeroIntrinsicCore === true && options.captureIntrinsics === true;
@@ -1415,75 +1400,22 @@ export function emitRegisterRuntime(
     ? global('queueMicrotask')
     : id(queueMicrotaskSym);
 
-  const srBody: JsStmt[] = [];  if (hops !== undefined) {
-    const srH = fresh();
-    srBody.push(ifStmt(prop(id(srR), 'hk'), [
-      ...(hopCounter === undefined
-        ? []
-        : [expr(assign(id(hopCounter), bin('+', id(hopCounter), lit(1))))]),
-      decl(
-        srH,
-        fn([], [ret(call(id(hr), [id(srCtx), id(srR)]))], true),
-      ),
-      ifStmt(
-        bin(
-          '&&',
-          bin('===', prop(id(srR), 'mc'), lit(0)),
-          bin('===', un('typeof', microtaskRef), lit('function')),
-        ),
-        [expr(call(microtaskRef, [id(srH)]))],
-        [expr(call(prop(call(prop(promiseRef, 'resolve'), []), 'then'), [id(srH)]))],
-      ),
-      ret(),
-    ]));
-  }
-  srBody.push(
+  const resumeSymbols = {
+    context: srCtx,
+    state: srR,
+    promise: promiseRef,
+    microtask: microtaskRef,
+    resume: resumeSupport,
+    fresh,
+  };
+  const srBody: JsStmt[] = [
+    ...contributions.flatMap(
+      (item) => item.onResume?.(resumeSymbols, buildContext) ?? [],
+    ),
     expr(call(prop(call(prop(promiseRef, 'resolve'), [prop(id(srR), 'pr')]), 'then'), [
       fn([raV], [ret(call(id(ra), [id(srCtx), id(srR), lit(true), id(raV)]))], true),
       fn([raE], [ret(call(id(ra), [id(srCtx), id(srR), lit(false), id(raE)]))], true),
     ])),
-  );
-
-  const hrBody: JsStmt[] = [
-    ...(nodePoolSymbols === undefined
-      ? []
-      : [
-          ifStmt(
-            bin(
-              '!==',
-              prop(prop(prop(id(hrR), 'f'), 'fn'), 'n'),
-              un('void', lit(0)),
-            ),
-            [
-              expr(assign(
-                prop(prop(id(hrR), 'f'), 'c'),
-                call(id(nodePoolSymbols.ne), [
-                  prop(prop(id(hrR), 'f'), 'fid'),
-                  prop(prop(id(hrR), 'f'), 'nd'),
-                ]),
-              )),
-            ],
-          ),
-        ]),
-    tryStmt(
-      [
-        decl(hrO, call(id(dr), [
-          id(hrCtx),
-          object([
-            { key: 'fs', value: prop(id(hrR), 'fs') },
-            { key: 'cap', value: prop(id(hrR), 'cap') },
-          ]),
-        ])),
-        ifStmt(bin('===', prop(id(hrO), 'k'), lit(2)), [
-          expr(call(id(sr), [id(hrCtx), prop(id(hrO), 'r')])),
-        ]),
-      ],
-      hrE,
-      [
-        expr(call(id(rel), [prop(id(hrR), 'fs')])),
-        expr(call(prop(prop(id(hrR), 'cap'), 'rj'), [id(hrE)])),
-      ],
-    ),
   ];
 
   const raBody: JsStmt[] = [
@@ -1646,8 +1578,7 @@ export function emitRegisterRuntime(
   const entryStatements: JsStmt[] =
     !hasEntryDecoration &&
     entryWrap === undefined &&
-    drCounters === undefined &&
-    hopCounter === undefined
+    drCounters === undefined
       ? [ret(entryArrow)]
       : (() => {
           const entrySym = fresh();
@@ -1659,12 +1590,6 @@ export function emitRegisterRuntime(
             statements.push(expr(assign(
               prop(id(entrySym), 'counters'),
               fn([], [ret(id(drCounters))], true),
-            )));
-          }
-          if (hopCounter !== undefined) {
-            statements.push(expr(assign(
-              prop(id(entrySym), 'hopStats'),
-              fn([], [ret(id(hopCounter))], true),
             )));
           }
           statements.push(ret(id(entrySym)));
@@ -1686,7 +1611,6 @@ export function emitRegisterRuntime(
     ...(drCounters === undefined
       ? []
       : [decl(drCounters, newExpr(global('Uint32Array'), [lit(256)]))]),
-    ...(hopCounter === undefined ? [] : [decl(hopCounter, lit(0), 'let')]),
     ...contributions.flatMap((item) => item.topLevelDeclarations?.() ?? []),
     ...session.topStatements('runtime'),
     ...(release === undefined ? [] : [release.stmt]),
@@ -1695,7 +1619,17 @@ export function emitRegisterRuntime(
     decl(dr, fn([drCtx, drEx, drPt], drBody)),
     ...(needsRel ? [decl(rel, fn([relFs], relBody))] : []),
     decl(sr, fn([srCtx, srR], srBody)),
-    ...(hops === undefined ? [] : [decl(hr, fn([hrCtx, hrR], hrBody))]),
+    ...contributions.flatMap(
+      (item) =>
+        item.runtimeSupport?.(
+          {
+            ...(needsRel ? { releaseAll: rel } : {}),
+            ...(nodePoolSymbols === undefined ? {} : { nodePool: nodePoolSymbols }),
+            resume: resumeSupport,
+          },
+          buildContext,
+        ) ?? [],
+    ),
     decl(ra, fn([raCtx, raR, raOk, raV], raBody)),
     decl(sa, fn([saCtx, saId, saA, saCells, saTv, saHm], saBody)),
     ...entryStatements,

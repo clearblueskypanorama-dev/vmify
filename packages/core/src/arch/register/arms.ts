@@ -48,12 +48,6 @@ export interface NativeArmEnvironment {
   readonly release?: SymId;
   /** Sealed node-pool readers (`V2-8f`); absent keeps the plain node table. */
   readonly nodePool?: NodePoolSymbols;
-  /** Post-await mesh handoff (`V2-5c`). */
-  readonly hops?: {
-    readonly budget: number;
-    readonly seed: number;
-    readonly allowPrelude: boolean;
-  };
   /**
    * Engine-sliced dispatcher (`V2-8b-3b`). Fiber handoff returns to `_dr`
    * instead of running its scheduler inside the arm.
@@ -62,7 +56,13 @@ export interface NativeArmEnvironment {
   readonly nodeBeforeSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
   readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
   /** Feature-owned scheduler appended after a node switch (`V2-8f`). */
-  readonly nodeScheduler?: (node: JsExpr, targetPc: JsExpr) => readonly JsStmt[];
+  readonly nodeScheduler?: (
+    fromNode: JsExpr,
+    toNode: JsExpr,
+    targetPc: JsExpr,
+  ) => readonly JsStmt[];
+  /** Feature-owned statements emitted for `AWAIT` (`V2-8f`). */
+  readonly awaitHook?: () => readonly JsStmt[];
 }
 
 const {
@@ -220,81 +220,6 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ),
     )),
   ]);
-  const hopStatements = (
-    target: JsExpr,
-    previous: JsExpr,
-    targetPc: JsExpr,
-  ): readonly JsStmt[] => {
-    if (env.hops === undefined) return [];
-    const frame = id(env.f);
-    const cap = prop(id(env.ex), 'cap');
-    const awaitGate = env.hops.allowPrelude ? lit(true) : prop(frame, 'aw');
-    const targetUnvisited = bin(
-      '===',
-      bin('&', bin('>>>', prop(frame, 'vn'), target), lit(1)),
-      lit(0),
-    );
-    const condition = bin(
-      '&&',
-      bin('!==', cap, lit(null)),
-      bin(
-        '&&',
-        prop(prop(frame, 'fn'), 'a'),
-        bin(
-          '&&',
-          awaitGate,
-          bin(
-            '&&',
-            bin('<', prop(frame, 'hc'), lit(env.hops.budget)),
-            bin(
-              '&&',
-              bin('!==', target, previous),
-              bin('&&', bin('<', target, lit(32)), targetUnvisited),
-            ),
-          ),
-        ),
-      ),
-    );
-    const mark = ifStmt(bin('<', target, lit(32)), [
-      expr(assign(
-        prop(frame, 'vn'),
-        bin(
-          '>>>',
-          bin('|', prop(frame, 'vn'), bin('<<', lit(1), target)),
-          lit(0),
-        ),
-      )),
-    ]);
-    const incrementHop = expr(assign(
-      prop(frame, 'hc'),
-      bin('+', prop(frame, 'hc'), lit(1)),
-    ));
-    const mechanism = bin(
-      '&',
-      bin('+', prop(frame, 'hc'), lit(env.hops.seed)),
-      lit(1),
-    );
-    return [
-      ifStmt(condition, [
-        mark,
-        expr(assign(prop(frame, 'pc'), targetPc)),
-        incrementHop,
-        ret(object([
-          { key: 'k', value: lit(2) },
-          {
-            key: 'r',
-            value: object([
-              { key: 'fs', value: id(env.fs) },
-              { key: 'f', value: frame },
-              { key: 'hk', value: lit(1) },
-              { key: 'mc', value: mechanism },
-              { key: 'cap', value: cap },
-            ]),
-          },
-        ])),
-      ]),
-    ];
-  };
   if (env.features.hasMesh) {
     const mesh = new ArmBuilder(env);
     const target = mesh.local();
@@ -358,8 +283,9 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     mesh.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
-    mesh.push(...(env.nodeScheduler?.(id(target), id(targetPc)) ?? []));
-    mesh.push(...hopStatements(id(target), id(previous), id(targetPc)));
+    mesh.push(
+      ...(env.nodeScheduler?.(id(previous), id(target), id(targetPc)) ?? []),
+    );
     add(Op.MESH_JUMP, mesh.build());
   }
   if (env.features.hasChaos) {
@@ -450,8 +376,9 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       ));
     }
     chaos.push(...(env.nodeAfterSwitch?.(id(previous), id(target)) ?? []));
-    chaos.push(...(env.nodeScheduler?.(id(target), id(targetPc)) ?? []));
-    chaos.push(...hopStatements(id(target), id(previous), id(targetPc)));
+    chaos.push(
+      ...(env.nodeScheduler?.(id(previous), id(target), id(targetPc)) ?? []),
+    );
     add(Op.CHAOS_JUMP, chaos.build());
   }
   add(Op.JLT, [
@@ -1365,9 +1292,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('await outside async')])),
     ]));
     b.push(...(env.leaseBarrier?.() ?? []));
-    if (env.hops !== undefined) {
-      b.assign(prop(id(env.f), 'aw'), lit(1));
-    }
+    b.push(...(env.awaitHook?.() ?? []));
     b.assign(prop(id(env.f), 'pc'), id(rp));
     b.push(ret(object([
       { key: 'k', value: lit(2) },

@@ -242,15 +242,6 @@ export function emitPresetProgram(
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(profile.asyncMeshHopping
-      ? {
-          asyncHops: {
-            budget: profile.asyncHopBudget,
-            seed,
-            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-          },
-        }
-      : {}),
     ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     ...(options.counters === true ? { counters: true } : {}),
   });

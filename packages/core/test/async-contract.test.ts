@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { asyncHopPlugin } from '../src/features/async-hop/index.js';
 import { syncFiberPlugin } from '../src/features/sync-fiber/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
@@ -26,11 +27,8 @@ const V2_RECIPE: PipelineRecipe = {
   chaos: false,
 };
 
-const V2_RUNTIME = {
-  asyncHops: { budget: 8, seed: 1 },
-} as const;
-
 const FIBER = { seed: 1, budget: 64, ratio: 0.15, reversibleDecoys: false } as const;
+const HOPS = { seed: 1, budget: 8, allowPrelude: false } as const;
 
 type Runner = (sandbox: Record<string, unknown>) => unknown;
 type EmittedRunner = (
@@ -140,17 +138,20 @@ async function execute(run: Runner): Promise<Snapshot> {
 }
 
 function emitV2(program: VmProgram): EmittedRunner {
-  const fiber = syncFiberPlugin(FIBER).createRuntimeHooks!(FIBER, {
+  const artifact = {
     nodes: [],
     superops: program.superops ?? [],
     metadata: new Map(),
     program,
-  });
+  };
+  const hooks = [
+    syncFiberPlugin(FIBER).createRuntimeHooks!(FIBER, artifact),
+    asyncHopPlugin(HOPS).createRuntimeHooks!(HOPS, artifact),
+  ];
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__contract_v2',
     seed: 1,
-    hooks: [fiber],
-    ...V2_RUNTIME,
+    hooks,
   });
   const factory = new Function(`${code}\nreturn __contract_v2;`) as () => EmittedRunner;
   return factory();

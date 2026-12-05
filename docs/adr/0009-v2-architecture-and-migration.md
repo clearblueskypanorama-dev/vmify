@@ -2,7 +2,7 @@
 
 - **상태**: 채택 (Accepted, 설계 확정 2026-12-04 — `V2-0`~`V2-6`·`V2-7` 완료)
 - **날짜**: 2026-12-04
-- **관련 문서**: [v2 리팩터링 handoff](../vmify_v2_architecture_refactoring_handoff.md), [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
+- **관련 문서**: [SPEC.md](../SPEC.md), [IR.md](../IR.md), [RUNTIME_CONTRACT.md](../RUNTIME_CONTRACT.md), [BENCH_GATES.md](../BENCH_GATES.md), [ADR-0001](./0001-node-cache-key-invariant.md), [ADR-0004](./0004-sync-fiber-default-preset.md), [ADR-0005](./0005-role-archetypes-and-chaos-canopy.md), [ADR-0007](./0007-phase3-polymorphic-mesh-and-chaos-v2.md), [ADR-0008](./0008-phase4-async-fiber-and-opt-in-hardening.md)
 
 ---
 
@@ -91,7 +91,7 @@ entanglement는 IR 수준의 op 제외 → 재컴파일 → artifact 재계획 �
 
 ### D47. `V2-7`은 Phase F 전 v2 마감 정리이고, Phase F는 `V2-8`로 옮긴다
 
-`V2-6c`로 v1은 사라졌지만 handoff의 세부 목표 네 가지가 남았다. Phase F(동적 프리셋·이종 ISA 실증) 전에 v2 표면을 먼저 닫는다.
+`V2-6c`로 v1은 사라졌지만 v2 리팩터링 계획의 세부 목표 네 가지가 남았다. Phase F(동적 프리셋·이종 ISA 실증) 전에 v2 표면을 먼저 닫는다.
 
 - **`V2-7a` capability와 dead IR**: 경계 납치 판정은 마지막 홉 엔진의 `capabilities.supportsEntanglement`만 본다. `engine === 4` 하드코딩을 제거해 신규 카오스 엔진이 경계 납치에 자동 참여하게 한다. `INSTANCEOF`/`GET_KEYS`/`NEW_TARGET`은 lowering이 방출하지 않고 ISA opcode도 없으므로 `IrOp`·`IR_OPS`·oracle·emitter에서 제거한다. `VOID`는 IR 전용으로 남긴다.
 - **`V2-7b` 공유 헬퍼**: §5.4의 FNV-1a/XOR/Base64/문자열/카오스 해시를 `codec/runtime-helpers.ts`의 단일 빌더로 모은다. FNV-1a는 `_mx` 하나를 번들당 1회 방출해 `integrity`·`nodePool`·`perCall`이 공유하고, 카오스 arm의 해시는 핫 루프 안에서 식으로 인라인한다. `fast` packed/literal은 이 경로를 쓰지 않아 기존 golden이 유지되고, `balanced`/`hardened`는 크기가 줄어 G-4 리포트를 재고정한다.

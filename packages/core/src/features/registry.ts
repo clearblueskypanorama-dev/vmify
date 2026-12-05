@@ -35,7 +35,13 @@ export function builtinFeaturePlugins(
     );
   }
   if (profile.perCallDecode) {
-    plugins.push(perCallLutPlugin({ mode: profile.keyBlindingMode, seed }));
+    plugins.push(
+      perCallLutPlugin({
+        mode: profile.keyBlindingMode,
+        seed,
+        zeroIntrinsicCore: profile.zeroIntrinsicCore,
+      }),
+    );
   }
   if (profile.seal) {
     plugins.push(

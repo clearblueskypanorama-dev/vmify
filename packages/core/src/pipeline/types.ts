@@ -35,6 +35,12 @@ export type ConstEmitter = (value: unknown) => JsExpr;
 export interface RuntimeStartInfo {
   /** True when the emitter builds a literal function table (no packed payload). */
   readonly literal: boolean;
+  /** Program table symbol `P` (`V2-8f`). */
+  readonly program: SymId;
+  /** Palette chars the emitter hands to packed records (`V2-8c`). */
+  readonly palette?: string;
+  /** Rolling Fetch is active for this emission (`V2-8c`). */
+  readonly rolling?: boolean;
 }
 
 /** Symbols available while the frame factory resolves a new frame (`V2-8f`). */
@@ -143,6 +149,10 @@ export interface RuntimeHooks {
   wrapConstEmit?(next: ConstEmitter): ConstEmitter;
   /** Register helpers before the frame factory and function table are built (`V2-8f`). */
   onRuntimeStart?(ctx: RuntimeBuildContext, info: RuntimeStartInfo): void;
+  /** Packed-table features the emitter honours before reading the payload (`V2-8f`). */
+  packedFeatures?(): { readonly perCall?: boolean };
+  /** Decorate the returned entry function after it is built (`V2-8f`). */
+  decorateEntry?(entrySym: SymId, ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Validate a freshly resolved function entry before its frame is built (`V2-8f`). */
   onFrameValidate?(syms: FrameInitSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Allocate frame-factory locals before the frame body is assembled (`V2-8f`). */

@@ -7,7 +7,6 @@ import { remapProgramOpcodes } from '../isa/remap.js';
 import { resolveMeshProfile, type MeshProfile } from '../mesh/profile.js';
 import { resolveEngineCount } from '../mesh/engines.js';
 import { applyRolling } from '../mesh/rolling.js';
-import { deriveSubSeed } from '../mutation/seed.js';
 import {
   DEFAULT_MAX_CALL_DEPTH,
   type ObfuscatePreset,
@@ -245,14 +244,6 @@ export function emitPresetProgram(
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
-    ...(profile.perCallDecode
-      ? {
-          perCall: {
-            epochKey: deriveSubSeed(seed, 'percall'),
-            mode: profile.keyBlindingMode,
-          },
-        }
-      : {}),
     ...(profile.asyncMeshHopping
       ? {
           asyncHops: {

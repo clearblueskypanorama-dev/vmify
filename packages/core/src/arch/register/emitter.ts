@@ -1,10 +1,6 @@
 import { deriveSubSeed } from '../../mutation/seed.js';
 import { createSeededPrng } from '../../mutation/prng.js';
-import {
-  buildBlindedStringTable,
-  createStringPalette,
-  type StringBlindingMode,
-} from '../../pack/blind.js';
+import { type StringBlindingMode } from '../../pack/blind.js';
 import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import { definitionOf } from '../../isa/spec.js';
@@ -26,7 +22,6 @@ import type {
   AsyncHopPolicy,
   ChaosEngineId,
   FiberPolicy,
-  PerCallPolicy,
   TamperPolicy,
   VmFunction,
   VmNodeCode,
@@ -44,7 +39,6 @@ import {
   buildKeyChainHelper,
   buildMeshHelpers,
   buildNumericHelpers,
-  buildPerCallHelper,
   buildPoisonHelper,
   buildSynthesisHelper,
   buildTdzHelper,
@@ -127,8 +121,6 @@ export interface RegisterEmitOptions {
   readonly mergedHandlers?: boolean;
   /** Lv.2 `new Function` handler synthesis (`V2-5a`, CSP opt-in). */
   readonly runtimeSynthesis?: boolean;
-  /** Per-call string decode (`V2-5c`). Requires `stringBlinding`. */
-  readonly perCall?: PerCallPolicy;
   /** Post-await cross-node handoff (`V2-5c`); needs async + mesh. */
   readonly asyncHops?: AsyncHopPolicy;
   /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
@@ -435,22 +427,9 @@ export function emitRegisterRuntime(
     mbaOptions === undefined
       ? buildContext.emitInt32Binary
       : wrapInt32Mba(buildContext.emitInt32Binary, seed);
-  const perCall = options.perCall;
-  if (perCall !== undefined && options.stringBlinding === undefined) {
-    throw new RangeError('emitRegisterRuntime requires stringBlinding for perCall');
-  }
-  const perCallPalette =
-    perCall === undefined
-      ? undefined
-      : options.palette ??
-        (options.packed === undefined &&
-        options.zeroIntrinsicCore === true &&
-        options.stringBlinding !== undefined
-          ? createStringPalette(buildBlindedStringTable(program, seed).keys()).chars
-          : undefined);
   const omitDigest = options.tamper === 'degrade';
   const recordConst = options.palette !== undefined;
-  const overlayRecords = recordConst && perCall === undefined;
+  const overlayRecords = recordConst;
   const hops =
     options.asyncHops !== undefined && features.hasAsync && features.hasMesh
       ? options.asyncHops
@@ -549,17 +528,6 @@ export function emitRegisterRuntime(
             ),
           ),
         ]),
-    ...(perCall === undefined
-      ? []
-      : [
-          helperGroupFrom(
-            'per-call',
-            'runtime',
-            ['_EK', '_PS', '_EP', '_km', '_rv', '_ck', '_xl'],
-            (ctx) =>
-              buildPerCallHelper(ctx, perCall, perCallPalette),
-          ),
-        ]),
     ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
     ...(poisonGroup === undefined ? [] : [poisonGroup]),
     ...(constRecordGroup === undefined ? [] : [constRecordGroup]),
@@ -582,8 +550,16 @@ export function emitRegisterRuntime(
       exportOwner.set(name, group.def);
     }
   }
-  const runtimeStart = { literal: options.packed === undefined };
+  const runtimeStart = {
+    literal: options.packed === undefined,
+    program: P,
+    ...(options.palette === undefined ? {} : { palette: options.palette }),
+    ...(features.hasRolling ? { rolling: true } : {}),
+  };
   for (const hook of hooks) hook.onRuntimeStart?.(buildContext, runtimeStart);
+  const packedPerCall = hooks.some(
+    (hook) => hook.packedFeatures?.().perCall === true,
+  );
   // Helpers are built on first reference, so unused groups never reach the
   // bundle and their symbols never shift the arena.
   const helper = (name: string): JsExpr => {
@@ -614,7 +590,7 @@ export function emitRegisterRuntime(
             ...(options.stringBlinding === undefined
               ? {}
               : { stringBlinding: options.stringBlinding }),
-            ...(perCall === undefined ? {} : { perCall: true }),
+            ...(packedPerCall ? { perCall: true } : {}),
             ...(options.palette === undefined ? {} : { palette: options.palette }),
             ...(features.hasRolling ? { rolling: true } : {}),
             ...(reversibleDecoys ? { quiescent: true } : {}),
@@ -769,40 +745,7 @@ export function emitRegisterRuntime(
             { key: 'hc', value: lit(0) },
             { key: 'vn', value: lit(1) },
           ]),
-      ...(perCall === undefined
-        ? []
-        : [
-            { key: 'pk', value: lit(0) },
-            { key: 'pl', value: un('void', lit(0)) },
-            { key: 'pn', value: lit(-1) },
-            { key: 'ep', value: un('void', lit(0)) },
-          ]),
     ])),
-    ...(perCall === undefined
-      ? []
-      : [
-          ifStmt(bin('===', prop(helper('_EP'), 'n'), lit(0)), [
-            expr(assign(prop(helper('_EP'), 'i'), bin('+', prop(helper('_EP'), 'i'), lit(1)))),
-            expr(assign(prop(helper('_EP'), 'q'), lit(0))),
-            expr(assign(prop(prop(helper('_EP'), 'l'), 'length'), lit(0))),
-          ]),
-          expr(assign(prop(helper('_EP'), 'n'), bin('+', prop(helper('_EP'), 'n'), lit(1)))),
-          expr(assign(prop(helper('_PS'), 'calls'), bin('+', prop(helper('_PS'), 'calls'), lit(1)))),
-          expr(assign(prop(helper('_PS'), 'refCount'), prop(helper('_EP'), 'n'))),
-          expr(assign(
-            prop(id(mfFrame), 'pk'),
-            call(helper('_km'), [
-              helper('_EK'),
-              prop(helper('_EP'), 'i'),
-              features.hasRolling
-                ? bin('^', call(helper('_hf'), [id(mfId)]), id(mfId))
-                : id(mfId),
-              prop(helper('_EP'), 'q'),
-            ]),
-          )),
-          expr(assign(prop(helper('_EP'), 'q'), bin('+', prop(helper('_EP'), 'q'), lit(1)))),
-          expr(assign(prop(id(mfFrame), 'ep'), helper('_EP'))),
-        ]),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
     ...(lease === undefined || !features.hasMesh
       ? []
@@ -872,11 +815,9 @@ export function emitRegisterRuntime(
   };
   const readConstHook = composeReadConst(
     hooks,
-    perCall === undefined
-      ? overlayRecords
-        ? (frame, indexExpr) => call(helper('_rc'), [id(frame.frame), indexExpr])
-        : buildContext.readConst
-      : (frame, indexExpr) => call(helper('_ck'), [id(frame.frame), indexExpr]),
+    overlayRecords
+      ? (frame, indexExpr) => call(helper('_rc'), [id(frame.frame), indexExpr])
+      : buildContext.readConst,
   );
   const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => [
     ...(lease === undefined
@@ -960,7 +901,6 @@ export function emitRegisterRuntime(
         ? call(prop(global('Math'), 'imul'), [lhs, rhs])
         : call(id(imulSym), [lhs, rhs]),
     ...(release === undefined ? {} : { release: release.sym }),
-    ...(perCall === undefined ? {} : { perCall: true }),
     ...(nodePoolSymbols === undefined ? {} : { nodePool: nodePoolSymbols }),
     ...(hops === undefined
       ? {}
@@ -1309,9 +1249,6 @@ export function emitRegisterRuntime(
     ...(release === undefined
       ? []
       : [expr(call(id(release.sym), [id(drFrame)]))]),
-    ...(perCall === undefined
-      ? []
-      : [expr(call(helper('_xl'), [id(drFrame)]))]),
     expr(call(prop(id(drFs), 'pop'), [])),
     ...(nodePoolSymbols === undefined
       ? []
@@ -1527,9 +1464,6 @@ export function emitRegisterRuntime(
       ...(release === undefined
         ? []
         : [expr(call(id(release.sym), [id(relFrame)]))]),
-      ...(perCall === undefined
-        ? []
-        : [expr(call(helper('_xl'), [id(relFrame)]))]),
       ...(nodePoolSymbols === undefined
         ? []
         : [expr(call(id(nodePoolSymbols.nr), [
@@ -1541,7 +1475,6 @@ export function emitRegisterRuntime(
 
   const needsRel =
     release !== undefined ||
-    perCall !== undefined ||
     nodePoolSymbols !== undefined ||
     hops !== undefined;
   const captureSemantic =
@@ -1815,10 +1748,11 @@ export function emitRegisterRuntime(
   ];
 
   const topLevelInit = hooks.flatMap((hook) => hook.emitTopLevelInit?.(buildContext) ?? []);
+  const hasEntryDecoration = hooks.some((hook) => hook.decorateEntry !== undefined);
   const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
   const entryStatements: JsStmt[] =
     synthesis === undefined &&
-    perCall === undefined &&
+    !hasEntryDecoration &&
     fiber === undefined &&
     drCounters === undefined &&
     hopCounter === undefined
@@ -1832,20 +1766,8 @@ export function emitRegisterRuntime(
               fn([], [ret(prop(helper('_sy'), 'm'))], true),
             )));
           }
-          if (perCall !== undefined) {
-            statements.push(expr(assign(
-              prop(id(entrySym), 'perCallStats'),
-              fn([], [
-                ret(object([
-                  { key: 'calls', value: prop(helper('_PS'), 'calls') },
-                  { key: 'decodes', value: prop(helper('_PS'), 'decodes') },
-                  { key: 'bytes', value: prop(helper('_PS'), 'bytes') },
-                  { key: 'refCount', value: prop(helper('_EP'), 'n') },
-                  { key: 'activeLuts', value: prop(prop(helper('_EP'), 'l'), 'length') },
-                  { key: 'wipes', value: prop(helper('_PS'), 'wipes') },
-                ])),
-              ]),
-            )));
+          for (const hook of hooks) {
+            statements.push(...(hook.decorateEntry?.(entrySym, buildContext) ?? []));
           }
           if (fiber !== undefined) {
             const st = fresh();

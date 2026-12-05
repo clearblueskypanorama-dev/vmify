@@ -46,8 +46,6 @@ export interface NativeArmEnvironment {
   readonly leaseBarrier?: () => readonly JsStmt[];
   /** Core-owned release function for one frame; absent when no hook needs it. */
   readonly release?: SymId;
-  /** Per-call LUT active (`V2-5c`); arms release it before popping a frame. */
-  readonly perCall?: boolean;
   /** Sealed node-pool readers (`V2-8f`); absent keeps the plain node table. */
   readonly nodePool?: NodePoolSymbols;
   /** Post-await mesh handoff (`V2-5c`). */
@@ -1360,9 +1358,6 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     ));
     if (env.release !== undefined) {
       b.push(expr(call(id(env.release), [id(env.f)])));
-    }
-    if (env.perCall === true) {
-      b.push(expr(call(env.helper('_xl'), [id(env.f)])));
     }
     b.push(expr(call(prop(id(env.fs), 'pop'), [])));
     const nodePool = env.nodePool;

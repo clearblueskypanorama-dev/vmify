@@ -4,6 +4,7 @@ import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { nodePoolPlugin } from '../src/features/node-pool/index.js';
+import { perCallLutPlugin } from '../src/features/per-call-lut/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deriveSubSeed } from '../src/mutation/seed.js';
 import type { BundleArtifact } from '../src/pipeline/types.js';
@@ -100,13 +101,21 @@ function emit(program: VmProgram, mergedHandlers: boolean): EmittedRunner {
     nodePoolOptions,
     artifact,
   );
+  const perCallOptions = {
+    mode: POLICY.mode,
+    seed: 1,
+    zeroIntrinsicCore: false,
+  };
+  const perCall = perCallLutPlugin(perCallOptions).createRuntimeHooks!(
+    perCallOptions,
+    artifact,
+  );
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__v2_hotfix_run',
     seed: 1,
     stringBlinding: POLICY.mode,
-    perCall: POLICY,
     mergedHandlers,
-    hooks: [keyBlinding, integrity, nodePool],
+    hooks: [keyBlinding, integrity, nodePool, perCall],
   });
   const factory = new Function(`${code}\nreturn __v2_hotfix_run;`) as () => EmittedRunner;
   return factory();

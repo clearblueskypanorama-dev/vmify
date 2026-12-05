@@ -3,6 +3,7 @@ import {
   FLAG_ASYNC,
   FLAG_CHAOS,
   FLAG_ENGINE,
+  FLAG_EXPECTED_HASH,
   FLAG_NODES,
   FLAG_ROOT_KEY,
   NODE_FLAG_DIGEST,
@@ -90,7 +91,7 @@ export function unpackHelper(
       const increment = (sym: SymId, amount: number): JsStmt =>
         set(id(sym), lit(amount), '+=');
       const zero = options.zeroIntrinsicCore === true;
-      const paletteSym = options.palette === undefined ? undefined : fresh('A');
+      const records = options.palette !== undefined;
       const push = (target: SymId, value: JsExpr): JsStmt =>
         zero
           ? set(index(id(target), prop(id(target), 'length')), value)
@@ -144,7 +145,6 @@ export function unpackHelper(
               ...copyInto(src, id(b)),
             ]
           : [decl(src, call(prop(global('Uint8Array'), 'from'), [id(b)]), 'let')]),
-        ...(paletteSym === undefined ? [] : [decl(paletteSym, lit(options.palette!))]),
       ];
 
       if (options.compressed) body.push(...lzss());
@@ -169,7 +169,7 @@ export function unpackHelper(
               stringDecode,
               options.palette === undefined ? options.stringBlinding : undefined,
               options.perCall === true,
-              paletteSym,
+              records,
             ),
             { isArrow: true },
           ),
@@ -341,7 +341,7 @@ export function unpackHelper(
         decode: SymId | undefined,
         mode: StringBlindingMode | undefined,
         perCall: boolean,
-        palette: SymId | undefined,
+        records: boolean,
       ): JsStmt[] {
         const n = fresh('n');
         const a = fresh('a');
@@ -362,10 +362,10 @@ export function unpackHelper(
             stmts: perCall ? readBlindedPerCall(a, rvSym) : readBlinded(a, rvSym, decode),
           });
         }
-        if (palette !== undefined) {
+        if (records) {
           entries.push({
             tag: TAG_PALETTE_STRING,
-            stmts: perCall ? readBlindedPerCall(a, rvSym) : readPalette(a, rvSym, palette),
+            stmts: perCall ? readBlindedPerCall(a, rvSym) : readPalette(a, rvSym),
           });
         }
         entries.push({ tag: TAG_BIGINT, stmts: [push(a, call(bigintRef, [call(id(rsSym))]))] });
@@ -500,12 +500,13 @@ export function unpackHelper(
         ];
       }
 
-      function readPalette(a: SymId, rvSym: SymId, palette: SymId): JsStmt[] {
+      function readPalette(a: SymId, rvSym: SymId): JsStmt[] {
+        // `V2-8c` c-3: keep the masked record; the register runtime decodes it
+        // through `_rc` and memoizes the text on first read.
         const ms = fresh('ms');
         const bl = fresh('bl');
         const bb = fresh('bb');
         const k = fresh('k');
-        const text = fresh('o');
         return [
           decl(ms, maskedValue()),
           increment(p, 4),
@@ -515,29 +516,14 @@ export function unpackHelper(
             set(index(id(bb), id(k)), index(id(src), id(p))),
             increment(p, 1),
           ]),
-          js.exprStmt(call(id(xor), [id(bb), id(ms), lit(0x6d2b79f5)])),
-          decl(text, lit(''), 'let'),
-          forRange(
-            k,
-            lit(0),
-            bin('<', bin('+', id(k), lit(1)), id(bl)),
-            assign(id(k), lit(2), '+='),
-            [
-              js.assignStmt(
-                id(text),
-                index(
-                  id(palette),
-                  bin(
-                    '|',
-                    index(id(bb), id(k)),
-                    bin('<<', index(id(bb), bin('+', id(k), lit(1))), lit(8)),
-                  ),
-                ),
-                '+=',
-              ),
-            ],
+          push(
+            a,
+            object([
+              { key: 'z', value: lit(1) },
+              { key: 'm', value: bin('>>>', id(ms), lit(0)) },
+              { key: 'b', value: id(bb) },
+            ]),
           ),
-          push(a, id(text)),
         ];
       }
 
@@ -781,6 +767,9 @@ export function unpackHelper(
             ? [
                 ifStmt(bin('&', id(fl), lit(FLAG_ROOT_KEY)), [
                   set(prop(id(o), 'rk'), call(id(rvSym))),
+                ]),
+                ifStmt(bin('&', id(fl), lit(FLAG_EXPECTED_HASH)), [
+                  set(prop(id(o), 'eh'), call(id(rvSym))),
                 ]),
               ]
             : []),

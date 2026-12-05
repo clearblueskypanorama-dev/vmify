@@ -23,6 +23,7 @@ import {
   FLAG_ASYNC,
   FLAG_CHAOS,
   FLAG_ENGINE,
+  FLAG_EXPECTED_HASH,
   FLAG_ISA,
   FLAG_NODES,
   FLAG_ROOT_KEY,
@@ -233,15 +234,21 @@ function readConsts(reader: ByteReader, palette: string | undefined): unknown[] 
   return consts;
 }
 
-function writeNode(writer: ByteWriter, node: VmNodeCode, blinded: BlindedWriter | undefined): void {
+function writeNode(
+  writer: ByteWriter,
+  node: VmNodeCode,
+  blinded: BlindedWriter | undefined,
+  omitDigest: boolean,
+): void {
   writeCode(writer, node.code);
   writeConsts(writer, node.consts, blinded);
   writeBlocks(writer, node.blocks);
   writeHandlers(writer, node.handlers);
+  const writeDigest = node.digest !== undefined && omitDigest !== true;
   let flags = 0;
   if (node.engine !== undefined) flags |= NODE_FLAG_ENGINE;
   if (node.permutation !== undefined) flags |= NODE_FLAG_PERMUTATION;
-  if (node.digest !== undefined) flags |= NODE_FLAG_DIGEST;
+  if (writeDigest) flags |= NODE_FLAG_DIGEST;
   if (node.sealed === true) flags |= NODE_FLAG_SEALED;
   if (node.rolling === true) flags |= NODE_FLAG_ROLLING;
   writer.u8(flags);
@@ -250,7 +257,7 @@ function writeNode(writer: ByteWriter, node: VmNodeCode, blinded: BlindedWriter 
     writer.varint(node.permutation.length);
     for (const slot of node.permutation) writer.varint(slot);
   }
-  if (node.digest !== undefined) writer.varint(node.digest);
+  if (writeDigest) writer.varint(node.digest!);
 }
 
 function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
@@ -330,6 +337,7 @@ function writeFunction(
   writer: ByteWriter,
   fn: VmFunction,
   blinded: BlindedWriter | undefined,
+  omitDigest: boolean,
 ): void {
   writer.varint(fn.slotCount);
   writer.varint(fn.paramCount);
@@ -338,6 +346,7 @@ function writeFunction(
 
   const hasNodes = fn.nodes !== undefined && fn.nodes.length > 0;
   const hasChaos = fn.chaos !== undefined && fn.chaos.length > 0;
+  const writeExpected = fn.expectedHash !== undefined && omitDigest !== true;
   let flags = 0;
   if (fn.isAsync === true) flags |= FLAG_ASYNC;
   if (fn.isArrow === true) flags |= FLAG_ARROW;
@@ -346,13 +355,15 @@ function writeFunction(
   if (hasChaos) flags |= FLAG_CHAOS;
   if (fn.physical === true) flags |= FLAG_ISA;
   if (fn.rootKey !== undefined) flags |= FLAG_ROOT_KEY;
+  if (writeExpected) flags |= FLAG_EXPECTED_HASH;
   writer.u8(flags);
   if (fn.engine !== undefined) writer.varint(fn.engine);
   if (fn.rootKey !== undefined) writer.varint(fn.rootKey);
+  if (writeExpected) writer.varint(fn.expectedHash!);
 
   if (hasNodes) {
     writer.varint(fn.nodes!.length);
-    for (const node of fn.nodes!) writeNode(writer, node, blinded);
+    for (const node of fn.nodes!) writeNode(writer, node, blinded, omitDigest);
   } else {
     writeCode(writer, fn.code);
     writeConsts(writer, fn.consts, blinded);
@@ -379,6 +390,7 @@ function readFunction(reader: ByteReader, palette: string | undefined): VmFuncti
     isArrow: (flags & FLAG_ARROW) !== 0,
     ...((flags & FLAG_ENGINE) !== 0 ? { engine: reader.varint() } : {}),
     ...((flags & FLAG_ROOT_KEY) !== 0 ? { rootKey: reader.varint() } : {}),
+    ...((flags & FLAG_EXPECTED_HASH) !== 0 ? { expectedHash: reader.varint() } : {}),
     ...((flags & FLAG_ISA) !== 0 ? { physical: true } : {}),
   };
 
@@ -414,6 +426,8 @@ export interface SerializeOptions {
   readonly stringBlinding?: StringBlindingMode;
   /** Palette index records for strings (`V2-8c` constRecord). */
   readonly palette?: StringPalette;
+  /** Drop `o.d` and `fn.eh` from the wire (`V2-8c` c-3 `degrade`). */
+  readonly omitDigest?: boolean;
 }
 
 export interface DeserializeOptions {
@@ -436,7 +450,9 @@ export function serializeProgram(
   const writer = new ByteWriter();
   writer.u8(WIRE_VERSION);
   writer.varint(program.functions.length);
-  for (const fn of program.functions) writeFunction(writer, fn, blinded);
+  for (const fn of program.functions) {
+    writeFunction(writer, fn, blinded, options.omitDigest === true);
+  }
   return writer.finish();
 }
 

@@ -1,4 +1,10 @@
-import { DIGEST_SEED, digestChaos, digestMix, digestNode } from './integrity.js';
+import {
+  DIGEST_SEED,
+  computeNodeKeys,
+  digestChaos,
+  digestMix,
+  digestNode,
+} from './integrity.js';
 import type { VmFunction, VmNodeCode, VmProgram } from './types.js';
 
 /**
@@ -30,7 +36,11 @@ export function nodeChainSeed(fn: VmFunction): number {
 /** `prevDigest(k)` from `docs/IR.md` §4.13: the previous node's stored digest. */
 export function previousNodeDigest(fn: VmFunction, nodeIndex: number): number {
   if (nodeIndex === 0) return nodeChainSeed(fn);
-  return fn.nodes?.[nodeIndex - 1]?.digest ?? DIGEST_SEED;
+  const stored = fn.nodes?.[nodeIndex - 1]?.digest;
+  if (stored !== undefined) return stored;
+  // `degrade` packed bundles omit `o.d`; recompute the K chain from ciphertext.
+  const keys = computeNodeKeys(fn.nodes ?? [], fn.chaos);
+  return keys[nodeIndex] ?? DIGEST_SEED;
 }
 
 function nodeKey(fnId: number, nodeIndex: number, prevDigest: number): number {
@@ -90,7 +100,8 @@ export function programHasSealedNodes(program: VmProgram): boolean {
 /** Plaintext view of every node in a function; used by analysis and emission. */
 export function plainNodeCodes(fn: VmFunction, fnId: number): Uint16Array[] {
   if (fn.nodes === undefined || fn.nodes.length === 0) return [];
+  const keys = computeNodeKeys(fn.nodes, fn.chaos);
   return fn.nodes.map((node, nodeIndex) =>
-    unsealNodeCode(node, fnId, nodeIndex, previousNodeDigest(fn, nodeIndex)),
+    unsealNodeCode(node, fnId, nodeIndex, keys[nodeIndex]!),
   );
 }

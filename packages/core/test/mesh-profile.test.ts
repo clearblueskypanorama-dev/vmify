@@ -274,7 +274,7 @@ describe('MeshProfile Phase 4 defaults (M4.0)', () => {
       perCallDecode: false,
       runtimeSynthesis: false,
       allowPreludeHop: false,
-      tamperResponse: 'passive',
+      tamperResponse: 'degrade',
     });
   });
 

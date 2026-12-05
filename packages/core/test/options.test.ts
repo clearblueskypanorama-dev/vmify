@@ -47,8 +47,8 @@ describe('Phase 4 option aliases (M4.5)', () => {
       degradeOnTamper: true,
     });
     expect(degrade.metadata.profile.tamperResponse).toBe('degrade');
-    const passive = obfuscate('out = 1;', { preset: 'hardened' });
-    expect(passive.metadata.profile.tamperResponse).toBe('passive');
+    const silent = obfuscate('out = 1;', { preset: 'hardened' });
+    expect(silent.metadata.profile.tamperResponse).toBe('degrade');
   });
 
   it('normalizes the implemented per-call alias into the profile', () => {

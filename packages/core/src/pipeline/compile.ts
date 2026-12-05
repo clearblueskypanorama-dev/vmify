@@ -17,6 +17,7 @@ import { analyzeProgram } from '../runtime/analysis.js';
 import { buildChaosPlans } from '../runtime/chaos/plans.js';
 import { chaosEngineIdFor } from '../runtime/chaos/registry.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from '../runtime/pool.js';
+import { applyPoisoning } from '../runtime/poisoning.js';
 import type { VmProgram } from '../runtime/types.js';
 import { v2PipelineRecipe, type PipelineRecipe } from './presets.js';
 import { runRegisterPipeline } from './register.js';
@@ -194,18 +195,24 @@ export function emitPresetProgram(
   });
   const physical = maps === undefined ? rolled : remapProgramOpcodes(rolled, maps, { seed });
   const sealed = profile.seal ? sealProgramNodes(physical) : physical;
+  const poisoned = applyPoisoning(sealed, {
+    seed,
+    constRecord: profile.constRecord,
+  });
   const palette = profile.constRecord
-    ? createStringPalette(buildBlindedStringTable(sealed, seed).keys())
+    ? createStringPalette(buildBlindedStringTable(poisoned, seed).keys())
     : undefined;
+  const omitDigest = profile.tamperResponse === 'degrade';
   const packed =
     packaging === 'packed'
-      ? packProgram(sealed, {
+      ? packProgram(poisoned, {
           seed,
           ...(stringBlinding === undefined ? {} : { stringBlinding }),
           ...(palette === undefined ? {} : { palette }),
+          ...(omitDigest ? { omitDigest: true } : {}),
         })
       : undefined;
-  return emitRegisterRuntime(sealed, {
+  return emitRegisterRuntime(poisoned, {
     runtimeFnName: options.runtimeFnName ?? '__vmify_run',
     maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
     seed,

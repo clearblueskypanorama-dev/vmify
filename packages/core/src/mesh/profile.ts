@@ -234,7 +234,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     rollingFetch: true,
     runtimeSynthesis: false,
     allowPreludeHop: false,
-    tamperResponse: 'passive',
+    tamperResponse: 'degrade',
   },
 };
 
@@ -418,6 +418,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     if (!profile.zeroIntrinsicCore) {
       throw new RangeError('profile.constRecord: true requires profile.zeroIntrinsicCore: true');
     }
+    if (!profile.keyBlinding) {
+      throw new RangeError('profile.constRecord: true requires profile.keyBlinding: true');
+    }
   }
   if (profile.entangledCanopy && preset !== 'hardened') {
     throw new RangeError('profile.entangledCanopy: true requires preset "hardened"');
@@ -434,6 +437,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     }
     if (!profile.entangledCanopy) {
       throw new RangeError('profile.rollingFetch: true requires profile.entangledCanopy: true');
+    }
+    if (!profile.constRecord) {
+      throw new RangeError('profile.rollingFetch: true requires profile.constRecord: true');
     }
   }
   if (

@@ -42,14 +42,17 @@ import {
   buildBlindHelper,
   buildClassHelpers,
   buildClosureHelpers,
+  buildConstRecordHelper,
   buildFiberHelper,
   buildGlobalHelpers,
   buildHandlerHelpers,
   buildIntegrityHelper,
+  buildKeyChainHelper,
   buildMeshHelpers,
   buildNumericHelpers,
   buildNodePoolHelper,
   buildPerCallHelper,
+  buildPoisonHelper,
   buildSynthesisHelper,
   buildTdzHelper,
   HELPER_IMUL32,
@@ -296,7 +299,11 @@ function fallbackEngineSets(
 
 type ConstEmitter = (value: unknown) => JsExpr;
 
-function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
+function nodeExpr(
+  node: VmNodeCode,
+  emitConst: ConstEmitter,
+  omitDigest: boolean,
+): JsExpr {
   const props: { key: string; value: JsExpr }[] = [
     {
       key: 'c',
@@ -308,7 +315,9 @@ function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
     props.push({ key: 'y', value: array(node.permutation.map((slot) => lit(slot))) });
   }
   if (node.engine !== undefined) props.push({ key: 'e', value: lit(node.engine) });
-  if (node.digest !== undefined) props.push({ key: 'd', value: lit(node.digest) });
+  if (node.digest !== undefined && !omitDigest) {
+    props.push({ key: 'd', value: lit(node.digest) });
+  }
   if (node.sealed === true) props.push({ key: 'l', value: lit(1) });
   if (node.rolling === true) props.push({ key: 'r', value: lit(1) });
   if (node.blocks.length > 0) props.push({ key: 'b', value: blockArray(node.blocks) });
@@ -316,7 +325,11 @@ function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
   return object(props);
 }
 
-function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
+function functionExpr(
+  entry: VmFunction,
+  emitConst: ConstEmitter,
+  omitDigest: boolean,
+): JsExpr {
   const hasNodes = entry.nodes !== undefined && entry.nodes.length > 0;
   const props: { key: string; value: JsExpr }[] = hasNodes
     ? [
@@ -336,7 +349,10 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
     props.push({ key: 'u', value: array(entry.capturedSlots.map((slot) => lit(slot))) });
   }
   if (hasNodes) {
-    props.push({ key: 'n', value: array(entry.nodes!.map((node) => nodeExpr(node, emitConst))) });
+    props.push({
+      key: 'n',
+      value: array(entry.nodes!.map((node) => nodeExpr(node, emitConst, omitDigest))),
+    });
   } else {
     if (entry.blocks !== undefined && entry.blocks.length > 0) {
       props.push({ key: 'b', value: blockArray(entry.blocks) });
@@ -370,6 +386,9 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
   if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
   if (entry.engine !== undefined) props.push({ key: 'e', value: lit(entry.engine) });
   if (entry.rootKey !== undefined) props.push({ key: 'rk', value: lit(entry.rootKey) });
+  if (entry.expectedHash !== undefined && !omitDigest) {
+    props.push({ key: 'eh', value: lit(entry.expectedHash) });
+  }
   return object(props);
 }
 
@@ -419,6 +438,9 @@ export function emitRegisterRuntime(
   if (perCall !== undefined && options.stringBlinding === undefined) {
     throw new RangeError('emitRegisterRuntime requires stringBlinding for perCall');
   }
+  const omitDigest = options.tamper === 'degrade';
+  const recordConst = options.palette !== undefined;
+  const overlayRecords = recordConst && perCall === undefined;
   const hops =
     options.asyncHops !== undefined && features.hasAsync && features.hasMesh
       ? options.asyncHops
@@ -448,6 +470,27 @@ export function emitRegisterRuntime(
         })()
       : undefined;
 
+  const keyChainGroup =
+    features.hasRolling || omitDigest
+      ? helperGroupFrom('key-chain', 'runtime', ['_kf'], (ctx) =>
+          buildKeyChainHelper(ctx, {
+            P,
+            ...(features.hasRolling ? { rolling: true } : {}),
+          }),
+        )
+      : undefined;
+  const poisonGroup =
+    keyChainGroup === undefined
+      ? undefined
+      : helperGroupFrom('poison', 'runtime', ['_hf'], (ctx) =>
+          buildPoisonHelper(ctx, { P, keyChain: keyChainGroup.def }),
+        );
+  const constRecordGroup = overlayRecords
+    ? helperGroupFrom('const-record', 'runtime', ['_rc'], (ctx) =>
+        buildConstRecordHelper(ctx, options.palette!),
+      )
+    : undefined;
+
   const helperGroups: EmittedHelperGroup[] = [
     ...(blinded === undefined || blinded.table.size === 0
       ? []
@@ -462,6 +505,7 @@ export function emitRegisterRuntime(
                 blinded.mode,
                 perCall !== undefined,
                 blinded.palette?.chars,
+                recordConst,
               ),
           ),
         ]),
@@ -534,6 +578,9 @@ export function emitRegisterRuntime(
               buildPerCallHelper(ctx, perCall, options.palette ?? blinded?.palette?.chars),
           ),
         ]),
+    ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
+    ...(poisonGroup === undefined ? [] : [poisonGroup]),
+    ...(constRecordGroup === undefined ? [] : [constRecordGroup]),
     ...(features.hasNodePool
       ? [
           helperGroupFrom(
@@ -545,6 +592,8 @@ export function emitRegisterRuntime(
                 maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
                 P,
                 ...(features.hasRolling ? { rolling: true } : {}),
+                ...(omitDigest ? { computeKeys: true } : {}),
+                ...(keyChainGroup === undefined ? {} : { keyChain: keyChainGroup.def }),
               }),
           ),
         ]
@@ -561,6 +610,7 @@ export function emitRegisterRuntime(
                 tamper: options.tamper ?? 'passive',
                 P,
                 ...(features.hasRolling ? { rolling: true } : {}),
+                ...(poisonGroup === undefined ? {} : { poison: poisonGroup.def }),
               }),
           ),
         ]
@@ -732,7 +782,18 @@ export function emitRegisterRuntime(
       ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
       ...(features.hasRolling
         ? [
-            { key: 'dk', value: bin('|', prop(id(mfFn), 'rk'), lit(0)) },
+            {
+              key: 'dk',
+              value: bin(
+                '|',
+                bin(
+                  '^',
+                  call(helper('_hf'), [id(mfId)]),
+                  prop(id(mfFn), 'rk'),
+                ),
+                lit(0),
+              ),
+            },
             { key: 'r', value: bin('|', prop(id(mfNode), 'r'), lit(0)) },
           ]
         : []),
@@ -773,7 +834,9 @@ export function emitRegisterRuntime(
             call(helper('_km'), [
               helper('_EK'),
               prop(helper('_EP'), 'i'),
-              id(mfId),
+              features.hasRolling
+                ? bin('^', call(helper('_hf'), [id(mfId)]), id(mfId))
+                : id(mfId),
               prop(helper('_EP'), 'q'),
             ]),
           )),
@@ -845,7 +908,7 @@ export function emitRegisterRuntime(
     return constExpr(value);
   };
   const functionTable = options.packed === undefined
-    ? program.functions.map((entry) => functionExpr(entry, emitConst))
+    ? program.functions.map((entry) => functionExpr(entry, emitConst, omitDigest))
     : [];
   const frameSymbols: FrameSymbols = {
     ctx: drCtx,
@@ -861,7 +924,9 @@ export function emitRegisterRuntime(
   const readConstHook = composeReadConst(
     hooks,
     perCall === undefined
-      ? buildContext.readConst
+      ? overlayRecords
+        ? (frame, indexExpr) => call(helper('_rc'), [id(frame.frame), indexExpr])
+        : buildContext.readConst
       : (frame, indexExpr) => call(helper('_ck'), [id(frame.frame), indexExpr]),
   );
   const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>

@@ -1319,6 +1319,7 @@ export function buildBlindHelper(
   mode: StringBlindingMode,
   perCall = false,
   palette?: string,
+  records = false,
 ): RuntimeHelperBuild {
   const fresh = (hint?: string): SymId => ctx.freshSym(hint);
   const usePalette = ctx.zeroIntrinsicCore && palette !== undefined;
@@ -1338,7 +1339,7 @@ export function buildBlindHelper(
     decl(b, call(id(decodeBase64), [id(s)])),
   ];
 
-  if (perCall) {
+  if (perCall || records) {
     body.push(ret(object([
       { key: 'z', value: lit(1) },
       { key: 'm', value: bin('>>>', id(ms), lit(0)) },
@@ -1585,6 +1586,9 @@ export interface NodePoolHelperOptions {
   readonly P: SymId;
   /** Fold 2-lane hop keys into the unseal chain (`V2-8c`). */
   readonly rolling?: boolean;
+  /** Use the `_kf` cache instead of `n[k-1].d` (`V2-8c` c-3 `degrade`). */
+  readonly computeKeys?: boolean;
+  readonly keyChain?: RuntimeHelperGroupDef;
 }
 
 /**
@@ -1690,7 +1694,18 @@ export function buildNodePoolHelper(
           ]),
         ]),
       ],
-      [A('=', id(pd), prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'))],
+      [
+        A(
+          '=',
+          id(pd),
+          options.computeKeys === true && options.keyChain !== undefined
+            ? index(
+                call(id(ctx.useHelperGroup(options.keyChain)._kf!), [id(nuId)]),
+                id(nuK),
+              )
+            : prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'),
+        ),
+      ],
     ),
     decl(
       st,
@@ -1992,7 +2007,18 @@ function buildFlatNodePoolHelper(
           ]),
         ]),
       ],
-      [A('=', id(pd), prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'))],
+      [
+        A(
+          '=',
+          id(pd),
+          options.computeKeys === true && options.keyChain !== undefined
+            ? index(
+                call(id(ctx.useHelperGroup(options.keyChain)._kf!), [id(nuId)]),
+                id(nuK),
+              )
+            : prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'),
+        ),
+      ],
     ),
     decl(
       st,
@@ -2090,6 +2116,8 @@ export interface IntegrityHelperOptions {
   readonly P: SymId;
   /** Fold 2-lane hop keys into the chain (`V2-8c`). */
   readonly rolling?: boolean;
+  /** `_hf` helper group; compares `fn.eh` when the wire carries it. */
+  readonly poison?: RuntimeHelperGroupDef;
 }
 
 /**
@@ -2224,6 +2252,33 @@ export function buildIntegrityHelper(
             ),
           ]),
     ]),
+    ...(options.poison === undefined
+      ? []
+      : [
+          ifStmt(
+            bin(
+              '&&',
+              bin(
+                '!==',
+                prop(index(id(options.P), id(idF)), 'eh'),
+                un('void', lit(0)),
+              ),
+              bin(
+                '!==',
+                prop(index(id(options.P), id(idF)), 'eh'),
+                call(id(ctx.useHelperGroup(options.poison)._hf!), [id(idF)]),
+              ),
+            ),
+            [
+              ...(options.tamper === 'trap' ? [{ kind: 'debugger' as const }] : []),
+              throwStmt(
+                newExpr(global('RangeError'), [
+                  lit('vmify: mesh node integrity check failed'),
+                ]),
+              ),
+            ],
+          ),
+        ]),
     A('=', index(id(V), id(idF)), lit(1)),
   );
 
@@ -2233,5 +2288,323 @@ export function buildIntegrityHelper(
       decl(V, newExpr(global('Uint8Array'), [prop(id(options.P), 'length')])),
       decl(vf, fn([idF], body)),
     ],
+  };
+}
+
+export interface KeyChainHelperOptions {
+  readonly P: SymId;
+  /** Fold 2-lane hop keys into the chain (`V2-8c`). */
+  readonly rolling?: boolean;
+}
+
+/** Per-function `K[0..N]` cache (`V2-8c` c-3). */
+export function buildKeyChainHelper(
+  ctx: RuntimeBuildContext,
+  options: KeyChainHelperOptions,
+): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
+  const KC = fresh('KC');
+  const kf = fresh('kf');
+  const fid = fresh('id');
+  const c = fresh('c');
+  const ns = fresh('ns');
+  const h = fresh('h');
+  const x = fresh('x');
+  const nd = fresh('nd');
+  const y = fresh('y');
+  const e = fresh('e');
+  const j = fresh('j');
+  const ed = fresh('ed');
+  const hp = fresh('hp');
+  const b = fresh('b');
+  const i = fresh('i');
+  const k = fresh('k');
+  const mix = (value: JsExpr): JsStmt =>
+    assignStmt(id(h), call(id(mx), [id(h), value]));
+  const table = (): JsExpr => index(id(options.P), id(fid));
+  const body: JsStmt[] = [
+    decl(c, index(id(KC), id(fid)), 'let'),
+    ifStmt(bin('!==', id(c), un('void', lit(0))), [ret(id(c))]),
+    decl(ns, prop(table(), 'n')),
+    decl(h, lit(FNV_OFFSET_BASIS), 'let'),
+    decl(x, prop(table(), 'x')),
+    ifStmt(
+      bin(
+        '&&',
+        bin('!==', id(x), un('void', lit(0))),
+        bin('>', prop(id(x), 'length'), lit(0)),
+      ),
+      [
+        mix(prop(id(x), 'length')),
+        forRange(e, lit(0), bin('<', id(e), prop(id(x), 'length')), increment(e), [
+          decl(ed, index(id(x), id(e))),
+          mix(prop(id(ed), 'length')),
+          forRange(j, lit(0), bin('<', id(j), prop(id(ed), 'length')), increment(j), [
+            decl(hp, index(id(ed), id(j))),
+            mix(index(id(hp), lit(0))),
+            mix(index(id(hp), lit(1))),
+            ...(options.rolling === true
+              ? [
+                  ifStmt(bin('>', prop(id(hp), 'length'), lit(3)), [
+                    mix(index(id(hp), lit(3))),
+                  ]),
+                ]
+              : []),
+            mix(prop(index(id(hp), lit(2)), 'length')),
+            forRange(
+              b,
+              lit(0),
+              bin('<', id(b), prop(index(id(hp), lit(2)), 'length')),
+              increment(b),
+              [mix(index(index(id(hp), lit(2)), id(b)))],
+            ),
+          ]),
+        ]),
+      ],
+    ),
+    assignStmt(id(c), array([id(h)])),
+    forRange(k, lit(0), bin('<', id(k), prop(id(ns), 'length')), increment(k), [
+      decl(nd, index(id(ns), id(k))),
+      mix(bin('|', prop(id(nd), 'e'), lit(0))),
+      mix(prop(prop(id(nd), 'c'), 'length')),
+      forRange(i, lit(0), bin('<', id(i), prop(prop(id(nd), 'c'), 'length')), increment(i), [
+        mix(index(prop(id(nd), 'c'), id(i))),
+      ]),
+      decl(y, prop(id(nd), 'y')),
+      mix(
+        cond(
+          bin('===', id(y), un('void', lit(0))),
+          lit(0),
+          prop(id(y), 'length'),
+        ),
+      ),
+      ifStmt(bin('!==', id(y), un('void', lit(0))), [
+        forRange(i, lit(0), bin('<', id(i), prop(id(y), 'length')), increment(i), [
+          mix(index(id(y), id(i))),
+        ]),
+      ]),
+      assignStmt(index(id(c), bin('+', id(k), lit(1))), id(h)),
+    ]),
+    assignStmt(index(id(KC), id(fid)), id(c)),
+    ret(id(c)),
+  ];
+  return {
+    symbols: { _kf: kf },
+    stmts: [decl(KC, array([])), decl(kf, fn([fid], body))],
+  };
+}
+
+export interface PoisonHelperOptions {
+  readonly P: SymId;
+  readonly keyChain: RuntimeHelperGroupDef;
+}
+
+/** `H_full_live` cache (`V2-8c` c-3); folds handlers then constants. */
+export function buildPoisonHelper(
+  ctx: RuntimeBuildContext,
+  options: PoisonHelperOptions,
+): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
+  const kf = ctx.useHelperGroup(options.keyChain)._kf!;
+  const HF = fresh('HF');
+  const fc = fresh('fc');
+  const hf = fresh('hf');
+  const h = fresh('h');
+  const v = fresh('v');
+  const t = fresh('t');
+  const n = fresh('n');
+  const j = fresh('j');
+  const fid = fresh('id');
+  const c = fresh('c');
+  const ks = fresh('ks');
+  const ns = fresh('ns');
+  const k = fresh('k');
+  const hd = fresh('hd');
+  const e = fresh('e');
+  const kc = fresh('kc');
+  const mix = (value: JsExpr): JsStmt =>
+    assignStmt(id(h), call(id(mx), [id(h), value]));
+  const tagged = (tag: number): JsStmt =>
+    ret(call(id(mx), [id(h), lit(tag)]));
+  const fcBody: JsStmt[] = [
+    ifStmt(bin('===', id(v), un('void', lit(0))), [tagged(0)]),
+    ifStmt(bin('===', id(v), lit(null)), [tagged(1)]),
+    ifStmt(bin('===', id(v), lit(false)), [tagged(2)]),
+    ifStmt(bin('===', id(v), lit(true)), [tagged(3)]),
+    decl(t, un('typeof', id(v)), 'let'),
+    ifStmt(bin('===', id(t), lit('object')), [
+      ifStmt(
+        bin(
+          '&&',
+          bin('===', prop(id(v), 'z'), lit(1)),
+          bin('!==', prop(id(v), 'b'), un('void', lit(0))),
+        ),
+        [
+          mix(lit(10)),
+          mix(bin('>>>', prop(id(v), 'm'), lit(0))),
+          mix(prop(prop(id(v), 'b'), 'length')),
+          forRange(
+            j,
+            lit(0),
+            bin('<', id(j), prop(prop(id(v), 'b'), 'length')),
+            increment(j),
+            [mix(index(prop(id(v), 'b'), id(j)))],
+          ),
+          ret(id(h)),
+        ],
+      ),
+      tagged(12),
+    ]),
+    ifStmt(bin('===', id(t), lit('number')), [
+      ifStmt(bin('!==', id(v), id(v)), [tagged(6)]),
+      ifStmt(bin('===', id(v), lit(Infinity)), [tagged(7)]),
+      ifStmt(bin('===', id(v), lit(-Infinity)), [tagged(8)]),
+      ifStmt(
+        bin(
+          '&&',
+          bin('===', id(v), lit(0)),
+          bin('<', bin('/', lit(1), id(v)), lit(0)),
+        ),
+        [tagged(5)],
+      ),
+      decl(n, bin('|', id(v), lit(0)), 'let'),
+      ifStmt(bin('===', id(n), id(v)), [
+        mix(lit(4)),
+        ret(call(id(mx), [id(h), bin('>>>', id(n), lit(0))])),
+      ]),
+      tagged(9),
+    ]),
+    ifStmt(bin('===', id(t), lit('string')), [
+      mix(lit(13)),
+      ret(call(id(mx), [id(h), prop(id(v), 'length')])),
+    ]),
+    ifStmt(bin('===', id(t), lit('bigint')), [tagged(11)]),
+    tagged(12),
+  ];
+  const table = (): JsExpr => index(id(options.P), id(fid));
+  const hfBody: JsStmt[] = [
+    decl(c, index(id(HF), id(fid)), 'let'),
+    ifStmt(bin('!==', id(c), un('void', lit(0))), [ret(id(c))]),
+    decl(ks, call(id(kf), [id(fid)])),
+    decl(
+      h,
+      index(id(ks), bin('-', prop(id(ks), 'length'), lit(1))),
+      'let',
+    ),
+    decl(ns, prop(table(), 'n')),
+    forRange(k, lit(0), bin('<', id(k), prop(id(ns), 'length')), increment(k), [
+      decl(hd, prop(index(id(ns), id(k)), 'h')),
+      mix(
+        cond(
+          bin('===', id(hd), un('void', lit(0))),
+          lit(0),
+          prop(id(hd), 'length'),
+        ),
+      ),
+      ifStmt(bin('!==', id(hd), un('void', lit(0))), [
+        forRange(j, lit(0), bin('<', id(j), prop(id(hd), 'length')), increment(j), [
+          decl(e, index(id(hd), id(j))),
+          mix(index(id(e), lit(0))),
+          mix(index(id(e), lit(1))),
+          mix(index(id(e), lit(2))),
+          mix(index(id(e), lit(3))),
+          mix(
+            cond(
+              bin('>', prop(id(e), 'length'), lit(4)),
+              index(id(e), lit(4)),
+              lit(-1),
+            ),
+          ),
+        ]),
+      ]),
+    ]),
+    forRange(k, lit(0), bin('<', id(k), prop(id(ns), 'length')), increment(k), [
+      decl(kc, prop(index(id(ns), id(k)), 'k')),
+      mix(prop(id(kc), 'length')),
+      forRange(j, lit(0), bin('<', id(j), prop(id(kc), 'length')), increment(j), [
+        assignStmt(id(h), call(id(fc), [id(h), index(id(kc), id(j))])),
+      ]),
+    ]),
+    assignStmt(index(id(HF), id(fid)), id(h)),
+    ret(id(h)),
+  ];
+  return {
+    symbols: { _hf: hf },
+    stmts: [
+      decl(HF, array([])),
+      decl(fc, fn([h, v], fcBody)),
+      decl(hf, fn([fid], hfBody)),
+    ],
+  };
+}
+
+/** Lazily decodes a `{ z:1, m, b }` constant record and memoizes the text. */
+export function buildConstRecordHelper(
+  ctx: RuntimeBuildContext,
+  palette: string,
+): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const xor = ctx.useHelper(HELPER_XOR_STREAM);
+  const rc = fresh('rc');
+  const f = fresh('f');
+  const i = fresh('i');
+  const v = fresh('v');
+  const bb = fresh('bb');
+  const j = fresh('j');
+  const text = fresh('text');
+  const A = fresh('A');
+  const body: JsStmt[] = [
+    decl(v, index(prop(id(f), 'k'), id(i)), 'let'),
+    ifStmt(
+      bin(
+        '||',
+        bin('===', id(v), un('void', lit(0))),
+        bin(
+          '||',
+          bin('===', id(v), lit(null)),
+          bin(
+            '||',
+            bin('!==', un('typeof', id(v)), lit('object')),
+            bin('!==', prop(id(v), 'z'), lit(1)),
+          ),
+        ),
+      ),
+      [ret(id(v))],
+    ),
+    ifStmt(bin('!==', prop(id(v), 't'), un('void', lit(0))), [ret(prop(id(v), 't'))]),
+    decl(bb, newExpr(global('Uint8Array'), [prop(prop(id(v), 'b'), 'length')])),
+    forRange(j, lit(0), bin('<', id(j), prop(prop(id(v), 'b'), 'length')), increment(j), [
+      assignStmt(index(id(bb), id(j)), index(prop(id(v), 'b'), id(j))),
+    ]),
+    expr(call(id(xor), [id(bb), prop(id(v), 'm'), lit(0x6d2b79f5)])),
+    decl(text, lit(''), 'let'),
+    forRange(
+      j,
+      lit(0),
+      bin('<', bin('+', id(j), lit(1)), prop(id(bb), 'length')),
+      assign(id(j), lit(2), '+='),
+      [
+        assignStmt(
+          id(text),
+          index(
+            id(A),
+            bin(
+              '|',
+              index(id(bb), id(j)),
+              bin('<<', index(id(bb), bin('+', id(j), lit(1))), lit(8)),
+            ),
+          ),
+          '+=',
+        ),
+      ],
+    ),
+    assignStmt(prop(id(v), 't'), id(text)),
+    ret(id(text)),
+  ];
+  return {
+    symbols: { _rc: rc },
+    stmts: [decl(A, lit(palette)), decl(rc, fn([f, i], body))],
   };
 }

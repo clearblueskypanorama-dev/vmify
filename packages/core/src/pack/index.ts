@@ -27,6 +27,8 @@ export interface PackOptions {
   stringBlinding?: StringBlindingMode;
   /** Palette index records for strings (`V2-8c` constRecord). */
   palette?: StringPalette;
+  /** Omit node digests and `fn.eh` (`V2-8c` c-3 `degrade`). */
+  omitDigest?: boolean;
 }
 
 export function packProgram(program: VmProgram, options: PackOptions = {}): PackedProgram {
@@ -36,6 +38,7 @@ export function packProgram(program: VmProgram, options: PackOptions = {}): Pack
       ? {}
       : { stringBlinding: options.stringBlinding }),
     ...(options.palette === undefined ? {} : { palette: options.palette }),
+    ...(options.omitDigest === true ? { omitDigest: true } : {}),
   });
   const threshold = options.compressThreshold ?? 1024;
   const candidate = serialized.length > threshold ? lzssCompress(serialized) : undefined;

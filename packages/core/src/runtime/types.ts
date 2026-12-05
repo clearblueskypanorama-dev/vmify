@@ -99,10 +99,15 @@ export interface VmFunction {
   /** Archetype engine id for a single-node function (mesh nodes carry their own). */
   engine?: number;
   /**
-   * Root-key ticket (`V2-8c`): `R_0` in c-2, replaced by
-   * `R_0 ^ H_full_expected` when Silent Poisoning lands in c-3.
+   * Root-key ticket (`V2-8c`): `R_0 ^ H_full_expected` once Silent Poisoning
+   * (`V2-8c` c-3) has run.
    */
   rootKey?: number;
+  /**
+   * `H_full_expected` (`V2-8c` c-3). Only `passive`/`trap` write it to the
+   * wire; `degrade` keeps it build-only.
+   */
+  expectedHash?: number;
   /**
    * Per-cross-edge chaos hops (`M2.3`). Present only when the preset enables
    * Chaos Canopy; each entry is addressed by `CHAOS_JUMP(edgeId, salt16)`.

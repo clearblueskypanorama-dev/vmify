@@ -116,8 +116,77 @@ export function validateProgram(
       }
     }
     checkChaosShape(fn, fnId, views, issues, superops);
+    checkRollingShape(fn, fnId, views, issues, superops);
   });
   return issues;
+}
+
+/**
+ * Rolling Fetch preconditions (`V2-8c` c-3, defense in depth): a masked node
+ * needs a root key, no plain `MESH_JUMP`, no cross-node catch, and every chaos
+ * hop must carry a key ticket (`mesh/rolling.ts` enforces the same rules when
+ * it applies the mask).
+ */
+function checkRollingShape(
+  fn: VmFunction,
+  fnId: number,
+  views: readonly CodeView[],
+  issues: ValidationIssue[],
+  superops: readonly DynamicSuperopSpec[] | undefined,
+): void {
+  const nodes = fn.nodes ?? [];
+  if (nodes.length === 0 || !nodes.some((node) => node.rolling === true)) return;
+  if (fn.rootKey === undefined) {
+    issues.push({
+      fnId,
+      pc: 0,
+      code: 'chaos_contract',
+      message: 'rolling function has no root key',
+    });
+  }
+  if (
+    (fn.nodes ?? []).some((node) =>
+      node.handlers.some((handler) => handler.catchNode !== undefined),
+    )
+  ) {
+    issues.push({
+      fnId,
+      pc: 0,
+      code: 'chaos_contract',
+      message: 'rolling function has a cross-node catch handler',
+    });
+  }
+  for (const edge of fn.chaos ?? []) {
+    if (edge.hops.some((hop) => hop.key === undefined)) {
+      issues.push({
+        fnId,
+        pc: 0,
+        code: 'chaos_contract',
+        message: 'rolling function has an unkeyed chaos hop',
+      });
+      break;
+    }
+  }
+  for (const view of views) {
+    const code = view.code;
+    let pc = 0;
+    while (pc < code.length) {
+      const op = code[pc]!;
+      if (definitionOf(op) === undefined && dynamicSuperopSpec(superops, op) === undefined) {
+        return;
+      }
+      if (op === Op.MESH_JUMP) {
+        issues.push({
+          fnId,
+          pc,
+          code: 'chaos_contract',
+          message: 'rolling function keeps a plain MESH_JUMP',
+        });
+        return;
+      }
+      pc += instructionSize(op, superops);
+    }
+  }
 }
 
 /**

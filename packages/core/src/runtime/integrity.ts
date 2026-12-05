@@ -62,3 +62,18 @@ export function computeDigestChain(
   }
   return digests;
 }
+
+/**
+ * `K[0..N]` node-unseal chain (`V2-8c` c-3): `K[0]` is the chaos seed and
+ * `K[k+1]` folds node `k`'s ciphertext. The array never includes `H_ch`.
+ */
+export function computeNodeKeys(
+  nodes: readonly VmNodeCode[],
+  chaos?: readonly VmChaosEdge[],
+): number[] {
+  const keys: number[] = [
+    chaos === undefined || chaos.length === 0 ? DIGEST_SEED : digestChaos(chaos),
+  ];
+  for (const node of nodes) keys.push(digestNode(node, keys[keys.length - 1]!));
+  return keys;
+}

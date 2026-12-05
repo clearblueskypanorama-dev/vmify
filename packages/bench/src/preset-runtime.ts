@@ -1,14 +1,10 @@
 import {
-  arch,
-  isa,
   lowerProgram,
-  mesh,
-  mutation,
-  pack,
   pipeline,
   runtime,
   type MeshProfile,
   type ModuleIR,
+  type ObfuscatePreset,
 } from '@vmify/core';
 import { parseSync } from 'oxc-parser';
 
@@ -73,38 +69,22 @@ export function compilePresetProgram(
     throw new SyntaxError(parsed.errors[0]?.message ?? 'failed to parse benchmark source');
   }
   const { module } = lowerProgram(parsed.program, { sourceType: 'module' });
-  const profile = options.profile ?? mesh.resolveMeshProfile(preset);
-  const baseRecipe = pipeline.v2PipelineRecipe(preset);
-  const recipe: pipeline.PipelineRecipe =
-    options.dynamicSuperops === undefined
-      ? baseRecipe
-      : { ...baseRecipe, dynamicSuperops: options.dynamicSuperops };
-  const chaosPlans =
-    options.chaosPlans ??
-    runtime.buildChaosPlans(
-      seed,
-      profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-    );
-  const nodeCount = preset === 'fast' ? recipe.nodeCount : preset === 'balanced' ? 3 : 4;
-  const program = pipeline.runRegisterPipeline(module, recipe, {
+  const compiled = pipeline.compilePresetModule(module, {
+    preset: preset as ObfuscatePreset,
     seed,
-    nodeCount,
-    slotPermutation: recipe.slotPermutation && profile.pi,
-    engines: recipe.engines && profile.engines,
-    ...(recipe.chaos && profile.chaos.enabled
-      ? {
-          chaos: {
-            seed,
-            maxHops: profile.chaos.maxHops,
-            engines: profile.chaos.engines.map((name) => runtime.chaosEngineIdFor(name)),
-            budgetBytes: profile.chaos.budgetBytes,
-            boundaryEntanglement: profile.chaos.boundaryEntanglement,
-            plans: chaosPlans,
-          },
-        }
-      : {}),
-  }).compilation.program;
-  return { module, program, profile, chaosPlans, recipe };
+    ...(options.profile === undefined ? {} : { profile: options.profile }),
+    ...(options.chaosPlans === undefined ? {} : { chaosPlans: options.chaosPlans }),
+    ...(options.dynamicSuperops === undefined
+      ? {}
+      : { dynamicSuperops: options.dynamicSuperops }),
+  });
+  return {
+    module,
+    program: compiled.program,
+    profile: compiled.profile,
+    chaosPlans: compiled.chaosPlans,
+    recipe: compiled.recipe,
+  };
 }
 
 export function emitPresetBundle(
@@ -112,61 +92,13 @@ export function emitPresetBundle(
   seed: number,
   options: PresetBundleOptions = {},
 ): string {
-  const { program, profile, chaosPlans } = built;
-  const packaging = options.packaging ?? 'literal';
-  const runtimeFnName = options.runtimeFnName ?? '__vmify_run';
-  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
-  const analysis = profile.isaPermutation ? runtime.analyzeProgram(program) : undefined;
-  const maps = profile.isaPermutation ? isa.buildEngineMaps(seed) : undefined;
-  const physical = maps === undefined ? program : isa.remapProgramOpcodes(program, maps);
-  const sealed = profile.seal ? runtime.sealProgramNodes(physical) : physical;
-  const packed =
-    packaging === 'packed'
-      ? pack.packProgram(sealed, {
-          seed,
-          ...(stringBlinding === undefined ? {} : { stringBlinding }),
-        })
-      : undefined;
-  return arch.emitRegisterRuntime(sealed, {
-    runtimeFnName,
-    maxCallDepth: 12_000,
-    seed,
-    ...(analysis === undefined ? {} : { analysis }),
-    ...(maps === undefined ? {} : { maps }),
-    ...(packed === undefined ? {} : { packed }),
-    ...(stringBlinding === undefined ? {} : { stringBlinding }),
-    ...(chaosPlans === undefined ? {} : { chaosPlans }),
-    ...(profile.seal ? { maxResidentNodes: runtime.DEFAULT_MAX_RESIDENT_NODES } : {}),
-    ...(profile.handlerMba ? { handlerMba: true } : {}),
-    ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
-    ...(profile.perCallDecode
-      ? {
-          perCall: {
-            epochKey: mutation.deriveSubSeed(seed, 'percall'),
-            mode: profile.keyBlindingMode,
-          },
-        }
-      : {}),
-    ...(profile.asyncMeshHopping
-      ? {
-          asyncHops: {
-            budget: profile.asyncHopBudget,
-            seed,
-            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-          },
-        }
-      : {}),
-    ...(profile.fiberInterleaving
-      ? {
-          fiber: {
-            budget: profile.fiberSliceBudget,
-            ratio: profile.decoyRatio,
-            seed,
-          },
-        }
-      : {}),
-    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
-    ...(options.counters === true ? { counters: true } : {}),
-  });
+  return pipeline.emitPresetProgram(
+    { ...built, hooks: [] },
+    {
+      seed,
+      ...(options.runtimeFnName === undefined ? {} : { runtimeFnName: options.runtimeFnName }),
+      ...(options.packaging === undefined ? {} : { packaging: options.packaging }),
+      ...(options.counters === true ? { counters: true } : {}),
+    },
+  );
 }

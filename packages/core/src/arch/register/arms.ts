@@ -1,7 +1,8 @@
 import type { DynamicSuperopArg, DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
 import { Op } from '../../isa/spec.js';
-import type { ProgramFeatures } from '../../runtime/analysis.js';
+import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import type { ProgramFeatures } from '../../runtime/analysis.js';
 
 /**
  * Native register handler table (`V2-4a`, `docs/IR.md` §4.23).
@@ -51,87 +52,35 @@ export interface NativeArmEnvironment {
   readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
 }
 
-const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
+const {
+  id,
+  lit,
+  bin,
+  un,
+  cond,
+  call,
+  prop,
+  index,
+  array,
+  object,
+  assign,
+  newExpr,
+  ifStmt,
+  whileStmt,
+  forRange,
+  ret,
+  throwStmt,
+} = js;
 /** Raw codec helpers live under `_$` so arena names cannot collide. */
-const rawGlobal = (name: string): JsExpr => ({
-  kind: 'global',
-  name: `_$${name.slice(1)}`,
-});
-const lit = (value: string | number | boolean | null | bigint | undefined): JsExpr => ({
-  kind: 'lit',
-  value,
-});
-const bin = (op: string, left: JsExpr, right: JsExpr): JsExpr => ({
-  kind: 'bin',
-  op,
-  left,
-  right,
-});
-const un = (op: '!' | '~' | '+' | '-' | 'typeof' | 'void', arg: JsExpr): JsExpr => ({
-  kind: 'unary',
-  op,
-  arg,
-});
-const cond = (test: JsExpr, cons: JsExpr, alt: JsExpr): JsExpr => ({
-  kind: 'cond',
-  test,
-  cons,
-  alt,
-});
-const call = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'call',
-  callee,
-  args,
-});
-const prop = (obj: JsExpr, name: string): JsExpr => ({ kind: 'raw_prop', obj, prop: name });
-const index = (obj: JsExpr, key: JsExpr): JsExpr => ({ kind: 'index', obj, index: key });
-const array = (elements: readonly JsExpr[]): JsExpr => ({ kind: 'array', elements });
-const object = (props: readonly { key: string; value: JsExpr }[]): JsExpr => ({
-  kind: 'object',
-  props,
-});
-const assign = (target: JsExpr, value: JsExpr): JsExpr => ({
-  kind: 'assign',
-  op: '=',
-  target,
-  value,
-});
-const newExpr = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'new',
-  callee,
-  args,
-});
-const expr = (value: JsExpr): JsStmt => ({ kind: 'expr', expr: value });
+const rawGlobal = (name: string): JsExpr => js.global(`_$${name.slice(1)}`);
+const expr = js.exprStmt;
 const decl = (
   sym: SymId,
   init: JsExpr | undefined,
   declKind: 'const' | 'let' = 'const',
-): JsStmt =>
-  init === undefined
-    ? { kind: 'decl', declKind, bindings: [{ sym }] }
-    : { kind: 'decl', declKind, bindings: [{ sym, init }] };
-const ret = (arg?: JsExpr): JsStmt =>
-  arg === undefined ? { kind: 'return' } : { kind: 'return', arg };
-const throwStmt = (arg: JsExpr): JsStmt => ({ kind: 'throw', arg });
-const ifStmt = (
-  test: JsExpr,
-  cons: readonly JsStmt[],
-  alt?: readonly JsStmt[],
-): JsStmt => ({ kind: 'if', test, cons, ...(alt === undefined ? {} : { alt }) });
-const whileStmt = (test: JsExpr, body: readonly JsStmt[]): JsStmt => ({
-  kind: 'while',
-  test,
-  body,
-});
-const forRange = (
-  iter: SymId,
-  init: JsExpr,
-  test: JsExpr,
-  step: JsExpr,
-  body: readonly JsStmt[],
-): JsStmt => ({ kind: 'for_range', iterSym: iter, init, test, step, body });
-const breakStmt: JsStmt = { kind: 'break' };
-const increment = (sym: SymId): JsExpr => assign(id(sym), bin('+', id(sym), lit(1)));
+): JsStmt => (declKind === 'let' ? js.letDecl(sym, init) : js.constDecl(sym, init));
+const breakStmt: JsStmt = js.breakStmt();
+const increment = js.inc;
 
 class ArmBuilder {
   private readonly stmts: JsStmt[] = [];

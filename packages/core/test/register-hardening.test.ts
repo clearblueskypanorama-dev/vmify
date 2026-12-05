@@ -8,7 +8,7 @@ import { lowerProgram } from '../src/ir/lower.js';
 import { Op } from '../src/isa/spec.js';
 import type { ModuleIR } from '../src/ir/types.js';
 import { packProgram } from '../src/pack/index.js';
-import { chaosCanopyPlugin } from '../src/pipeline/plugins/chaos.js';
+import { chaosCanopyPlugin } from '../src/features/chaos-canopy/index.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import { computeDigestChain } from '../src/runtime/integrity.js';

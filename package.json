@@ -9,13 +9,13 @@
   },
   "scripts": {
     "build": "tsc -b",
+    "rebuild": "pnpm clean && pnpm build",
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "bench": "pnpm --filter @vmify/bench run bench",
     "bench:depth": "pnpm --filter @vmify/bench run measure:depth",
     "spike:oxc": "pnpm --filter @vmify/bench run spike:oxc",
-    "spike:dispatcher": "pnpm --filter @vmify/bench run spike:dispatcher",
     "clean": "pnpm -r run clean"
   },
   "devDependencies": {

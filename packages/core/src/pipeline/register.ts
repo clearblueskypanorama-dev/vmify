@@ -3,10 +3,9 @@ import { validateRegisterProgram } from '../arch/register/validator.js';
 import { partitionModule } from '../graph/partition.js';
 import type { MeshModuleGraph } from '../graph/types.js';
 import type { ModuleIR } from '../ir/types.js';
-import type { EntangleCandidate } from '../mesh/entangle.js';
 import { chaosEngineFor } from '../runtime/chaos/registry.js';
 import type { ChaosEngineId } from '../runtime/types.js';
-import { findCompiledEntangleCandidates } from './entangle.js';
+import { findCompiledEntangleCandidates, type EntangleCandidate } from './entangle.js';
 import {
   CHAOS_ASSIGNMENTS_METADATA,
   chaosCanopyPlugin,
@@ -170,6 +169,14 @@ export function runRegisterPipeline(
   let chosenGraph = graph;
   let chosenOrder = orderPlugins(basePlugins);
   let chosenArtifact = artifactOf(compilation);
+  let fallback:
+    | {
+        readonly compilation: RegisterCompilation;
+        readonly graph: MeshModuleGraph;
+        readonly order: readonly PipelinePlugin[];
+        readonly artifact: BundleArtifact;
+      }
+    | undefined;
 
   if (options.chaos !== undefined) {
     const chaos = options.chaos;
@@ -210,10 +217,8 @@ export function runRegisterPipeline(
       });
       const orderB = orderPlugins([...basePlugins, passB]);
       const artifactB = runArtifactStage(artifactOf(compilationB), orderB, {}, context);
-      if (
-        reproduces(assignmentsA, assignmentsOf(artifactB)) &&
-        validateRegisterProgram(artifactB.program ?? compilationB.program).length === 0
-      ) {
+      if (reproduces(assignmentsA, assignmentsOf(artifactB))) {
+        fallback = { compilation, graph, order: orderA, artifact: artifactA };
         compilation = compilationB;
         chosenGraph = graphB;
         chosenOrder = orderB;
@@ -225,6 +230,23 @@ export function runRegisterPipeline(
     }
   } else {
     chosenArtifact = runArtifactStage(chosenArtifact, chosenOrder, {}, context);
+  }
+
+  let finalProgram = chosenArtifact.program ?? compilation.program;
+  let issues = validateRegisterProgram(finalProgram);
+  if (issues.length > 0 && fallback !== undefined) {
+    compilation = fallback.compilation;
+    chosenGraph = fallback.graph;
+    chosenOrder = fallback.order;
+    chosenArtifact = fallback.artifact;
+    finalProgram = chosenArtifact.program ?? compilation.program;
+    issues = validateRegisterProgram(finalProgram);
+  }
+  if (issues.length > 0) {
+    const first = issues[0]!;
+    throw new Error(
+      `register pipeline produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
+    );
   }
 
   const hooks = collectRuntimeHooks(chosenOrder, {}, chosenArtifact);

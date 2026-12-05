@@ -1,8 +1,7 @@
 import type { MeshFunctionGraph, MeshModuleGraph, RegionNode } from '../graph/types.js';
 import type { DynamicSuperopSpec } from '../isa/dynamic-superops.js';
 import { Op, instructionSize } from '../isa/spec.js';
-import type { EntangleCandidate } from '../mesh/entangle.js';
-import type { VmFunction, VmProgram } from '../runtime/types.js';
+import type { HijackedEdgeOp, VmFunction, VmProgram } from '../runtime/types.js';
 
 /**
  * Cold-boundary candidates for the v2 artifact stage (`V2-5b`).
@@ -13,6 +12,13 @@ import type { VmFunction, VmProgram } from '../runtime/types.js';
  * (a fused superop disqualified the site). Operand slots come from the logical
  * graph ops, not the permuted code, so the chaos planner can apply `π_B`.
  */
+
+export interface EntangleCandidate {
+  readonly blockId: number;
+  readonly opIndices: readonly number[];
+  /** Logical slots; the edge planner maps them through the target `π_B`. */
+  readonly ops: readonly HijackedEdgeOp[];
+}
 
 const HIJACK_OPS: ReadonlySet<string> = new Set(['ADD_I32', 'SUB_I32', 'BIT_XOR']);
 

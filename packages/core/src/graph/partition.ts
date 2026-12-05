@@ -1,6 +1,7 @@
 import { contiguousWindowOf } from '../ir/spec.js';
 import { terminatorTargets } from '../ir/loops.js';
 import type { BasicBlock, FunctionIR, IrTerminator, ModuleIR } from '../ir/types.js';
+import { validateIrModule } from '../ir/validate.js';
 import { archetypeName } from '../mesh/archetypes.js';
 import { planMeshFunction } from '../mesh/partition.js';
 import { makePermutation } from '../mesh/permute.js';
@@ -118,6 +119,17 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
 
 /** Partitions every function and records the pre-assembly routing graph. */
 export function partitionModule(module: ModuleIR, options: GraphOptions = {}): MeshModuleGraph {
+  const issues = validateIrModule(module);
+  if (issues.length > 0) {
+    const first = issues[0]!;
+    const where =
+      first.opIndex === -1
+        ? `block ${String(first.blockId)} terminator`
+        : `block ${String(first.blockId)} op ${String(first.opIndex)}`;
+    throw new Error(
+      `IR validation failed: ${first.code} in function ${String(first.fnId)} ${where} (${first.message})`,
+    );
+  }
   return {
     constants: module.constants,
     functions: module.functions.map((fn) => partitionFunction(fn, options)),

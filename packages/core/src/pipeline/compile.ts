@@ -1,0 +1,222 @@
+import { emitRegisterRuntime } from '../arch/register/emitter.js';
+import type { ModuleIR } from '../ir/types.js';
+import { buildEngineMaps } from '../isa/maps.js';
+import { remapProgramOpcodes } from '../isa/remap.js';
+import { resolveMeshProfile, type MeshProfile } from '../mesh/profile.js';
+import { deriveSubSeed } from '../mutation/seed.js';
+import {
+  DEFAULT_MAX_CALL_DEPTH,
+  type ObfuscatePreset,
+  type Packaging,
+} from '../options.js';
+import { packProgram } from '../pack/index.js';
+import { analyzeProgram } from '../runtime/analysis.js';
+import { buildChaosPlans } from '../runtime/chaos/plans.js';
+import { chaosEngineIdFor } from '../runtime/chaos/registry.js';
+import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from '../runtime/pool.js';
+import type { VmProgram } from '../runtime/types.js';
+import { v2PipelineRecipe, type PipelineRecipe } from './presets.js';
+import { runRegisterPipeline } from './register.js';
+import type { RuntimeHooks } from './types.js';
+
+/**
+ * Shared compile/emit entry point for the register pipeline.
+ *
+ * `prepared.ts` and the bench harness both build the same artifact from a
+ * `ModuleIR`; keeping the option mapping here means a new profile feature or
+ * emitter switch only has to be wired once.
+ */
+
+export interface CompilePresetOptions {
+  readonly preset: ObfuscatePreset;
+  /** Normalized 32-bit seed. */
+  readonly seed: number;
+  readonly profile?: MeshProfile;
+  readonly nodeCount?: number;
+  readonly chaosPlans?: ReadonlyMap<number, unknown>;
+  /** Bench A/B override; production recipes come from `v2PipelineRecipe`. */
+  readonly dynamicSuperops?: boolean;
+}
+
+export interface EmitPresetOptions {
+  readonly seed: number;
+  readonly runtimeFnName?: string;
+  readonly packaging?: Packaging;
+  readonly maxCallDepth?: number;
+  readonly envBridge?: boolean;
+  readonly hooks?: readonly RuntimeHooks[];
+  /** Emit `entry.counters()` for instruction accounting. */
+  readonly counters?: boolean;
+}
+
+export interface CompiledPresetModule {
+  readonly program: VmProgram;
+  readonly profile: MeshProfile;
+  readonly chaosPlans: ReadonlyMap<number, unknown>;
+  readonly recipe: PipelineRecipe;
+  readonly hooks: readonly RuntimeHooks[];
+}
+
+export interface CompiledPresetBundle extends CompiledPresetModule {
+  readonly code: string;
+}
+
+function maxNodeCount(preset: ObfuscatePreset): number {
+  if (preset === 'fast') return 2;
+  if (preset === 'balanced') return 16;
+  return 32;
+}
+
+export function assertPresetNodeCount(
+  preset: ObfuscatePreset,
+  nodeCount: number | undefined,
+): void {
+  if (nodeCount === undefined) return;
+  if (!Number.isInteger(nodeCount) || nodeCount < 1 || nodeCount > maxNodeCount(preset)) {
+    throw new RangeError(
+      `nodeCount must be an integer in 1..${String(maxNodeCount(preset))} for preset "${preset}", got ${String(nodeCount)}`,
+    );
+  }
+}
+
+export function resolvePresetNodeCount(
+  preset: ObfuscatePreset,
+  nodeCount: number | undefined,
+): number {
+  assertPresetNodeCount(preset, nodeCount);
+  if (nodeCount !== undefined) return nodeCount;
+  return preset === 'balanced' ? 3 : 4;
+}
+
+export function compilePresetModule(
+  module: ModuleIR,
+  options: CompilePresetOptions,
+): CompiledPresetModule {
+  const { preset, seed } = options;
+  const profile = options.profile ?? resolveMeshProfile(preset);
+  const baseRecipe = v2PipelineRecipe(preset);
+  const recipe: PipelineRecipe =
+    options.dynamicSuperops === undefined
+      ? baseRecipe
+      : { ...baseRecipe, dynamicSuperops: options.dynamicSuperops };
+  const nodeCount =
+    preset === 'fast'
+      ? recipe.nodeCount
+      : resolvePresetNodeCount(preset, options.nodeCount);
+  const chaosPlans =
+    options.chaosPlans ??
+    buildChaosPlans(
+      seed,
+      profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+    );
+  const compiled = runRegisterPipeline(module, recipe, {
+    seed,
+    nodeCount,
+    slotPermutation: recipe.slotPermutation && profile.pi,
+    engines: recipe.engines && profile.engines,
+    ...(recipe.chaos && profile.chaos.enabled
+      ? {
+          chaos: {
+            seed,
+            maxHops: profile.chaos.maxHops,
+            engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
+            budgetBytes: profile.chaos.budgetBytes,
+            boundaryEntanglement: profile.chaos.boundaryEntanglement,
+            plans: chaosPlans,
+          },
+        }
+      : {}),
+  });
+  return {
+    program: compiled.compilation.program,
+    profile,
+    chaosPlans,
+    recipe,
+    hooks: compiled.hooks,
+  };
+}
+
+export function emitPresetProgram(
+  compiled: CompiledPresetModule,
+  options: EmitPresetOptions,
+): string {
+  const { program, profile, chaosPlans } = compiled;
+  const { seed } = options;
+  const packaging = options.packaging ?? 'literal';
+  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
+  const analysis = profile.isaPermutation ? analyzeProgram(program) : undefined;
+  const maps = profile.isaPermutation ? buildEngineMaps(seed) : undefined;
+  const physical = maps === undefined ? program : remapProgramOpcodes(program, maps);
+  const sealed = profile.seal ? sealProgramNodes(physical) : physical;
+  const packed =
+    packaging === 'packed'
+      ? packProgram(sealed, {
+          seed,
+          ...(stringBlinding === undefined ? {} : { stringBlinding }),
+        })
+      : undefined;
+  return emitRegisterRuntime(sealed, {
+    runtimeFnName: options.runtimeFnName ?? '__vmify_run',
+    maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
+    seed,
+    ...(options.envBridge === true ? { envBridge: true } : {}),
+    ...(options.hooks === undefined || options.hooks.length === 0
+      ? {}
+      : { hooks: options.hooks }),
+    ...(analysis === undefined ? {} : { analysis }),
+    ...(maps === undefined ? {} : { maps }),
+    ...(packed === undefined ? {} : { packed }),
+    ...(stringBlinding === undefined ? {} : { stringBlinding }),
+    ...(chaosPlans === undefined ? {} : { chaosPlans }),
+    ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
+    ...(profile.handlerMba ? { handlerMba: true } : {}),
+    ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
+    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
+    ...(profile.perCallDecode
+      ? {
+          perCall: {
+            epochKey: deriveSubSeed(seed, 'percall'),
+            mode: profile.keyBlindingMode,
+          },
+        }
+      : {}),
+    ...(profile.asyncMeshHopping
+      ? {
+          asyncHops: {
+            budget: profile.asyncHopBudget,
+            seed,
+            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
+          },
+        }
+      : {}),
+    ...(profile.fiberInterleaving
+      ? {
+          fiber: {
+            budget: profile.fiberSliceBudget,
+            ratio: profile.decoyRatio,
+            seed,
+          },
+        }
+      : {}),
+    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
+    ...(options.counters === true ? { counters: true } : {}),
+  });
+}
+
+export function compileAndEmitModule(
+  module: ModuleIR,
+  options: CompilePresetOptions & EmitPresetOptions,
+): CompiledPresetBundle {
+  const compiled = compilePresetModule(module, options);
+  const hooks = options.hooks ?? compiled.hooks;
+  const code = emitPresetProgram(compiled, {
+    seed: options.seed,
+    ...(options.runtimeFnName === undefined ? {} : { runtimeFnName: options.runtimeFnName }),
+    ...(options.packaging === undefined ? {} : { packaging: options.packaging }),
+    ...(options.maxCallDepth === undefined ? {} : { maxCallDepth: options.maxCallDepth }),
+    ...(options.envBridge === true ? { envBridge: true } : {}),
+    ...(hooks.length === 0 ? {} : { hooks }),
+    ...(options.counters === true ? { counters: true } : {}),
+  });
+  return { ...compiled, code };
+}

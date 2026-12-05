@@ -73,16 +73,16 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
  */
 const FAST_GOLDEN: Readonly<Record<string, { packed: string; packedMin: string }>> = {
   empty: {
-    packed: '23c772db6c0f016be6b91cb0ab5800972008751f9c6bf6ec1041f8fb4df462dc',
-    packedMin: '4b50dd7758ac907b2d45a005de3245695f832fb26e8d830ae29410dfcadf252d',
+    packed: 'f3d5b83121d51bfe9c70390d64360721387bd5d6db9b0a1a1e514eff151a2395',
+    packedMin: '70271bc717300977ff223bc4d8e1048b0865ba52e289ae2f187ae0f889535f7f',
   },
   small: {
-    packed: '5eb9febca07a85f402812d3cb452fc2e53dcf7e284cd6f40b2bcd87a873675a7',
-    packedMin: '139200531174c879eaedfd4a4dd4bf8206faae21ead5178de0ad60f3ca69323a',
+    packed: '95321fb179d7825e3ce1673d82f27583bc31827f4392c8e6e09731028b080e95',
+    packedMin: '1d722c271295a27bd5588d0b6222e623cac65b0b07a978c723d962b90d2cd153',
   },
   medium: {
-    packed: 'f99f76322dc024fd8f6f5abf16657bab187ab046c7fda27de8a70b0af9cfc301',
-    packedMin: 'bfef0f686538e33f50ed96f1e6af1675f327020acfbbbb693e9732042c2362dc',
+    packed: 'a77da0165e775fca99f76bdb8e3a1196aff109eaeafb849a37b24a212d6084d4',
+    packedMin: '92c4ede058923052c8706c4c10446882ef4ac3c082ff68fc9ca8aeacb0dacfef',
   },
 };
 
@@ -166,7 +166,8 @@ describe('G-2 size gate: fixed fixtures', () => {
 
     const fastA = run('fast', 11);
     const fastB = run('fast', 12);
-    expect(fastA).toBe(fastB);
+    expect(run('fast', 11)).toBe(fastA);
+    expect(fastA).not.toBe(fastB);
 
     const fastPacked = obfuscate(SMALL, {
       preset: 'fast',

@@ -1,5 +1,5 @@
 import { applyChaosPatches, planChaosEdges } from '../../mesh/chaos.js';
-import type { EntangleCandidate } from '../../mesh/entangle.js';
+import type { EntangleCandidate } from '../../pipeline/entangle.js';
 import type { ChaosEngineId, VmNodeCode } from '../../runtime/types.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';

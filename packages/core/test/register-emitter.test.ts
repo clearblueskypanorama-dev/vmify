@@ -201,6 +201,20 @@ describe('register JsAst emitter (V2-3b-1)', () => {
     expect(parsed.errors).toEqual([]);
   });
 
+  it('derives the symbol arena from the build seed', () => {
+    const module = lower(
+      'let total = 0; for (let i = 0; i < 4; i++) total += i; out = total;',
+    );
+    const emitWith = (seed: number): string => {
+      const graph = partitionModule(module, { seed, nodeCount: 1 });
+      const compiled = compileRegisterModule(graph, { seed, fuse: true });
+      return emitRegisterRuntime(compiled.program, { runtimeFnName: '__run', seed });
+    };
+    const first = emitWith(1);
+    expect(emitWith(1)).toBe(first);
+    expect(emitWith(2)).not.toBe(first);
+  });
+
   it('emits mesh programs on the register runtime', () => {
     const module = lower(
       'let total = 0; for (let i = 0; i < 8; i++) total += i; out = total;',

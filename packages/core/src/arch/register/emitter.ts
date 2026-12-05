@@ -11,8 +11,6 @@ import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
-import type { MbaOptions } from '../../runtime/codegen/mba.js';
-import { selectMergeGroups } from '../../runtime/codegen/merge.js';
 import {
   hasSynthesisTarget,
   type SynthesisOptions,
@@ -52,6 +50,7 @@ import {
   type FrameSymbols,
   type RuntimeBuildContext,
 } from '../../js-ast/context.js';
+import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
 import { printExpression, printStatements } from '../../js-ast/printer.js';
 import {
@@ -64,8 +63,8 @@ import {
 } from '../../pipeline/runner.js';
 import type { RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
-import { wrapInt32Mba, type Int32Op } from './mba.js';
-import { buildMergedArm } from './merge.js';
+import { wrapInt32Mba, type Int32Op, type MbaOptions } from './mba.js';
+import { buildMergedArm, selectMergeGroups } from './merge.js';
 
 /**
  * Register runtime emitter (`V2-4a`).
@@ -118,94 +117,42 @@ export interface RegisterEmitOptions {
   readonly counters?: boolean;
 }
 
-const global = (name: string): JsExpr => ({ kind: 'global', name });
-const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
-const lit = (value: string | number | boolean | null | bigint | undefined): JsExpr => ({
-  kind: 'lit',
-  value,
-});
-const bin = (op: string, left: JsExpr, right: JsExpr): JsExpr => ({
-  kind: 'bin',
-  op,
-  left,
-  right,
-});
-const un = (op: '!' | '~' | '+' | '-' | 'typeof' | 'void', arg: JsExpr): JsExpr => ({
-  kind: 'unary',
-  op,
-  arg,
-});
-const cond = (test: JsExpr, cons: JsExpr, alt: JsExpr): JsExpr => ({
-  kind: 'cond',
-  test,
-  cons,
-  alt,
-});
-const call = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'call',
-  callee,
-  args,
-});
-const prop = (obj: JsExpr, name: string): JsExpr => ({ kind: 'raw_prop', obj, prop: name });
-const index = (obj: JsExpr, key: JsExpr): JsExpr => ({ kind: 'index', obj, index: key });
-const array = (elements: readonly JsExpr[]): JsExpr => ({ kind: 'array', elements });
-const object = (props: readonly { key: string; value: JsExpr }[]): JsExpr => ({
-  kind: 'object',
-  props,
-});
-const assign = (target: JsExpr, value: JsExpr): JsExpr => ({
-  kind: 'assign',
-  op: '=',
-  target,
-  value,
-});
-const fn = (params: readonly SymId[], body: readonly JsStmt[], isArrow = false): JsExpr => ({
-  kind: 'fn',
-  params,
-  body,
-  ...(isArrow ? { isArrow: true } : {}),
-});
-const newExpr = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'new',
-  callee,
-  args,
-});
-const expr = (value: JsExpr): JsStmt => ({ kind: 'expr', expr: value });
+const {
+  id,
+  global,
+  lit,
+  bin,
+  un,
+  cond,
+  call,
+  prop,
+  index,
+  array,
+  object,
+  assign,
+  newExpr,
+  exprStmt,
+  ret,
+  throwStmt,
+  ifStmt,
+  whileStmt,
+  forInf,
+  forRange,
+  tryStmt,
+} = js;
+const expr = exprStmt;
+const fn = (
+  params: readonly SymId[],
+  body: readonly JsStmt[],
+  isArrow = false,
+): JsExpr => js.fn(params, body, isArrow ? { isArrow: true } : undefined);
 const decl = (
   sym: SymId,
   init: JsExpr | undefined,
   declKind: 'const' | 'let' = 'const',
-): JsStmt =>
-  init === undefined
-    ? { kind: 'decl', declKind, bindings: [{ sym }] }
-    : { kind: 'decl', declKind, bindings: [{ sym, init }] };
-const ret = (arg?: JsExpr): JsStmt => (arg === undefined ? { kind: 'return' } : { kind: 'return', arg });
-const throwStmt = (arg: JsExpr): JsStmt => ({ kind: 'throw', arg });
-const ifStmt = (
-  test: JsExpr,
-  cons: readonly JsStmt[],
-  alt?: readonly JsStmt[],
-): JsStmt => ({ kind: 'if', test, cons, ...(alt === undefined ? {} : { alt }) });
-const whileStmt = (test: JsExpr, body: readonly JsStmt[]): JsStmt => ({
-  kind: 'while',
-  test,
-  body,
-});
-const forInf = (body: readonly JsStmt[]): JsStmt => ({ kind: 'for_inf', body });
-const forRange = (
-  iter: SymId,
-  init: JsExpr,
-  test: JsExpr,
-  step: JsExpr,
-  body: readonly JsStmt[],
-): JsStmt => ({ kind: 'for_range', iterSym: iter, init, test, step, body });
-const tryStmt = (
-  block: readonly JsStmt[],
-  catchParam: SymId,
-  catchBlock: readonly JsStmt[],
-): JsStmt => ({ kind: 'try', block, catchParam, catchBlock });
-const breakStmt: JsStmt = { kind: 'break' };
-const increment = (sym: SymId): JsExpr => assign(id(sym), bin('+', id(sym), lit(1)));
+): JsStmt => (declKind === 'let' ? js.letDecl(sym, init) : js.constDecl(sym, init));
+const breakStmt: JsStmt = js.breakStmt();
+const increment = js.inc;
 
 function constExpr(value: unknown): JsExpr {
   if (value === undefined || value === null) return lit(value);
@@ -397,7 +344,7 @@ export function emitRegisterRuntime(
 
   const seed = options.seed ?? 0;
   const hooks = options.hooks ?? [];
-  const session = createRuntimeBuildSession({ seed: 0 });
+  const session = createRuntimeBuildSession({ seed: deriveSubSeed(seed, 'js-ast') });
   const arena = session.arena;
   const buildContext = session.context;
   const fresh = (): SymId => buildContext.freshSym();

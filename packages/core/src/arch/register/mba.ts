@@ -12,6 +12,14 @@ import { deriveSubSeed } from '../../mutation/seed.js';
 
 export type Int32Op = 'ADD_I32' | 'SUB_I32' | 'BIT_XOR';
 
+/** Seeded MBA selection shared by the handler emitter and merged arms. */
+export interface MbaOptions {
+  readonly enabled?: boolean;
+  readonly seed?: number;
+  /** Optional 1-based variant index override for exhaustive variant testing. */
+  readonly variantIndex?: number;
+}
+
 type Variant = (x: JsExpr, y: JsExpr) => JsExpr;
 
 const lit = (value: number): JsExpr => ({ kind: 'lit', value });

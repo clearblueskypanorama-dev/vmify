@@ -8,7 +8,7 @@ import type { ObfuscatePreset } from '../options.js';
  * does not silently move code onto a different emitter.
  */
 
-export type PipelineVersion = 'legacy' | 'v2';
+export type PipelineVersion = 'v2';
 
 export interface PipelineRecipe {
   readonly version: 'v2';

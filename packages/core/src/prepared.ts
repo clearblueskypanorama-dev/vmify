@@ -1,5 +1,4 @@
 import { parseSync } from 'oxc-parser';
-import { emitRegisterRuntime } from './arch/register/emitter.js';
 import {
   pickFreshIdentifier,
   selectVmifyTargets,
@@ -10,14 +9,8 @@ import { asNode, asNodes, type AstNode } from './ir/ast.js';
 import { lowerProgram } from './ir/lower.js';
 import { analyzeScopes, type ScopeGraph } from './ir/scope.js';
 import type { ConstantValue, FunctionIR, ModuleEntry, ModuleIR } from './ir/types.js';
-import { buildEngineMaps, type EngineMaps } from './isa/maps.js';
-import { remapProgramOpcodes } from './isa/remap.js';
-import { validateProgram } from './isa/validate.js';
-import { deriveSubSeed, normalizeSeed } from './mutation/seed.js';
-import { resolveMeshProfile, type MeshProfile, type MeshProfileOverride } from './mesh/profile.js';
-import { v2PipelineRecipe, type PipelineVersion } from './pipeline/presets.js';
-import { runRegisterPipeline } from './pipeline/register.js';
-import type { RuntimeHooks } from './pipeline/types.js';
+import { normalizeSeed } from './mutation/seed.js';
+import { resolveMeshProfile, type MeshProfileOverride } from './mesh/profile.js';
 import {
   assertSupportedOptions,
   DEFAULT_MAX_CALL_DEPTH,
@@ -28,12 +21,7 @@ import {
   type ObfuscateResult,
   type Packaging,
 } from './options.js';
-import { packProgram } from './pack/index.js';
-import { chaosEngineIdFor } from './runtime/chaos/registry.js';
-import { buildChaosPlans } from './runtime/chaos/plans.js';
-import { analyzeProgram, type ProgramAnalysis } from './runtime/analysis.js';
-import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from './runtime/pool.js';
-import type { VmProgram } from './runtime/types.js';
+import { assertPresetNodeCount, compileAndEmitModule } from './pipeline/compile.js';
 
 export interface PrepareOptions {
   sourceType?: 'module' | 'script';
@@ -294,159 +282,6 @@ export function prepareIR(code: string, options: PrepareOptions = {}): PreparedM
   };
 }
 
-function emitRuntime(
-  program: VmProgram,
-  runtimeFnName: string,
-  maxCallDepth: number,
-  seed: number,
-  packaging: Packaging,
-  profile: MeshProfile,
-  envBridge: boolean,
-  analysis?: ProgramAnalysis,
-  maps?: readonly EngineMaps[],
-  chaosPlans?: ReadonlyMap<number, unknown>,
-  hooks?: readonly RuntimeHooks[],
-): string {
-  const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
-  const sealed = profile.seal ? sealProgramNodes(program) : program;
-  const packed =
-    packaging === 'packed'
-      ? packProgram(sealed, {
-          seed,
-          ...(stringBlinding === undefined ? {} : { stringBlinding }),
-        })
-      : undefined;
-  return emitRegisterRuntime(sealed, {
-    runtimeFnName,
-    maxCallDepth,
-    seed,
-    ...(envBridge ? { envBridge: true } : {}),
-    ...(hooks === undefined || hooks.length === 0 ? {} : { hooks }),
-    ...(analysis === undefined ? {} : { analysis }),
-    ...(maps === undefined ? {} : { maps }),
-    ...(packed === undefined ? {} : { packed }),
-    ...(stringBlinding === undefined ? {} : { stringBlinding }),
-    ...(chaosPlans === undefined ? {} : { chaosPlans }),
-    ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
-    ...(profile.handlerMba ? { handlerMba: true } : {}),
-    ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
-    ...(profile.perCallDecode
-      ? {
-          perCall: {
-            epochKey: deriveSubSeed(seed, 'percall'),
-            mode: profile.keyBlindingMode,
-          },
-        }
-      : {}),
-    ...(profile.asyncMeshHopping
-      ? {
-          asyncHops: {
-            budget: profile.asyncHopBudget,
-            seed,
-            ...(profile.allowPreludeHop ? { allowPrelude: true } : {}),
-          },
-        }
-      : {}),
-    ...(profile.fiberInterleaving
-      ? {
-          fiber: {
-            budget: profile.fiberSliceBudget,
-            ratio: profile.decoyRatio,
-            seed,
-          },
-        }
-      : {}),
-    ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
-  });
-}
-
-interface EmissionProgram {
-  readonly program: VmProgram;
-  readonly analysis?: ProgramAnalysis;
-  readonly maps?: readonly EngineMaps[];
-}
-
-/**
- * Stage 4 order (`docs/IR.md` §4.16): analyze the logical program, remap
- * opcodes, then seal/pack/emit. `fast` has no ISA permutation, so it keeps the
- * logical path.
- */
-function remapForEmission(program: VmProgram, seed: number, profile: MeshProfile): EmissionProgram {
-  if (!profile.isaPermutation) return { program };
-  const analysis = analyzeProgram(program);
-  const maps = buildEngineMaps(seed);
-  return { program: remapProgramOpcodes(program, maps), analysis, maps };
-}
-
-interface PresetCompilation {
-  readonly program: VmProgram;
-  readonly pipelineVersion: PipelineVersion;
-  readonly hooks?: readonly RuntimeHooks[];
-}
-
-/**
- * `V2-6a` makes the register pipeline the only build path. The recipe decides
- * only the build; `mesh/profile.ts` still decides the features.
- */
-function compileForPreset(
-  module: ModuleIR,
-  preset: ObfuscatePreset,
-  seed: number,
-  nodeCount: number | undefined,
-  profile: MeshProfile,
-  chaosPlans?: ReadonlyMap<number, unknown>,
-): PresetCompilation {
-  assertNodeCount(preset, nodeCount);
-  const recipe = v2PipelineRecipe(preset);
-  const resolvedNodeCount =
-    preset === 'fast' ? recipe.nodeCount : resolveNodeCount(preset, nodeCount);
-  const pipeline = runRegisterPipeline(module, recipe, {
-    seed,
-    nodeCount: resolvedNodeCount,
-    slotPermutation: recipe.slotPermutation && profile.pi,
-    engines: recipe.engines && profile.engines,
-    ...(recipe.chaos && profile.chaos.enabled
-      ? {
-          chaos: {
-            seed,
-            maxHops: profile.chaos.maxHops,
-            engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
-            budgetBytes: profile.chaos.budgetBytes,
-            boundaryEntanglement: profile.chaos.boundaryEntanglement,
-            ...(chaosPlans === undefined ? {} : { plans: chaosPlans }),
-          },
-        }
-      : {}),
-  });
-  return {
-    program: pipeline.compilation.program,
-    pipelineVersion: recipe.version,
-    hooks: pipeline.hooks,
-  };
-}
-
-function maxNodeCount(preset: ObfuscatePreset): number {
-  if (preset === 'fast') return 2;
-  if (preset === 'balanced') return 16;
-  return 32;
-}
-
-function assertNodeCount(preset: ObfuscatePreset, nodeCount: number | undefined): void {
-  if (nodeCount === undefined) return;
-  if (!Number.isInteger(nodeCount) || nodeCount < 1 || nodeCount > maxNodeCount(preset)) {
-    throw new RangeError(
-      `nodeCount must be an integer in 1..${String(maxNodeCount(preset))} for preset "${preset}", got ${String(nodeCount)}`,
-    );
-  }
-}
-
-function resolveNodeCount(preset: ObfuscatePreset, nodeCount: number | undefined): number {
-  assertNodeCount(preset, nodeCount);
-  if (nodeCount !== undefined) return nodeCount;
-  return preset === 'balanced' ? 3 : 4;
-}
-
 /** Recompiles a prepared module with synthesis-owned options. */
 export function synthesizeFromIR(
   prepared: PreparedModule,
@@ -466,7 +301,7 @@ export function synthesizeFromIR(
   assertSupportedOptions(options as ObfuscateOptions);
   const preset: ObfuscatePreset = options.preset ?? 'balanced';
   const profile = resolveMeshProfile(preset, profileOverrideOf(options as ObfuscateOptions, preset));
-  assertNodeCount(preset, options.nodeCount);
+  assertPresetNodeCount(preset, options.nodeCount);
   const seed = normalizeSeed(options.seed);
   const packaging: Packaging =
     options.packaging ?? (preset === 'fast' ? 'literal' : 'packed');
@@ -475,43 +310,26 @@ export function synthesizeFromIR(
   const envBridge =
     prepared.mode === 'selective' &&
     prepared.targets.some((target) => target.capturedOuter.length > 0);
-  const chaosPlans = buildChaosPlans(
-    seed,
-    profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
-  );
 
   if (prepared.mode === 'full') {
     const module = restoreModuleIR(prepared.module);
-    const compilation = compileForPreset(
-      module,
+    const compiled = compileAndEmitModule(module, {
       preset,
       seed,
-      options.nodeCount,
+      ...(options.nodeCount === undefined ? {} : { nodeCount: options.nodeCount }),
       profile,
-      chaosPlans,
-    );
-    const emission = remapForEmission(compilation.program, seed, profile);
-    const runtimeCode = emitRuntime(
-      emission.program,
       runtimeFnName,
-      prepared.maxCallDepth,
-      seed,
       packaging,
-      profile,
-      false,
-      emission.analysis,
-      emission.maps,
-      chaosPlans,
-      compilation.hooks,
-    );
+      maxCallDepth: prepared.maxCallDepth,
+    });
     return {
-      code: `${runtimeCode}\n${runtimeFnName}(0, [], void 0);\n`,
+      code: `${compiled.code}\n${runtimeFnName}(0, [], void 0);\n`,
       metadata: {
         preset,
         mode: prepared.mode,
         seed,
         packaging,
-        pipelineVersion: compilation.pipelineVersion,
+        pipelineVersion: compiled.recipe.version,
         virtualizedFunctions: module.functions.map((fn) => fn.name),
         profile,
       },
@@ -536,36 +354,17 @@ export function synthesizeFromIR(
   // One shared module: target and nested function ids are already unique, so
   // dynamic superops no longer need to be disabled on the selective path.
   const module = restoreModuleIR(prepared.module);
-  const compilation = compileForPreset(
-    module,
+  const compiled = compileAndEmitModule(module, {
     preset,
     seed,
-    options.nodeCount,
+    ...(options.nodeCount === undefined ? {} : { nodeCount: options.nodeCount }),
     profile,
-    chaosPlans,
-  );
-  const program = compilation.program;
-  const issues = validateProgram(program);
-  if (issues.length > 0) {
-    const first = issues[0]!;
-    throw new Error(
-      `selective module produced invalid bytecode: ${first.code} at fn ${String(first.fnId)} pc ${String(first.pc)} (${first.message})`,
-    );
-  }
-  const emission = remapForEmission(program, seed, profile);
-  const runtimeCode = emitRuntime(
-    emission.program,
     runtimeFnName,
-    prepared.maxCallDepth,
-    seed,
     packaging,
-    profile,
-    envBridge,
-    emission.analysis,
-    emission.maps,
-    chaosPlans,
-    compilation.hooks,
-  );
+    maxCallDepth: prepared.maxCallDepth,
+    ...(envBridge ? { envBridge: true } : {}),
+  });
+  const runtimeCode = compiled.code;
 
   const edits = prepared.targets
     .map((target) => ({
@@ -592,7 +391,7 @@ export function synthesizeFromIR(
       mode: prepared.mode,
       seed,
       packaging,
-      pipelineVersion: compilation.pipelineVersion,
+      pipelineVersion: compiled.recipe.version,
       virtualizedFunctions: prepared.targets.map((target) => target.name || '<anonymous>'),
       profile,
     },

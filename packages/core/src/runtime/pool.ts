@@ -1,9 +1,8 @@
 import { DIGEST_SEED, digestChaos, digestMix, digestNode } from './integrity.js';
-import { releaseFramePerCall } from './percall.js';
-import type { Frame, VmFunction, VmNodeCode, VmProgram } from './types.js';
+import type { VmFunction, VmNodeCode, VmProgram } from './types.js';
 
 /**
- * Lazy node pool and `code-only` node sealing (`M2.4`, `docs/IR.md` §4.13).
+ * `code-only` node sealing (`M2.4`, `docs/IR.md` §4.13).
  *
  * Sealing never touches `consts` or `permutation`; it XORs `node.code` with a
  * keystream derived from the `INV-C1` chain so a runtime can respawn a cold
@@ -11,28 +10,7 @@ import type { Frame, VmFunction, VmNodeCode, VmProgram } from './types.js';
  */
 export const DEFAULT_MAX_RESIDENT_NODES = 4;
 
-const NODE_KEY_SPACE = 65536;
 const FALLBACK_KEY = 0x6d2b79f5;
-
-export interface NodePoolStats {
-  spawns: number;
-  evictions: number;
-  wipes: number;
-  softCapOverflows: number;
-  activeNodes: number;
-  totalPins: number;
-}
-
-function createStats(): NodePoolStats {
-  return {
-    spawns: 0,
-    evictions: 0,
-    wipes: 0,
-    softCapOverflows: 0,
-    activeNodes: 0,
-    totalPins: 0,
-  };
-}
 
 function xorshift32(state: number): number {
   let value = state >>> 0;
@@ -115,148 +93,4 @@ export function plainNodeCodes(fn: VmFunction, fnId: number): Uint16Array[] {
   return fn.nodes.map((node, nodeIndex) =>
     unsealNodeCode(node, fnId, nodeIndex, previousNodeDigest(fn, nodeIndex)),
   );
-}
-
-interface PoolEntry {
-  code: Uint16Array;
-  pins: number;
-}
-
-/**
- * LRU node pool keyed by `fnId * 65536 + nodeIndex`. Pinned entries are never
- * evicted; when every resident node is pinned the cap becomes a soft cap.
- */
-export class NodePool {
-  private readonly entries = new Map<number, PoolEntry>();
-  readonly stats: NodePoolStats;
-
-  constructor(
-    private readonly program: VmProgram,
-    private readonly maxResidentNodes: number = DEFAULT_MAX_RESIDENT_NODES,
-    stats?: NodePoolStats,
-  ) {
-    this.stats = stats ?? createStats();
-    this.stats.activeNodes = 0;
-    this.stats.totalPins = 0;
-  }
-
-  get size(): number {
-    return this.entries.size;
-  }
-
-  get pinned(): number {
-    return this.stats.totalPins;
-  }
-
-  /** Pins `(fnId, nodeIndex)` and returns its decrypted code. */
-  acquire(fnId: number, nodeIndex: number): Uint16Array {
-    const key = fnId * NODE_KEY_SPACE + nodeIndex;
-    const existing = this.entries.get(key);
-    if (existing !== undefined) {
-      existing.pins++;
-      this.stats.totalPins++;
-      this.touch(key, existing);
-      this.evict();
-      return existing.code;
-    }
-    const entry = this.spawn(fnId, nodeIndex);
-    entry.pins = 1;
-    this.stats.totalPins++;
-    this.entries.set(key, entry);
-    this.stats.activeNodes = this.entries.size;
-    this.evict();
-    return entry.code;
-  }
-
-  /** Drops one pin; `pins === 0` entries become eviction candidates. */
-  release(fnId: number, nodeIndex: number): void {
-    const key = fnId * NODE_KEY_SPACE + nodeIndex;
-    const entry = this.entries.get(key);
-    if (entry === undefined) return;
-    if (entry.pins > 0) {
-      entry.pins--;
-      this.stats.totalPins = Math.max(0, this.stats.totalPins - 1);
-    }
-    this.evict();
-  }
-
-  /**
-   * Re-binds a frame that should already be pinned. If the entry is missing
-   * (defensive recovery), it is respawned with a protective pin so eviction
-   * cannot wipe the active frame's code.
-   */
-  ensureNode(fnId: number, nodeIndex: number): Uint16Array {
-    const key = fnId * NODE_KEY_SPACE + nodeIndex;
-    const existing = this.entries.get(key);
-    if (existing !== undefined) {
-      this.touch(key, existing);
-      return existing.code;
-    }
-    const entry = this.spawn(fnId, nodeIndex);
-    entry.pins = 1;
-    this.stats.totalPins++;
-    this.entries.set(key, entry);
-    this.stats.activeNodes = this.entries.size;
-    return entry.code;
-  }
-
-  private spawn(fnId: number, nodeIndex: number): PoolEntry {
-    const fn = this.program.functions[fnId];
-    const node = fn?.nodes?.[nodeIndex];
-    if (fn === undefined || node === undefined) {
-      throw new RangeError(`Unknown mesh node ${String(nodeIndex)} in function ${String(fnId)}`);
-    }
-    this.stats.spawns++;
-    const code =
-      node.sealed === true
-        ? unsealNodeCode(node, fnId, nodeIndex, previousNodeDigest(fn, nodeIndex))
-        : node.code.slice();
-    return { code, pins: 0 };
-  }
-
-  private touch(key: number, entry: PoolEntry): void {
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-  }
-
-  private evict(): void {
-    let blocked = false;
-    while (this.entries.size > this.maxResidentNodes) {
-      let victimKey: number | undefined;
-      for (const [key, entry] of this.entries) {
-        if (entry.pins === 0) {
-          victimKey = key;
-          break;
-        }
-      }
-      if (victimKey === undefined) {
-        blocked = true;
-        break;
-      }
-      const victim = this.entries.get(victimKey)!;
-      victim.code.fill(0);
-      this.entries.delete(victimKey);
-      this.stats.evictions++;
-      this.stats.wipes++;
-      this.stats.activeNodes = this.entries.size;
-    }
-    if (blocked) this.stats.softCapOverflows++;
-    this.stats.activeNodes = this.entries.size;
-  }
-}
-
-/** Releases and drains every pin still held by abandoned frames (idempotent). */
-export function releaseExecution(
-  pool: NodePool | undefined,
-  frames: Frame[],
-): void {
-  if (pool === undefined) {
-    while (frames.length > 0) releaseFramePerCall(frames.pop()!);
-    return;
-  }
-  while (frames.length > 0) {
-    const frame = frames.pop()!;
-    releaseFramePerCall(frame);
-    pool.release(frame.fnId, frame.nodeIndex);
-  }
 }

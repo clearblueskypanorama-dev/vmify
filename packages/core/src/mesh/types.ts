@@ -23,12 +23,6 @@ export interface MeshNodeView {
   readonly localToGlobal: readonly number[];
 }
 
-export interface MeshRewriteResult {
-  readonly nodes: readonly MeshNodeView[];
-  /** Bridge blocks inserted so conditional/await edges can cross nodes. */
-  readonly bridgeCount: number;
-}
-
 export interface MeshPartitionOptions {
   /** Upper bound on populated nodes. M2.0 uses 2. */
   nodeCount?: number;

@@ -470,8 +470,8 @@ export function lowerProgram(program: unknown, options: LowerOptions = {}): Lowe
 
   return {
     module: {
-      sourceType: 'module',
-      strict: true,
+      sourceType: selective ? 'module' : scopes.sourceType,
+      strict: selective ? true : scopes.strict,
       constants: module.constants,
       functions: module.functions,
       ...(entries === undefined ? {} : { entries }),

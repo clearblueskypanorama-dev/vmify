@@ -1,5 +1,8 @@
 import { Op, definitionOf } from '../../isa/spec.js';
+import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import { createSeededPrng } from '../../mutation/prng.js';
+import { deriveSubSeed } from '../../mutation/seed.js';
 import type { NativeArmEnvironment } from './arms.js';
 
 /**
@@ -10,48 +13,101 @@ import type { NativeArmEnvironment } from './arms.js';
  * advance stay shared while every case label remains unique.
  */
 
-const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
-const lit = (value: number): JsExpr => ({ kind: 'lit', value });
-const bin = (op: string, left: JsExpr, right: JsExpr): JsExpr => ({
-  kind: 'bin',
-  op,
-  left,
-  right,
-});
-const un = (op: '!' | '~' | '+' | '-', arg: JsExpr): JsExpr => ({
-  kind: 'unary',
-  op,
-  arg,
-});
-const cond = (test: JsExpr, cons: JsExpr, alt: JsExpr): JsExpr => ({
-  kind: 'cond',
-  test,
-  cons,
-  alt,
-});
-const call = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'call',
-  callee,
-  args,
-});
-const prop = (obj: JsExpr, name: string): JsExpr => ({ kind: 'raw_prop', obj, prop: name });
-const index = (obj: JsExpr, key: JsExpr): JsExpr => ({ kind: 'index', obj, index: key });
-const object = (props: readonly { key: string; value: JsExpr }[]): JsExpr => ({
-  kind: 'object',
-  props,
-});
-const assign = (target: JsExpr, value: JsExpr): JsExpr => ({
-  kind: 'assign',
-  op: '=',
-  target,
-  value,
-});
-const expr = (value: JsExpr): JsStmt => ({ kind: 'expr', expr: value });
-const decl = (sym: SymId, init: JsExpr): JsStmt => ({
-  kind: 'decl',
-  declKind: 'const',
-  bindings: [{ sym, init }],
-});
+const MERGEABLE: ReadonlySet<number> = new Set([
+  // W,R,R (4 words)
+  Op.ADD_I32,
+  Op.SUB_I32,
+  Op.MUL_I32,
+  Op.IMUL32,
+  Op.BIT_AND,
+  Op.BIT_OR,
+  Op.BIT_XOR,
+  Op.SHL,
+  Op.SHR,
+  Op.USHR,
+  Op.LT,
+  Op.LTE,
+  Op.GT,
+  Op.GTE,
+  Op.SEQ,
+  Op.ADD_ANY,
+  Op.SUB_ANY,
+  Op.MUL_ANY,
+  Op.DIV_ANY,
+  Op.MOD_ANY,
+  Op.POW_ANY,
+  Op.EQ,
+  Op.NEQ,
+  Op.SNEQ,
+  Op.IN,
+  // W,R (3 words)
+  Op.MOV,
+  Op.NEG,
+  Op.POS,
+  Op.NOT,
+  Op.BIT_NOT,
+  Op.CELL_NEW,
+  // W,C (3 words)
+  Op.CONST,
+  Op.LOAD_GLOBAL,
+  Op.TYPEOF_GLOBAL,
+  // W (2 words)
+  Op.LOAD_UNINIT,
+  Op.GET_THIS,
+  Op.OBJ_NEW,
+]);
+
+/** Deterministically groups same-signature cold ops into 2–3 label blocks. */
+export function selectMergeGroups(
+  opcodes: readonly number[],
+  seed: number,
+): number[][] {
+  const bySignature = new Map<string, number[]>();
+  for (const op of opcodes) {
+    if (!MERGEABLE.has(op)) continue;
+    const definition = definitionOf(op);
+    if (definition === undefined) continue;
+    const key = definition.operands.join(',');
+    let list = bySignature.get(key);
+    if (list === undefined) {
+      list = [];
+      bySignature.set(key, list);
+    }
+    list.push(op);
+  }
+
+  const groups: number[][] = [];
+  for (const key of [...bySignature.keys()].sort()) {
+    const list = bySignature.get(key)!;
+    if (list.length < 2) continue;
+    const ordered = [...list].sort((left, right) => left - right);
+    const prng = createSeededPrng(deriveSubSeed(seed, `merge:${key}`));
+    for (let index = ordered.length - 1; index > 0; index--) {
+      const swap = prng.nextInt(index + 1);
+      const value = ordered[index]!;
+      ordered[index] = ordered[swap]!;
+      ordered[swap] = value;
+    }
+    let index = 0;
+    while (index + 3 <= ordered.length) {
+      groups.push(ordered.slice(index, index + 3));
+      index += 3;
+    }
+    while (index + 2 <= ordered.length) {
+      groups.push(ordered.slice(index, index + 2));
+      index += 2;
+    }
+  }
+  return groups;
+}
+
+const { id, lit, bin, un, cond, call, prop, index, object, assign } = js;
+const expr = js.exprStmt;
+const decl = (
+  sym: SymId,
+  init: JsExpr | undefined,
+  declKind: 'const' | 'let' = 'const',
+): JsStmt => (declKind === 'let' ? js.letDecl(sym, init) : js.constDecl(sym, init));
 
 function int32Expression(op: number, x: JsExpr, y: JsExpr, env: NativeArmEnvironment): JsExpr {
   switch (op) {

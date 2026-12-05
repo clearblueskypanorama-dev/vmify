@@ -5,7 +5,7 @@ import { deriveSubSeed } from '../mutation/seed.js';
 import { layoutOrder } from '../runtime/chaos/index.js';
 import { chaosEngineFor, nextChaosEngine } from '../runtime/chaos/registry.js';
 import type { ChaosEngineId, HijackedEdgeOp, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
-import type { EntangleCandidate } from './entangle.js';
+import type { EntangleCandidate } from '../pipeline/entangle.js';
 import { makePermutation } from './permute.js';
 
 /**

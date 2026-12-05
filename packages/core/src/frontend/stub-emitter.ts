@@ -1,4 +1,5 @@
 import { createSymbolArena, type SymbolArena } from '../js-ast/hygiene.js';
+import { js } from '../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
 import { printExpression, printStatements } from '../js-ast/printer.js';
 import { pickFreshIdentifier, STUB_LOCAL_RESERVED } from './selector.js';
@@ -24,39 +25,20 @@ export interface StubTarget {
 const STUB_REST_NAME = STUB_LOCAL_RESERVED[0];
 const STUB_SETTER_VALUE = STUB_LOCAL_RESERVED[1];
 
-const id = (sym: SymId): JsExpr => ({ kind: 'id', sym });
-const global = (name: string): JsExpr => ({ kind: 'global', name });
-const lit = (value: string | number | boolean | null): JsExpr => ({ kind: 'lit', value });
-const prop = (obj: JsExpr, name: string): JsExpr => ({ kind: 'raw_prop', obj, prop: name });
-const object = (props: readonly { key: string; value: JsExpr }[]): JsExpr => ({
-  kind: 'object',
-  props,
-});
-const call = (callee: JsExpr, args: readonly JsExpr[]): JsExpr => ({
-  kind: 'call',
-  callee,
-  args,
-});
-const assign = (target: JsExpr, value: JsExpr): JsStmt => ({
-  kind: 'expr',
-  expr: { kind: 'assign', op: '=', target, value },
-});
-const expr = (value: JsExpr): JsStmt => ({ kind: 'expr', expr: value });
-const ret = (arg: JsExpr): JsStmt => ({ kind: 'return', arg });
+const { id, global, lit, prop, object, call, ret } = js;
+const assign = js.assignStmt;
 const fn = (
   params: readonly SymId[],
   body: readonly JsStmt[],
   isArrow = false,
   rest?: SymId,
   name?: string,
-): JsExpr => ({
-  kind: 'fn',
-  params,
-  body,
-  ...(isArrow ? { isArrow: true } : {}),
-  ...(rest === undefined ? {} : { rest }),
-  ...(name === undefined ? {} : { name }),
-});
+): JsExpr =>
+  js.fn(params, body, {
+    ...(isArrow ? { isArrow: true } : {}),
+    ...(rest === undefined ? {} : { rest }),
+    ...(name === undefined ? {} : { name }),
+  });
 
 function buildParams(
   target: StubTarget,

@@ -8,7 +8,7 @@ import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
-import { chaosCanopyPlugin } from '../src/pipeline/plugins/chaos.js';
+import { chaosCanopyPlugin } from '../src/features/chaos-canopy/index.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import type { ChaosEngineId } from '../src/runtime/types.js';

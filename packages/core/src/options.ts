@@ -157,7 +157,7 @@ export interface ObfuscateResult {
     mode: CompileMode;
     seed: number;
     packaging: Packaging;
-    pipelineVersion: 'legacy' | 'v2';
+    pipelineVersion: 'v2';
     virtualizedFunctions: string[];
     /** Fully merged profile that produced this output (`M3.0`). */
     profile: MeshProfile;

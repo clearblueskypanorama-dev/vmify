@@ -1,4 +1,4 @@
-import type { TamperPolicy, VmChaosEdge, VmNodeCode, VmProgram } from './types.js';
+import type { VmChaosEdge, VmNodeCode } from './types.js';
 
 /**
  * Static digest chain over physical mesh nodes (`INV-C1`).
@@ -60,44 +60,4 @@ export function computeDigestChain(
     digests.push(hash);
   }
   return digests;
-}
-
-const VERIFIED = new WeakSet<VmProgram>();
-
-/**
- * Verifies the digest chain once per program object. `tamper` selects the
- * mismatch response: `passive` throws a controlled `RangeError`, `degrade`
- * ignores the mismatch and continues, and `trap` runs `debugger` first.
- *
- * A degraded mismatch is not cached, so a later `passive` call still rejects.
- */
-export function verifyProgramIntegrity(
-  program: VmProgram,
-  tamper: TamperPolicy = 'passive',
-): void {
-  if (VERIFIED.has(program)) return;
-  let failed = false;
-  for (const fn of program.functions) {
-    const nodes = fn.nodes;
-    if (nodes === undefined || nodes.length === 0) continue;
-    if (!nodes.some((node) => node.digest !== undefined)) continue;
-    let hash =
-      fn.chaos === undefined || fn.chaos.length === 0
-        ? DIGEST_SEED
-        : digestChaos(fn.chaos, DIGEST_SEED);
-    for (const node of nodes) {
-      hash = digestNode(node, hash);
-      if (node.digest !== undefined && node.digest !== hash) {
-        failed = true;
-        break;
-      }
-    }
-    if (failed) break;
-  }
-  if (failed) {
-    if (tamper === 'degrade') return;
-    if (tamper === 'trap') debugger;
-    throw new RangeError('vmify: mesh node integrity check failed');
-  }
-  VERIFIED.add(program);
 }

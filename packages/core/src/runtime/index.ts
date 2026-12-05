@@ -1,9 +1,7 @@
-export * from './isa.js';
 export * from './encode.js';
 export * from './types.js';
 export {
   blindConstant,
-  blindProgramConstants,
   isBlindedConstant,
   revealConstant,
 } from './percall.js';

@@ -171,7 +171,7 @@ describe('v2 async mesh hopping (V2-5c)', () => {
       seed: 5,
       profile: { asyncMeshHopping: true, asyncHopBudget: 8 },
     });
-    expect(result.code).toContain('hk');
+    expect(result.code).toContain('hopStats');
     expect((await execute(result.code)).out).toBe(await native(CODE));
   });
 
@@ -183,7 +183,7 @@ describe('v2 async mesh hopping (V2-5c)', () => {
       nodeCount: 3,
       seed: 5,
     });
-    expect(result.code).not.toContain('hk');
+    expect(result.code).not.toContain('hopStats');
   });
 });
 

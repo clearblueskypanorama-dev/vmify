@@ -1,4 +1,4 @@
-import { Op } from './isa.js';
+import { Op } from '../isa/spec.js';
 
 export interface AssembledCode {
   code: Uint16Array;

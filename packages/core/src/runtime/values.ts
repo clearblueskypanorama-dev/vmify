@@ -208,12 +208,3 @@ export function typeofGlobalValue(
   if (!(name in globals)) return 'undefined';
   return typeof globals[name];
 }
-
-/** One non-number anywhere makes the whole slot array PACKED_ELEMENTS. */
-export function makeMixedSlotFile(count: number): number[] {
-  const slots = new Array<number>(count).fill(0);
-  if (count > 0) {
-    (slots as unknown[])[count - 1] = undefined;
-  }
-  return slots;
-}

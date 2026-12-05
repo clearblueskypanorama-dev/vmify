@@ -137,7 +137,6 @@ export interface RuntimeHooks {
       op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',
       lhs: JsExpr,
       rhs: JsExpr,
-      ctx: RuntimeBuildContext,
     ) => JsExpr,
   ): (
     op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',

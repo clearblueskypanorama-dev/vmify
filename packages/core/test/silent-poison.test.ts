@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { handlerMbaPlugin } from '../src/features/handler-mba/index.js';
 import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { nodePoolPlugin } from '../src/features/node-pool/index.js';
@@ -94,6 +95,11 @@ function emit(
     nodePoolOptions,
     artifact,
   );
+  const handlerOptions = { seed: SEED };
+  const handlerMba = handlerMbaPlugin(handlerOptions).createRuntimeHooks!(
+    handlerOptions,
+    artifact,
+  );
   return emitRegisterRuntime(program, {
     runtimeFnName: '__run',
     seed: SEED,
@@ -105,8 +111,7 @@ function emit(
     stringBlinding: 'utf16',
     palette,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
-    hooks: [keyBlinding, integrity, nodePool],
-    ...(profile.handlerMba ? { handlerMba: true } : {}),
+    hooks: [keyBlinding, integrity, nodePool, handlerMba],
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     tamper,
   });

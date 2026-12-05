@@ -13,10 +13,6 @@ import {
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { unpackHelper } from '../../runtime/codegen/unpack.js';
-import {
-  hasSynthesisTarget,
-  type SynthesisOptions,
-} from '../../runtime/codegen/synthesis.js';
 import { analyzeProgramFeatures, type ProgramFeatures } from '../../runtime/analysis.js';
 import type {
   AsyncHopPolicy,
@@ -40,7 +36,6 @@ import {
   buildMeshHelpers,
   buildNumericHelpers,
   buildPoisonHelper,
-  buildSynthesisHelper,
   buildTdzHelper,
   HELPER_IMUL32,
   HELPER_LEASE,
@@ -55,7 +50,7 @@ import {
 } from '../../js-ast/context.js';
 import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
-import { printExpression, printStatements } from '../../js-ast/printer.js';
+import { printStatements } from '../../js-ast/printer.js';
 import {
   buildReleaseFunction,
   buildFrameEnter,
@@ -67,7 +62,6 @@ import {
 } from '../../pipeline/runner.js';
 import type { ConstEmitter, NodePoolSymbols, RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
-import { wrapInt32Mba, type Int32Op, type MbaOptions } from './mba.js';
 import { buildMergedArm, selectMergeGroups } from './merge.js';
 import { applyOperandOffsets } from './operand-words.js';
 
@@ -115,12 +109,8 @@ export interface RegisterEmitOptions {
   readonly hotEngines?: readonly number[];
   /** Integrity mismatch response (`passive` by default). */
   readonly tamper?: TamperPolicy;
-  /** Seeded MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`V2-5a`). */
-  readonly handlerMba?: boolean;
   /** Share decode across same-signature cold handler arms (`V2-5a`). */
   readonly mergedHandlers?: boolean;
-  /** Lv.2 `new Function` handler synthesis (`V2-5a`, CSP opt-in). */
-  readonly runtimeSynthesis?: boolean;
   /** Post-await cross-node handoff (`V2-5c`); needs async + mesh. */
   readonly asyncHops?: AsyncHopPolicy;
   /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
@@ -243,19 +233,6 @@ function withFresh(
   build: (fresh: (hint?: string) => SymId) => RuntimeHelperBuild,
 ): (ctx: RuntimeBuildContext) => RuntimeHelperBuild {
   return (ctx) => build((hint) => ctx.freshSym(hint));
-}
-
-const SYNTH_TARGETS: readonly Int32Op[] = ['ADD_I32', 'SUB_I32', 'BIT_XOR'];
-const SYNTH_PROPS = ['a', 's', 'x'] as const;
-
-function synthesisCallExpr(
-  sy: JsExpr,
-  op: Int32Op,
-  lhs: JsExpr,
-  rhs: JsExpr,
-): JsExpr {
-  const index = SYNTH_TARGETS.indexOf(op);
-  return call(prop(sy, SYNTH_PROPS[index]!), [lhs, rhs]);
 }
 
 function shuffleInPlace<T>(values: T[], seed: number): void {
@@ -417,16 +394,6 @@ export function emitRegisterRuntime(
   const fresh = (): SymId => buildContext.freshSym();
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxDepth = options.maxCallDepth ?? 12000;
-  const mbaOptions: MbaOptions | undefined =
-    options.handlerMba === true ? { enabled: true, seed } : undefined;
-  const synthesis: SynthesisOptions | undefined =
-    options.runtimeSynthesis === true && hasSynthesisTarget(used)
-      ? { seed }
-      : undefined;
-  const mbaBase =
-    mbaOptions === undefined
-      ? buildContext.emitInt32Binary
-      : wrapInt32Mba(buildContext.emitInt32Binary, seed);
   const omitDigest = options.tamper === 'degrade';
   const recordConst = options.palette !== undefined;
   const overlayRecords = recordConst;
@@ -509,23 +476,6 @@ export function emitRegisterRuntime(
       : [
           helperGroupFrom('fiber', 'runtime', ['_fs'], (ctx) =>
             buildFiberHelper(ctx, fiber),
-          ),
-        ]),
-    ...(synthesis === undefined
-      ? []
-      : [
-          helperGroupFrom(
-            'synthesis',
-            'runtime',
-            ['_sy'],
-            withFresh((buildFresh) =>
-              buildSynthesisHelper(buildFresh, {
-                seed: synthesis.seed,
-                expression: (op, left, right) => mbaBase(op, left, right),
-                print: (expr) => printExpression(expr, arena),
-                nameOf: (sym) => arena.nameOf(sym),
-              }),
-            ),
           ),
         ]),
     ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
@@ -888,12 +838,7 @@ export function emitRegisterRuntime(
     readConst: (indexExpr) => readConstHook(frameSymbols, indexExpr),
     int32: composeInt32Binary(
       hooks,
-      (op, lhs, rhs) => {
-        if (synthesis !== undefined && SYNTH_TARGETS.includes(op)) {
-          return synthesisCallExpr(helper('_sy'), op, lhs, rhs);
-        }
-        return mbaBase(op, lhs, rhs);
-      },
+      (op, lhs, rhs) => buildContext.emitInt32Binary(op, lhs, rhs),
       buildContext,
     ),
     imul32: (lhs, rhs) =>
@@ -1751,7 +1696,6 @@ export function emitRegisterRuntime(
   const hasEntryDecoration = hooks.some((hook) => hook.decorateEntry !== undefined);
   const entryArrow = fn([enId, enA, enTv, enEnv], entryBody, true);
   const entryStatements: JsStmt[] =
-    synthesis === undefined &&
     !hasEntryDecoration &&
     fiber === undefined &&
     drCounters === undefined &&
@@ -1760,12 +1704,6 @@ export function emitRegisterRuntime(
       : (() => {
           const entrySym = fresh();
           const statements: JsStmt[] = [decl(entrySym, entryArrow)];
-          if (synthesis !== undefined) {
-            statements.push(expr(assign(
-              prop(id(entrySym), 'synthesisMode'),
-              fn([], [ret(prop(helper('_sy'), 'm'))], true),
-            )));
-          }
           for (const hook of hooks) {
             statements.push(...(hook.decorateEntry?.(entrySym, buildContext) ?? []));
           }

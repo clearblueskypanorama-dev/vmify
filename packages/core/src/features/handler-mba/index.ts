@@ -1,15 +1,27 @@
+import { wrapInt32Mba } from '../../arch/register/mba.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';
 
 /**
  * Vertical owner of seeded linear MBA handler variants (`V2-8f`).
  *
- * f-1 only fixes the plugin identity. The `wrapInt32Binary` interceptor moves
- * here in f-4.
+ * The plugin wraps the canonical Int32 emitter through `wrapInt32Binary`;
+ * runtime-synthesis composes outside it when it is also enabled.
  */
 export interface HandlerMbaOptions {
   readonly seed: number;
 }
 
-export function handlerMbaPlugin(_options: HandlerMbaOptions): FeaturePlugin<HandlerMbaOptions> {
-  return { id: 'handler-mba' };
+export function handlerMbaPlugin(
+  options: HandlerMbaOptions,
+): FeaturePlugin<HandlerMbaOptions> {
+  return {
+    id: 'handler-mba',
+    createRuntimeHooks() {
+      return {
+        wrapInt32Binary(next) {
+          return wrapInt32Mba(next, options.seed);
+        },
+      };
+    },
+  };
 }

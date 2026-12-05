@@ -241,9 +241,7 @@ export function emitPresetProgram(
     ...(palette === undefined ? {} : { palette: palette.chars }),
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
-    ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
-    ...(profile.runtimeSynthesis ? { runtimeSynthesis: true } : {}),
     ...(profile.asyncMeshHopping
       ? {
           asyncHops: {

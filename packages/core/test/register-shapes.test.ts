@@ -3,11 +3,14 @@ import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { compileRegisterModule } from '../src/arch/register/compiler.js';
 import { emitRegisterRuntime, type RegisterEmitOptions } from '../src/arch/register/emitter.js';
+import { handlerMbaPlugin } from '../src/features/handler-mba/index.js';
+import { runtimeSynthesisPlugin } from '../src/features/runtime-synthesis/index.js';
 import { partitionModule } from '../src/graph/partition.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import type { ModuleIR } from '../src/ir/types.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
+import type { BundleArtifact, RuntimeHooks } from '../src/pipeline/types.js';
 import { analyzeProgram } from '../src/runtime/analysis.js';
 import type { VmProgram } from '../src/runtime/types.js';
 
@@ -79,6 +82,41 @@ function runtimeOf(source: string): Runner {
   return new Function(`${source}\nreturn __run;`)() as Runner;
 }
 
+type TestEmitOptions = Omit<RegisterEmitOptions, 'runtimeFnName' | 'seed' | 'hooks'> & {
+  readonly seed?: number;
+  readonly handlerMba?: boolean;
+  readonly runtimeSynthesis?: boolean;
+};
+
+function emit(program: VmProgram, options: TestEmitOptions = {}): string {
+  const { handlerMba, runtimeSynthesis, seed = SEED, ...rest } = options;
+  const artifact: BundleArtifact = {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  };
+  const hooks: RuntimeHooks[] = [];
+  if (handlerMba === true) {
+    hooks.push(handlerMbaPlugin({ seed }).createRuntimeHooks!({ seed }, artifact));
+  }
+  if (runtimeSynthesis === true) {
+    const synthesisOptions = { seed, handlerMba: handlerMba === true };
+    hooks.push(
+      runtimeSynthesisPlugin(synthesisOptions).createRuntimeHooks!(
+        synthesisOptions,
+        artifact,
+      ),
+    );
+  }
+  return emitRegisterRuntime(program, {
+    runtimeFnName: '__run',
+    seed,
+    ...rest,
+    ...(hooks.length === 0 ? {} : { hooks }),
+  });
+}
+
 function sandbox(): Record<string, unknown> {
   const box = Object.create(globalThis) as Record<string, unknown>;
   box.out = undefined;
@@ -87,11 +125,9 @@ function sandbox(): Record<string, unknown> {
 
 async function runEmitted(
   program: VmProgram,
-  options: RegisterEmitOptions,
+  options: TestEmitOptions,
 ): Promise<{ readonly out: unknown; readonly runner: Runner }> {
-  const runner = runtimeOf(
-    emitRegisterRuntime(program, { runtimeFnName: '__run', seed: SEED, ...options }),
-  );
+  const runner = runtimeOf(emit(program, options));
   const box = sandbox();
   await runner(0, [], undefined, box);
   return { out: box.out, runner };
@@ -113,28 +149,18 @@ describe('register handler MBA (V2-5a)', () => {
 
   it('changes the emitted expression only when the flag is on', () => {
     const program = compile(ARITH);
-    const plain = emitRegisterRuntime(program, { runtimeFnName: '__run', seed: SEED });
-    const mba = emitRegisterRuntime(program, {
-      runtimeFnName: '__run',
-      seed: SEED,
-      handlerMba: true,
-    });
+    const plain = emit(program);
+    const mba = emit(program, { handlerMba: true });
     expect(mba).not.toBe(plain);
-    expect(
-      emitRegisterRuntime(program, { runtimeFnName: '__run', seed: SEED, handlerMba: true }),
-    ).toBe(mba);
-    expect(
-      emitRegisterRuntime(program, { runtimeFnName: '__run', seed: 3, handlerMba: true }),
-    ).not.toBe(mba);
+    expect(emit(program, { handlerMba: true })).toBe(mba);
+    expect(emit(program, { seed: 3, handlerMba: true })).not.toBe(mba);
   });
 });
 
 describe('register merged handlers (V2-5a)', () => {
   it('shares one case body across same-signature arms', async () => {
     const program = compile(ARITH, true);
-    const source = emitRegisterRuntime(program, {
-      runtimeFnName: '__run',
-      seed: SEED,
+    const source = emit(program, {
       mergedHandlers: true,
     });
     expect(source).toMatch(/case \d+:\s*case \d+:/);
@@ -148,15 +174,13 @@ describe('register merged handlers (V2-5a)', () => {
 
   it('keeps merged output deterministic per seed', () => {
     const program = compile(ARITH, true);
-    const base = { runtimeFnName: '__run', seed: SEED, mergedHandlers: true };
-    expect(emitRegisterRuntime(program, base)).toBe(emitRegisterRuntime(program, base));
+    const base = { mergedHandlers: true };
+    expect(emit(program, base)).toBe(emit(program, base));
   });
 
   it('merges Int32 arms with MBA intact', async () => {
     const program = compile(ARITH, true);
-    const source = emitRegisterRuntime(program, {
-      runtimeFnName: '__run',
-      seed: SEED,
+    const source = emit(program, {
       mergedHandlers: true,
       handlerMba: true,
     });
@@ -173,9 +197,7 @@ describe('register merged handlers (V2-5a)', () => {
     const analysis = analyzeProgram(logical);
     const maps = buildEngineMaps(SEED);
     const physical = remapProgramOpcodes(logical, maps);
-    const source = emitRegisterRuntime(physical, {
-      runtimeFnName: '__run',
-      seed: SEED,
+    const source = emit(physical, {
       analysis,
       maps,
       mergedHandlers: true,
@@ -201,9 +223,7 @@ describe('register Lv.2 synthesis (V2-5a)', () => {
 
   it('falls back to inline expressions when Function is blocked', async () => {
     const program = compile(ARITH);
-    const source = emitRegisterRuntime(program, {
-      runtimeFnName: '__run',
-      seed: SEED,
+    const source = emit(program, {
       runtimeSynthesis: true,
     });
     expect(source.match(/new Function/g)).toHaveLength(1);
@@ -224,7 +244,7 @@ describe('register Lv.2 synthesis (V2-5a)', () => {
 
   it('keeps the default output CSP-safe', () => {
     const program = compile(ARITH);
-    const source = emitRegisterRuntime(program, { runtimeFnName: '__run', seed: SEED });
+    const source = emit(program);
     expect(source).not.toContain('new Function');
     expect(source).not.toContain('eval(');
     expect(source).not.toContain('synthesisMode');

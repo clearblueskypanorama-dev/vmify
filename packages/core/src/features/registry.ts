@@ -64,7 +64,12 @@ export function builtinFeaturePlugins(
     plugins.push(handlerMbaPlugin({ seed }));
   }
   if (profile.runtimeSynthesis) {
-    plugins.push(runtimeSynthesisPlugin({ seed }));
+    plugins.push(
+      runtimeSynthesisPlugin({
+        seed,
+        handlerMba: profile.handlerMba,
+      }),
+    );
   }
   if (profile.fiberInterleaving) {
     plugins.push(

@@ -676,7 +676,7 @@ const _im = (a, b) => {
 * sync-fiber
 * async-hop
 
-**f-1 ~ f-4 완료.** `features/registry.ts`가 프로필을 플러그인으로 매핑하고, `RuntimeHooks`의 seam만으로 다음 소유권을 옮겼다.
+**f-1 ~ f-5 완료.** `features/registry.ts`가 프로필을 플러그인으로 매핑하고, `RuntimeHooks`의 seam만으로 다음 소유권을 옮겼다.
 
 | 플러그인 | 소유 | 노출 seam |
 | :--- | :--- | :--- |
@@ -684,10 +684,14 @@ const _im = (a, b) => {
 | `integrity-seal` | `_V`/`_vf`, `key-chain`/`poison` | `onFrameValidate` (`FrameInitSymbols.program`) |
 | `node-pool` | `_na`/`_nr`/`_ne`, 초기 코드 해석 | `prepareFrame`, `resolveFrameCode`, `extraFrameProperties` |
 | `per-call-lut` | `_EK/_PS/_EP/_km/_rv/_ck/_xl`, 프레임 `pk/pl/pn/ep`, epoch, `entry.perCallStats` | `wrapConstRead`, `onFrameEnter`, `onFrameRelease`, `packedFeatures`, `decorateEntry` |
+| `handler-mba` | 시드별 `ADD_I32`/`SUB_I32`/`BIT_XOR` MBA 변형 | `wrapInt32Binary` |
+| `runtime-synthesis` | `_sy`, Lv.2 outer interceptor, `entry.synthesisMode` | `onRuntimeStart`, `wrapInt32Binary`, `decorateEntry` |
 
 `useHelperGroup`는 id 기반으로 그룹을 공유하므로 수직 플러그인이 `key-chain`/`poison`을 각자 선언해도 첫 빌드를 재사용한다. 같은 id의 빌더 옵션은 플러그인 간에 일치해야 한다.
 
 f-4에서 emitter의 `perCall` 옵션은 제거했다. 기본 프리셋은 `perCallDecode: false`이므로 fast/balanced/hardened 바이트는 그대로이고, opt-in 출력만 바뀐다. `_xl`은 arms 인라인 호출 대신 `onFrameRelease`로 옮겨 코어 release 함수 안에서 실행한다. 바이트 동결을 위해 `node-pool`의 catch/RET/release 제어 흐름은 여전히 인라인이다.
+
+f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/`synthesis` 분기를 제거했다. `handlerMba`는 hardened 기본 on이므로 freeze probe로 hardened 기본 출력까지 동일함을 확인했다. `runtime-synthesis`가 `handler-mba`와 함께 켜지면 `RuntimeSynthesisOptions.handlerMba`로 같은 MBA base를 골라 정적 fallback과 일치시킨다.
 
 ### 13.2 `V2-8g` — AI Red-Team 벤치마크 하네스
 
@@ -869,15 +873,16 @@ f-4에서 emitter의 `perCall` 옵션은 제거했다. 기본 프리셋은 `perC
 
 ### f/g
 
-**f-1 ~ f-4 (완료)**
+**f-1 ~ f-5 (완료)**
 
 - [x] `features/registry.ts` 프로필→플러그인 매핑과 `RuntimeHooks` seam
 - [x] key-blinding: `onRuntimeStart`/`wrapConstEmit`, `_bs`·테이블·팔레트 소유
 - [x] integrity-seal: `onFrameValidate`, `_V`/`_vf`·`key-chain`/`poison` 소유
 - [x] node-pool: `prepareFrame`/`resolveFrameCode`/`extraFrameProperties`, `_na`/`_nr`/`_ne` 소유
 - [x] per-call-lut: `wrapConstRead`/`onFrameEnter`/`onFrameRelease`/`packedFeatures`/`decorateEntry`, `_EK/_PS/_EP/_km/_rv/_ck/_xl` 소유
-- [x] default 프리셋 60해시 동결, core/bench 게이트
-- [ ] handler-mba + runtime-synthesis
+- [x] handler-mba: `wrapInt32Binary`로 시드별 MBA 소유
+- [x] runtime-synthesis: `_sy`·outer interceptor·`synthesisMode` 소유, handler-mba base 공유
+- [x] default 프리셋 60해시 동결(hardened 포함), core/bench 게이트
 - [ ] sync-fiber + async-hop
 - [ ] Red-Team harness
 

@@ -1,9 +1,9 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` + `V2-8e` + `V2-8f f-1`~`f-6` 완료 상태
+* **기준 코드베이스**: `vmify` v2, `V2-8a`~`V2-8g` 완료 상태 (`V2-9` 예약)
 * **문서 성격**: 초기 설계 핸드오프에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
-* **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
+* **범위**: `V2-8a`~`V2-8g` 완료 기록, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
 ---
 
@@ -22,7 +22,7 @@
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | d-1·d-2·d-3 완료 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 완료 |
 | `V2-8f` | `features/*` 수직 플러그인화 | f-1~f-6 완료 |
-| `V2-8g` | AI Red-Team 벤치마크 하네스 | 예약 |
+| `V2-8g` | AI Red-Team 벤치마크 하네스 | 완료 (`reports/v2-8g-redteam.json`) |
 | `V2-9` | 이종 ISA(`StackArch`/`SubleqArch`), `NODE_FLAG_ARCH` | 예약 |
 
 ---
@@ -708,6 +708,18 @@ fast/balanced 바이트 동결을 위해 코어가 원래 예약하던 심볼 �
 * 1바이트 변조 탐침 시 에러 없는 오답 유도율
 * `G-4` 번들 크기 및 핫 루프 `ns/op` 예산
 
+**구현 완료 (`V2-8g`).** `packages/bench/src/redteam/`가 4종 타깃을 `hardened`/`mode: 'full'`로 빌드하고 `reports/v2-8g-redteam.json`을 생성한다. `redteam-gate.test.ts`가 결정적 하한을 검사한다.
+
+| 지표 | 정의 | seed 1, 256표본 측정 |
+| :--- | :--- | :--- |
+| 정적 실패율 | 원본 함수명·문자열·숫자 상수·분기 라벨 중 literal 번들(및 webcrack 출력)에서 복원되지 않은 비율 | `62.5%` (타깃 40~100%) |
+| 동적 불일치율 | hot-tier 물리 슬롯 읽기/쓰기를 `hotLoopDomainEncode:false` 기준 빌드와 이벤트 순서로 비교한 불일치 비율 | `0.085%` (타깃별 `0.003%~1.23%`, 4종 모두 `aligned`) |
+| packed 변조 오답률 | LZSS/base64 payload 바이트 1개를 뒤집었을 때 예외 없이 틀린 값 | `2.7%` (나머지는 디코드 실패) |
+| 상수 변조 오답률 | literal 상수 풀 숫자 1개의 최하위 바이트를 뒤집었을 때 예외 없이 틀린 값 | `53.1%` (Silent Poisoning·의미 변조) |
+| 예산 | `G-4` hardened `min+gzip ≤ 20,480 B`, `ns/op ≤ 30` | 통과 (타깃 최악 `12,533 B`) |
+
+동적 지표는 `RuntimeHooks.wrapSlotAccess` seam으로 hot-tier 접근만 관측한다. 콜드 디코이는 기존 `G-4` `decoy share` 지표가 담당한다. packed 1바이트는 대부분 전송 계층에서 거부되므로, `degrade`의 조용한 오답은 상수 풀 변조 지표로 측정한다.
+
 ### 13.3 `V2-9` — 이종 ISA
 
 `StackArch`/`SubleqArch`는 ROI를 고려해 `V2-9`로 보류한다. `NODE_FLAG_ARCH = 128`은 이때 사용할 예약 비트다. `createPolymorphicPreset(seed)`는 ISA 혼합용으로 예약하며, 디스패처 다형성은 `MeshProfile.dispatcherTopology`로 표현한다.
@@ -737,7 +749,7 @@ fast/balanced 바이트 동결을 위해 코어가 원래 예약하던 심볼 �
 | d | `encoded-hot-loop.test.ts`, `differential`, `k-int-hash`/배열 스캔/FSM |
 | e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계, `pack`/`wire-vector`, `m33-seeds`/`standalone` |
 | f | 플러그인 계약 테스트, `async-contract`/`dispatcher-slices`/`reversible-fiber`, `pack`/`differential`, freeze probe, core/bench 게이트 |
-| g | Red-Team 리포트 고정 |
+| g | `redteam-gate.test.ts`, Red-Team 리포트(`reports/v2-8g-redteam.json`) 고정 |
 
 ### 14.3 Anti-hook 게이트
 
@@ -895,7 +907,7 @@ fast/balanced 바이트 동결을 위해 코어가 원래 예약하던 심볼 �
 - [x] sync-fiber: `DispatcherKernel`/`KernelContribution`, `_fs`·lease·slice·`fiberStats` 소유
 - [x] async-hop: `_hr`·`hopStats`·`_sr` 분기 소유, 예약 심볼로 hardened 동결
 - [x] f-6 fast/balanced 60해시 동결, hardened 재고정(f-6a) 후 f-6b 동결
-- [ ] Red-Team harness
+- [x] Red-Team harness: `packages/bench/src/redteam/`·`redteam-gate.test.ts`, `reports/v2-8g-redteam.json`
 
 ---
 

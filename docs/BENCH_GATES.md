@@ -259,6 +259,20 @@ IR Bytecode → Compact Varint 직렬화
 
 **`G-4` 결과 (2026-12-04, seed 1, Node `v26.13.0`)**: `reports/m4-gates.json`·`reports/m4-percall.json` 커밋. 3프리셋 모두 `INV-T1~T4`·standalone 체크섬 패리티·크기 캡·CSP/tamper 정적 게이트를 통과했고, `hardened` worst min+gzip은 `10,473 B`(캡 `20,480 B`), fiber decoy share는 `0.253`(캡 `0.35`), `balanced` opt-in은 `0.127`(캡 `0.15`)이다. `perCallDecode` 종료 상태는 `refCount 0`·`activeLuts 0`이다. 상세 수치는 [ADR-0008 `G-4` 측정 결과](./adr/0008-phase4-async-fiber-and-opt-in-hardening.md#g-4-측정-결과-m46-2026-12-04-node-v26130-seed-1)와 리포트를 따르며, `pnpm --filter @vmify/bench run bench:m4`로 재생성한다.
 
+### 3.8 `V2-8g` AI Red-Team 게이트 (`G-RT`, 구현 완료)
+
+`packages/bench/src/redteam/`가 라이선스 검증기·커스텀 해시·상태 머신·분기 FSM 4종을 `hardened`/`mode: 'full'`로 빌드한다. 재생성은 `pnpm --filter @vmify/bench run bench:redteam` → `reports/v2-8g-redteam.json`, 게이트는 `packages/bench/test/redteam-gate.test.ts`다.
+
+| 지표 | 하한 | seed 1 측정 |
+| :--- | :--- | :--- |
+| 정적 디스어셈블 실패율 | 전체 ≥ 50%, 타깃별 ≥ 40% | `62.5%` |
+| 동적 슬롯-평문 불일치율 | 4종 모두 > 0, 이벤트 정렬 | `0.085%` (4/4 `aligned`) |
+| packed 1바이트 무오류 오답률 | — (전송 계층 관측) | `2.7%` |
+| 상수 1바이트 무오류 오답률 | 전체 ≥ 40% | `53.1%` |
+| `G-4` 예산 | `hardened min+gzip ≤ 20,480 B`, `ns/op ≤ 30` | 최악 `12,533 B` |
+
+동적 지표는 `RuntimeHooks.wrapSlotAccess`로 hot-tier 물리 슬롯만 관측하며, 콜드 디코이는 §3.7의 `decoy share`가 담당한다. packed 변조는 대부분 LZSS/base64 디코드에서 거부되므로, `degrade`의 조용한 오답은 literal 상수 풀 변조로 측정한다.
+
 ---
 
 ## 4. Phase별 전체 통과 게이트 요약
@@ -271,6 +285,7 @@ IR Bytecode → Compact Varint 직렬화
 | **`G-2.5`** *(보류)* | ~~Phase 2.5~~ *(Deferred)* | `StackBackend` 단독 구현 보류([ADR-0006](./adr/0006-stack-backend-and-mesh-plugin.md)) — `D18` 노드 리라이트 배선만 `G-3` 기반으로 흡수하고 `Phase 3`로 직행 | — | — |
 | **`G-3`** | Phase 3 종료 (`M3.0`~`M3.3`) | 5개 랜덤 시드 × `ChaosEngineRegistry`(`CombinatorSpine`·`InvertibleDag`·Kerckhoffs Judo 순수 연산 납치)·동적 슈퍼오퍼·핸들러 MBA(`ADD_I32`/`SUB_I32`/`BIT_XOR` 한정)·병합 핸들러·와이어 v5 시맨틱 100% 통과 (`BigInt`/`-0`/`NaN`/env-bridge 포함) + 혼돈 우회 시 비즈니스 출력 훼손 증명 | 동적 슈퍼오퍼로 핫 루프 명령 수 ≥10% 감소 + standalone 체크섬 패리티 + `fast` golden 불변 + `balanced ≤ 12 KB`(목표 10 KB) / `hardened ≤ 20 KB` | 평문 문자열·정적 프로퍼티 키 노출 **0건**(`[]`), 2시드 방출 JS AST 구조 유사도 상한, 섀넌 엔트로피 + **`packages/bench` 격리 Tier 1 회귀 코퍼스(`webcrack`) 자동 복원 실패 검증**(`N-11`) |
 | **`G-4`** | Phase 4 종료 (`M4.0`~`M4.6`, 구현 완료) | **`INV-T1~T4` 전 항목 통과**: 동기 큐 삽입 0·`finally` 로그·동기/비동기 예외 구분·콜백 재진입을 native/`runVm`/standalone 3자 비교. 3프리셋 × `async/await`+파이버+호핑+`perCallDecode` 체크섬 패리티 | 3프리셋 명령 수·크기 예산 통과(`hardened` worst `10,473 B`) + 기능 OFF 경로 G-3 무회귀 + 벽시계는 `reports/m4-gates.json`, `perCallDecode` 비용은 `reports/m4-percall.json` | Decoy 비율 상한(`hardened` `0.253 ≤ 0.35`/opt-in `balanced` `0.127 ≤ 0.15`) + `passive` DevTools 호환성(`debugger` 0) + Lv.2 CSP 제외·런타임 `fallback-static` |
+| **`G-RT`** | `V2-8g` 종료 (`V2-8a`~`g` 구현 완료) | 4종 Red-Team 타깃 `hardened` 실행 결과가 oracle과 100% 일치 | 정적 실패율 ≥ 50%, 동적 불일치 4/4 > 0, 상수 변조 오답률 ≥ 40%, `hardened` 크기·`ns/op` 예산 통과 | `reports/v2-8g-redteam.json` 고정, `redteam-gate.test.ts` |
 | **`G-5`** | Phase 5 종료 | 대표 실전 알고리즘(SHA-256, RC4/AES, JSON 파서 등) 브라우저(Playwright/CSP strict) 검증 | Vite/Rollup 번들 통합 실측 통과 | Tier 1 회귀 코퍼스 최종 통과 + (선택) 자동 LLM 디옵퍼스케이터 평가 하네스 기준선 수립 |
 
 > **`G-0` 통과 (2026-12-01):** `vitest`·벤치 하네스·`oxc-parser` 스파이크가 모두 동작했다. 스파이크 결과는 `CUSTOM_SCOPE_PASS_REQUIRED`이며, Phase 1 첫 작업으로 `packages/core/src/ir/scope.ts`를 추가한다. `for (let)` 반복 바인딩 캡처 회귀는 `G-2`에서 검증한다.

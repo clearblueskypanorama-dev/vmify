@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` + `V2-8e` 완료 상태
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` + `V2-8e` + `V2-8f f-1`~`f-6` 완료 상태
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -21,7 +21,7 @@
 | `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | c-1·c-2·c-3 완료 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | d-1·d-2·d-3 완료 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 완료 |
-| `V2-8f` | `features/*` 수직 플러그인화 | 예약 |
+| `V2-8f` | `features/*` 수직 플러그인화 | f-1~f-6 완료 |
 | `V2-8g` | AI Red-Team 벤치마크 하네스 | 예약 |
 | `V2-9` | 이종 ISA(`StackArch`/`SubleqArch`), `NODE_FLAG_ARCH` | 예약 |
 
@@ -676,7 +676,7 @@ const _im = (a, b) => {
 * sync-fiber
 * async-hop
 
-**f-1 ~ f-5 완료.** `features/registry.ts`가 프로필을 플러그인으로 매핑하고, `RuntimeHooks`의 seam만으로 다음 소유권을 옮겼다.
+**f-1 ~ f-6 완료.** `features/registry.ts`가 프로필을 플러그인으로 매핑하고, `RuntimeHooks`의 seam만으로 다음 소유권을 옮겼다.
 
 | 플러그인 | 소유 | 노출 seam |
 | :--- | :--- | :--- |
@@ -686,12 +686,18 @@ const _im = (a, b) => {
 | `per-call-lut` | `_EK/_PS/_EP/_km/_rv/_ck/_xl`, 프레임 `pk/pl/pn/ep`, epoch, `entry.perCallStats` | `wrapConstRead`, `onFrameEnter`, `onFrameRelease`, `packedFeatures`, `decorateEntry` |
 | `handler-mba` | 시드별 `ADD_I32`/`SUB_I32`/`BIT_XOR` MBA 변형 | `wrapInt32Binary` |
 | `runtime-synthesis` | `_sy`, Lv.2 outer interceptor, `entry.synthesisMode` | `onRuntimeStart`, `wrapInt32Binary`, `decorateEntry` |
+| `sync-fiber` | `_fs`, lease `_fl`/`_le`, slice/decoy 정책, 프레임 `ms/mm/mp/mq`, `entry.fiberStats` | `installKernel`, `extraFrameProperties`, `decorateEntry`, `armInstrumentation`, `onFrameBuilt`, `releaseFrame`, `onSliceResult`, `onNodeScheduler`, `wrapEntryExecution`, `onAsyncStart` |
+| `async-hop` | `_hr`, hop 정책, `_sr`의 `hk` 분기, 프레임 `aw/hc/vn`, `entry.hopStats` | `installKernel`, `extraFrameProperties`, `decorateEntry`, `runtimeSupport`, `onResume`, `onAwait`, `onNodeScheduler` |
 
 `useHelperGroup`는 id 기반으로 그룹을 공유하므로 수직 플러그인이 `key-chain`/`poison`을 각자 선언해도 첫 빌드를 재사용한다. 같은 id의 빌더 옵션은 플러그인 간에 일치해야 한다.
 
 f-4에서 emitter의 `perCall` 옵션은 제거했다. 기본 프리셋은 `perCallDecode: false`이므로 fast/balanced/hardened 바이트는 그대로이고, opt-in 출력만 바뀐다. `_xl`은 arms 인라인 호출 대신 `onFrameRelease`로 옮겨 코어 release 함수 안에서 실행한다. 바이트 동결을 위해 `node-pool`의 catch/RET/release 제어 흐름은 여전히 인라인이다.
 
 f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/`synthesis` 분기를 제거했다. `handlerMba`는 hardened 기본 on이므로 freeze probe로 hardened 기본 출력까지 동일함을 확인했다. `runtime-synthesis`가 `handler-mba`와 함께 켜지면 `RuntimeSynthesisOptions.handlerMba`로 같은 MBA base를 골라 정적 fallback과 일치시킨다.
+
+f-6에서 emitter는 더 이상 `fiber`/`hops` 이름을 모른다. `DispatcherKernel`은 `_dr`/`_sr`/`_mf`/`P` 같은 안정 심볼만 노출하고, 각 플러그인은 `KernelContribution`으로 프레임 필드·슬라이스·재개·통계를 소유한다. `arms.ts`는 `nodeScheduler`/`awaitHook` 콜백만 호출하며, 노드 전환·AWAIT·resume 분기 문장은 플러그인이 방출한다. `fiber`/`asyncHops`/`reversibleFiberDecoys` emitter 옵션은 제거되고 레지스트리가 플러그인 옵션으로 전달한다.
+
+fast/balanced 바이트 동결을 위해 코어가 원래 예약하던 심볼 슬롯(`continuation`, entry scratch, resume support)은 그대로 유지하고 플러그인이 이를 받아 쓴다. f-6a(`sync-fiber`)는 hardened 20해시가 의도적으로 바뀌었고, f-6b(`async-hop`)는 예약 슬롯을 재사용해 fast/balanced뿐 아니라 hardened까지 60해시 동결을 유지했다.
 
 ### 13.2 `V2-8g` — AI Red-Team 벤치마크 하네스
 
@@ -716,7 +722,7 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 * 변경 파일과 직접 영향받는 계약 검사만 묶어서 실행한다. 같은 성격의 반복 작업은 파일별로 돌리지 않고 묶은 뒤 1회 검증한다.
 * 실패 출력은 파일로 저장하고, 실패한 파일만 지정해 재실행한다. 같은 명령을 반복하지 않는다.
 * 전체 실행이 꼭 필요하면 `vitest run --maxWorkers=1`, 그래도 OOM이면 디렉터리/패키지 단위로 나눈다.
-* `fast`/`balanced` 출력은 b~d 동안 바이트 동일을 유지한다. `hardened`만 의도적으로 변경하고 골든을 재고정한다.
+* `fast`/`balanced` 출력은 b~f 동안 바이트 동일을 유지한다. `hardened`만 의도적으로 변경하고 골든을 재고정한다. f-6a에서 hardened를 재고정했고, f-6b부터는 예약 심볼 슬롯으로 다시 60해시를 동결한다.
 * 예외: `V2-8c`의 Wire v6 범프는 모든 packed 직렬화 첫 바이트를 바꾼다. `fast`/`balanced`의 **직렬화 payload는 버전 바이트 이후 동일**하지만, base64/XOR/LZSS를 거친 최종 packed 번들은 그 1바이트 때문에 달라진다. literal 출력은 완전히 동일하다.
 
 ### 14.2 마일스톤별 게이트
@@ -730,7 +736,8 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 | c | `entangled-canopy.test.ts`, `silent-poison.test.ts`, `pack`/`wire-vector`, `anti-hook` |
 | d | `encoded-hot-loop.test.ts`, `differential`, `k-int-hash`/배열 스캔/FSM |
 | e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계, `pack`/`wire-vector`, `m33-seeds`/`standalone` |
-| f/g | 플러그인 계약 테스트, Red-Team 리포트 고정 |
+| f | 플러그인 계약 테스트, `async-contract`/`dispatcher-slices`/`reversible-fiber`, `pack`/`differential`, freeze probe, core/bench 게이트 |
+| g | Red-Team 리포트 고정 |
 
 ### 14.3 Anti-hook 게이트
 
@@ -766,6 +773,7 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 | 디코이 아암 분리 | hot 엔진은 원시 `s[idx]`, 콜드 엔진은 `readSlot`/`writeSlot`. `_fl(f)`는 호출·전환·catch·AWAIT·release 배리어 |
 | 디코이 wire | hot node는 후보가 없어도 `quiescentSlots: []`. literal `q`, packed `NODE_FLAG_QUIESCENT`(index list) |
 | liveness | BOTTOM 시작 worklist, 미처리 선행 블록 제외, 상수는 단조 증가. 루프 헤더 진동 방지 |
+| `V2-8f` f-6 | 부분 수직화 대신 `DispatcherKernel`/`KernelContribution`으로 완전 추출. fast/balanced는 예약 심볼 슬롯으로 동결, hardened는 f-6a에서 재고정 |
 
 ---
 
@@ -786,6 +794,7 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 13. **Tier 2 리스는 슬롯 0..15 스캔으로 제한된다.** 큰 슬롯 프레임은 앞쪽에 정확 int32 값이 없으면 리스하지 않는다.
 14. **Tier 1 후보가 없는 hot node는 `q: []`로 남는다.** hot loop에 quiescent slot이 없으면 디코이가 적용되지 않는다.
 15. **hot/cold 아암 분리는 thermal hot engine 전제에 가깝다.** hot engine에 콜드 노드가 섞이면 Tier 2 대신 Tier 0/Tier 1만 적용된다.
+16. **f-6의 fast/balanced 바이트 동결은 예약 심볼 슬롯에 의존한다.** `continuation`, entry scratch, resume support 5개는 기능이 꺼져도 arena에서 소비된다. 슬롯을 제거하면 fast/balanced 이름이 바뀌므로 동결을 해제할 때 함께 정리한다.
 
 ---
 
@@ -873,7 +882,7 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 
 ### f/g
 
-**f-1 ~ f-5 (완료)**
+**f-1 ~ f-6 (완료)**
 
 - [x] `features/registry.ts` 프로필→플러그인 매핑과 `RuntimeHooks` seam
 - [x] key-blinding: `onRuntimeStart`/`wrapConstEmit`, `_bs`·테이블·팔레트 소유
@@ -882,8 +891,10 @@ f-5에서 emitter의 `handlerMba`/`runtimeSynthesis` 옵션과 내부 `mbaBase`/
 - [x] per-call-lut: `wrapConstRead`/`onFrameEnter`/`onFrameRelease`/`packedFeatures`/`decorateEntry`, `_EK/_PS/_EP/_km/_rv/_ck/_xl` 소유
 - [x] handler-mba: `wrapInt32Binary`로 시드별 MBA 소유
 - [x] runtime-synthesis: `_sy`·outer interceptor·`synthesisMode` 소유, handler-mba base 공유
-- [x] default 프리셋 60해시 동결(hardened 포함), core/bench 게이트
-- [ ] sync-fiber + async-hop
+- [x] f-1~f-5 default 프리셋 60해시 동결(hardened 포함), core/bench 게이트
+- [x] sync-fiber: `DispatcherKernel`/`KernelContribution`, `_fs`·lease·slice·`fiberStats` 소유
+- [x] async-hop: `_hr`·`hopStats`·`_sr` 분기 소유, 예약 심볼로 hardened 동결
+- [x] f-6 fast/balanced 60해시 동결, hardened 재고정(f-6a) 후 f-6b 동결
 - [ ] Red-Team harness
 
 ---

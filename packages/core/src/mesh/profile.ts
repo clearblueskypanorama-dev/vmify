@@ -36,6 +36,10 @@ export interface MeshProfile {
   readonly zeroIntrinsicCore: boolean;
   /** Capture JS semantic intrinsics through `uncurryThis` (`V2-8a`). */
   readonly captureIntrinsics: boolean;
+  /** Per-engine dispatcher shape (`V2-8a`); `polymorphic` mixes cold topologies. */
+  readonly dispatcherTopology: 'flat' | 'polymorphic';
+  /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
+  readonly roleBlindMixing: boolean;
   readonly isaPermutation: boolean;
   readonly keyBlinding: boolean;
   readonly keyBlindingMode: StringBlindingMode;
@@ -98,6 +102,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     seal: false,
     zeroIntrinsicCore: false,
     captureIntrinsics: false,
+    dispatcherTopology: 'flat',
+    roleBlindMixing: false,
     isaPermutation: false,
     keyBlinding: false,
     keyBlindingMode: 'utf16',
@@ -128,6 +134,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     seal: true,
     zeroIntrinsicCore: false,
     captureIntrinsics: true,
+    dispatcherTopology: 'flat',
+    roleBlindMixing: false,
     isaPermutation: true,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
@@ -158,6 +166,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     seal: true,
     zeroIntrinsicCore: true,
     captureIntrinsics: true,
+    dispatcherTopology: 'polymorphic',
+    roleBlindMixing: true,
     isaPermutation: true,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
@@ -190,6 +200,7 @@ const BOOLEAN_FIELDS = [
   'seal',
   'zeroIntrinsicCore',
   'captureIntrinsics',
+  'roleBlindMixing',
   'isaPermutation',
   'keyBlinding',
   'dynamicSuperops',
@@ -244,6 +255,8 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     seal: base.seal,
     zeroIntrinsicCore: base.zeroIntrinsicCore,
     captureIntrinsics: base.captureIntrinsics,
+    dispatcherTopology: rest.dispatcherTopology ?? base.dispatcherTopology,
+    roleBlindMixing: base.roleBlindMixing,
     isaPermutation: base.isaPermutation,
     keyBlinding: base.keyBlinding,
     keyBlindingMode: keyBlindingMode ?? base.keyBlindingMode,
@@ -302,6 +315,12 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   }
   if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
     throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');
+  }
+  if (profile.dispatcherTopology !== 'flat' && profile.dispatcherTopology !== 'polymorphic') {
+    throw new RangeError('profile.dispatcherTopology must be "flat" or "polymorphic"');
+  }
+  if (profile.roleBlindMixing && preset !== 'hardened') {
+    throw new RangeError('profile.roleBlindMixing: true requires preset "hardened"');
   }
   if (profile.perCallDecode && !profile.keyBlinding) {
     throw new RangeError('profile.perCallDecode: true requires profile.keyBlinding: true');

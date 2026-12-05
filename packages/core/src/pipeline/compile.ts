@@ -118,6 +118,7 @@ export function compilePresetModule(
     nodeCount,
     slotPermutation: recipe.slotPermutation && profile.pi,
     engines: recipe.engines && profile.engines,
+    roleBlindMixing: profile.roleBlindMixing,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.pluginOptions === undefined
       ? {}
@@ -169,6 +170,9 @@ export function emitPresetProgram(
     seed,
     ...(profile.zeroIntrinsicCore ? { zeroIntrinsicCore: true } : {}),
     ...(profile.captureIntrinsics ? { captureIntrinsics: true } : {}),
+    ...(profile.dispatcherTopology === 'polymorphic'
+      ? { dispatcherTopology: 'polymorphic' as const }
+      : {}),
     ...(options.envBridge === true ? { envBridge: true } : {}),
     ...(options.hooks === undefined || options.hooks.length === 0
       ? {}

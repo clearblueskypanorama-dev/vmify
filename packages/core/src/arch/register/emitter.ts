@@ -10,6 +10,12 @@ import {
 } from '../../pack/blind.js';
 import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
+import { definitionOf } from '../../isa/spec.js';
+import {
+  buildDispatcher,
+  coldDispatcherPool,
+  type DispatcherTopology,
+} from './dispatcher.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { unpackHelper } from '../../runtime/codegen/unpack.js';
@@ -104,6 +110,8 @@ export interface RegisterEmitOptions {
   readonly zeroIntrinsicCore?: boolean;
   /** Capture JS semantic intrinsics through `uncurryThis` (`V2-8a`). */
   readonly captureIntrinsics?: boolean;
+  /** Per-engine dispatcher shape (`V2-8a`). */
+  readonly dispatcherTopology?: 'flat' | 'polymorphic';
   /** Integrity mismatch response (`passive` by default). */
   readonly tamper?: TamperPolicy;
   /** Seeded MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`V2-5a`). */
@@ -879,7 +887,14 @@ export function emitRegisterRuntime(
   const engineSets = features.hasEngines
     ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
     : undefined;
-  const makeCases = (logical: ReadonlySet<number>, engine?: number): readonly { tests: readonly JsExpr[]; body: readonly JsStmt[] }[] => {
+  const makeCases = (
+    logical: ReadonlySet<number>,
+    engine?: number,
+  ): readonly {
+    tests: readonly JsExpr[];
+    body: readonly JsStmt[];
+    tableEligible?: boolean;
+  }[] => {
     const entries = [...armBodies.entries()].filter(([opcode]) => logical.has(opcode));
     if (options.maps !== undefined && engine !== undefined) {
       shuffleInPlace(entries, deriveSubSeed(seed, `arm-order:${String(engine)}`));
@@ -888,7 +903,11 @@ export function emitRegisterRuntime(
       options.maps === undefined || engine === undefined
         ? opcode
         : (options.maps[engine]?.enc[opcode] ?? opcode);
-    const cases: { tests: readonly JsExpr[]; body: readonly JsStmt[] }[] = [];
+    const cases: {
+      tests: readonly JsExpr[];
+      body: readonly JsStmt[];
+      tableEligible?: boolean;
+    }[] = [];
     const merged = new Set<number>();
     if (options.mergedHandlers === true && engine !== undefined && engine <= 2) {
       const groups = selectMergeGroups(
@@ -905,7 +924,11 @@ export function emitRegisterRuntime(
     }
     for (const [opcode, body] of entries) {
       if (merged.has(opcode)) continue;
-      cases.push({ tests: [lit(labelOf(opcode))], body: [...body, breakStmt] });
+      cases.push({
+        tests: [lit(labelOf(opcode))],
+        body: [...body, breakStmt],
+        tableEligible: definitionOf(opcode)?.flow === 'next',
+      });
     }
     return cases;
   };
@@ -913,26 +936,50 @@ export function emitRegisterRuntime(
   const badOp = throwStmt(
     newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
   );
+  const polymorphic = options.dispatcherTopology === 'polymorphic';
+  const coldPool = coldDispatcherPool(seed);
+  const topologyFor = (engine: number | undefined): DispatcherTopology => {
+    if (!polymorphic) return 'flat-switch';
+    if (engine === 0) return 'flat-switch';
+    const key = engine === undefined ? 'single' : String(engine);
+    return coldPool[deriveSubSeed(seed, `dispatch:${key}`) % coldPool.length]!;
+  };
+  const dispatchHoisted: JsStmt[] = [];
+  const buildDispatch = (
+    logical: ReadonlySet<number>,
+    engine: number | undefined,
+    disc: JsExpr,
+  ): JsStmt => {
+    const topology = topologyFor(engine);
+    const scratch = topology === 'flat-switch' ? undefined : fresh();
+    const table = topology === 'next-table-hybrid' ? fresh() : undefined;
+    const handler = topology === 'next-table-hybrid' ? fresh() : undefined;
+    const built = buildDispatcher({
+      disc,
+      cases: makeCases(logical, engine),
+      defaultBody: [badOp],
+      topology,
+      ...(scratch === undefined ? {} : { scratch }),
+      ...(table === undefined ? {} : { table }),
+      ...(handler === undefined ? {} : { handler }),
+    });
+    dispatchHoisted.push(...built.hoisted);
+    return built.statement;
+  };
   const switchStmt: JsStmt =
     engineSets === undefined
-      ? {
-          kind: 'switch',
-          disc: index(id(drCode), id(drPc)),
-          cases: makeCases(used),
-          defaultBody: [badOp],
-        }
+      ? buildDispatch(used, undefined, index(id(drCode), id(drPc)))
       : {
           kind: 'switch',
           disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
           cases: [...engineSets.keys()].sort((left, right) => left - right).map((engine) => ({
             tests: [lit(engine)],
             body: [
-              {
-                kind: 'switch',
-                disc: index(id(drCode), id(drPc)),
-                cases: makeCases(engineSets.get(engine) ?? used, engine),
-                defaultBody: [badOp],
-              },
+              buildDispatch(
+                engineSets.get(engine) ?? used,
+                engine,
+                index(id(drCode), id(drPc)),
+              ),
               breakStmt,
             ],
           })),
@@ -1101,6 +1148,7 @@ export function emitRegisterRuntime(
     ...(drFiberLeft === undefined
       ? []
       : [decl(drFiberLeft, lit(fiber!.budget), 'let')]),
+    ...dispatchHoisted,
     forInf([
       tryStmt(
         [

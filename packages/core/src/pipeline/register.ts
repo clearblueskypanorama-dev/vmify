@@ -61,6 +61,8 @@ export interface RegisterPipelineOptions {
   readonly engines?: boolean;
   /** Pipeline-owned chaos canopy. */
   readonly chaos?: RegisterPipelineChaos;
+  /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
+  readonly roleBlindMixing?: boolean;
   /** Per-plugin options keyed by `FeaturePlugin.id`. */
   readonly pluginOptions?: Readonly<Record<string, unknown>>;
 }
@@ -102,7 +104,11 @@ export function runRegisterPipeline(
 ): RegisterPipelineResult {
   const seed = options.seed ?? 0;
   const nodeCount = options.nodeCount ?? recipe.nodeCount;
-  const partitioned = partitionModule(module, { seed, nodeCount });
+  const partitioned = partitionModule(module, {
+    seed,
+    nodeCount,
+    ...(options.roleBlindMixing === true ? { roleBlindMixing: true } : {}),
+  });
   const userPlugins: PipelinePlugin[] = [...(options.plugins ?? []), ...builtinPlugins(recipe)];
   const builtinChaos =
     options.chaos !== undefined && !userPlugins.some((plugin) => plugin.id === 'chaos-canopy');

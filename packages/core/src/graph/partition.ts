@@ -17,6 +17,8 @@ import type {
 export interface GraphOptions {
   readonly seed?: number;
   readonly nodeCount?: number;
+  /** Mix non-hot node engines deterministically (`V2-8a`). */
+  readonly roleBlindMixing?: boolean;
 }
 
 function fixedSlotsOf(fn: FunctionIR): Set<number> {
@@ -55,12 +57,18 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
       localByBlock.set(block.id, { node: nodeId, local });
       return { ...block, id: local };
     });
+    const isHot = blocks.some((block) => block.isHotLoop);
+    const archetypeEngine = plan.nodeArchetypes?.[nodeId] ?? 0;
+    const engineVariant =
+      options.roleBlindMixing === true && !isHot
+        ? 1 + (deriveSubSeed(seed, `role:${String(fn.id)}:${String(nodeId)}`) % 3)
+        : archetypeEngine;
     nodes.push({
       id: nodeId,
-      archetype: archetypeName(plan.nodeArchetypes?.[nodeId] ?? 0),
+      archetype: archetypeName(archetypeEngine),
       archId: 'register',
-      engineVariant: plan.nodeArchetypes?.[nodeId] ?? 0,
-      isHot: blocks.some((block) => block.isHotLoop),
+      engineVariant,
+      isHot,
       blocks: localBlocks,
       sourceBlockIds: blocks.map((block) => block.id),
       exceptions: fn.exceptions.filter((entry) =>

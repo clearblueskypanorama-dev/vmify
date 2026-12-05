@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
@@ -77,6 +78,11 @@ function emit(
     program,
   };
   const keyBlinding = keyBlindingPlugin(options).createRuntimeHooks!(options, artifact);
+  const integrityOptions = { tamper, seal: true, rolling: true };
+  const integrity = integritySealPlugin(integrityOptions).createRuntimeHooks!(
+    integrityOptions,
+    artifact,
+  );
   return emitRegisterRuntime(program, {
     runtimeFnName: '__run',
     seed: SEED,
@@ -88,7 +94,7 @@ function emit(
     stringBlinding: 'utf16',
     palette,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
-    hooks: [keyBlinding],
+    hooks: [keyBlinding, integrity],
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     tamper,

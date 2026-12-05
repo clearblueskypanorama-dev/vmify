@@ -42,7 +42,6 @@ import {
   buildFiberHelper,
   buildGlobalHelpers,
   buildHandlerHelpers,
-  buildIntegrityHelper,
   buildKeyChainHelper,
   buildMeshHelpers,
   buildNumericHelpers,
@@ -583,23 +582,6 @@ export function emitRegisterRuntime(
           ),
         ]
       : []),
-    ...(features.hasIntegrity
-      ? [
-          helperGroupFrom(
-            'integrity',
-            'runtime',
-            ['_V', '_vf'],
-            (ctx) =>
-              buildIntegrityHelper(ctx, {
-                hasChaos: features.hasChaos,
-                tamper: options.tamper ?? 'passive',
-                P,
-                ...(features.hasRolling ? { rolling: true } : {}),
-                ...(poisonGroup === undefined ? {} : { poison: poisonGroup.def }),
-              }),
-          ),
-        ]
-      : []),
   ];
   const baseSymbols = new Map<string, SymId>([
     ['_P', P],
@@ -698,18 +680,13 @@ export function emitRegisterRuntime(
     mfQ === undefined ? logical : cond(id(mfQ), index(id(mfQ), logical), logical);
   const mfBody: JsStmt[] = [
     decl(mfFn, index(id(P), id(mfId))),
-    ...(features.hasIntegrity
-      ? [
-          ifStmt(
-            bin(
-              '&&',
-              bin('!==', prop(id(mfFn), 'n'), un('void', lit(0))),
-              bin('===', index(helper('_V'), id(mfId)), lit(0)),
-            ),
-            [expr(call(helper('_vf'), [id(mfId)]))],
-          ),
-        ]
-      : []),
+    ...hooks.flatMap(
+      (hook) =>
+        hook.onFrameValidate?.(
+          { fn: mfFn, fnId: id(mfId), node: mfFn, program: P },
+          buildContext,
+        ) ?? [],
+    ),
     ...(features.hasMesh
       ? [decl(mfNode, cond(nodeList, index(nodeList, lit(0)), id(mfFn)))]
       : []),

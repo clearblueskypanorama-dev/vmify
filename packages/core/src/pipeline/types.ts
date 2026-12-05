@@ -42,6 +42,8 @@ export interface FrameInitSymbols {
   readonly fn: SymId;
   readonly fnId: JsExpr;
   readonly node: SymId;
+  /** Program table `P` (`V2-8f`). */
+  readonly program: SymId;
 }
 
 /** Dispatcher locals that change during a cross-node catch transfer (`V2-8f`). */

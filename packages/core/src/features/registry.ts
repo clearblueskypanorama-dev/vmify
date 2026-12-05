@@ -38,7 +38,13 @@ export function builtinFeaturePlugins(
     plugins.push(perCallLutPlugin({ mode: profile.keyBlindingMode, seed }));
   }
   if (profile.seal) {
-    plugins.push(integritySealPlugin({ seed, tamper: profile.tamperResponse }));
+    plugins.push(
+      integritySealPlugin({
+        tamper: profile.tamperResponse,
+        seal: true,
+        rolling: profile.rollingFetch && profile.entangledCanopy,
+      }),
+    );
     plugins.push(
       nodePoolPlugin({ seed, maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES }),
     );

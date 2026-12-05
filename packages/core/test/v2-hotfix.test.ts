@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deriveSubSeed } from '../src/mutation/seed.js';
@@ -79,13 +80,22 @@ function emit(program: VmProgram, mergedHandlers: boolean): EmittedRunner {
     program,
   };
   const keyBlinding = keyBlindingPlugin(options).createRuntimeHooks!(options, artifact);
+  const integrityOptions = {
+    tamper: 'passive' as const,
+    seal: hasSealedNode(program),
+    rolling: false,
+  };
+  const integrity = integritySealPlugin(integrityOptions).createRuntimeHooks!(
+    integrityOptions,
+    artifact,
+  );
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__v2_hotfix_run',
     seed: 1,
     stringBlinding: POLICY.mode,
     perCall: POLICY,
     mergedHandlers,
-    hooks: [keyBlinding],
+    hooks: [keyBlinding, integrity],
   });
   const factory = new Function(`${code}\nreturn __v2_hotfix_run;`) as () => EmittedRunner;
   return factory();

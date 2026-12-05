@@ -9,8 +9,10 @@ import { Op } from '../src/isa/spec.js';
 import type { ModuleIR } from '../src/ir/types.js';
 import { packProgram } from '../src/pack/index.js';
 import { chaosCanopyPlugin } from '../src/features/chaos-canopy/index.js';
+import { integritySealPlugin } from '../src/features/integrity-seal/index.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
+import type { BundleArtifact, RuntimeHooks } from '../src/pipeline/types.js';
 import { computeDigestChain } from '../src/runtime/integrity.js';
 import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from '../src/runtime/pool.js';
 import { runOracle } from '../src/ir/oracle.js';
@@ -83,6 +85,21 @@ function withIntegrity(program: VmProgram): VmProgram {
   };
 }
 
+function integrityHooks(
+  program: VmProgram,
+  tamper: 'passive' | 'degrade' | 'trap' = 'passive',
+  rolling = false,
+): RuntimeHooks {
+  const options = { tamper, seal: true, rolling };
+  const artifact: BundleArtifact = {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  };
+  return integritySealPlugin(options).createRuntimeHooks!(options, artifact);
+}
+
 function sandbox(): Record<string, unknown> {
   const box = Object.create(globalThis) as Record<string, unknown>;
   box.out = undefined;
@@ -115,12 +132,14 @@ function emit(
   maps: ReturnType<typeof buildEngineMaps>,
   extra: Record<string, unknown> = {},
 ): string {
+  const tamper = (extra.tamper as 'passive' | 'degrade' | 'trap' | undefined) ?? 'passive';
   return emitRegisterRuntime(sealed, {
     runtimeFnName: '__run',
     analysis,
     maps,
     seed: SEED,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+    hooks: [integrityHooks(sealed, tamper)],
     ...extra,
   });
 }
@@ -200,6 +219,7 @@ describe('register integrity, seal and node pool (V2-4d-2)', () => {
       runtimeFnName: '__run',
       analysis: analyzeProgram(program),
       maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+      hooks: [integrityHooks(sealed)],
     });
     expect(await runtimeOf(source)(0, [])).toBe(thrown);
   });

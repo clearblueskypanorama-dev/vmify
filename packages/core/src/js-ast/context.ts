@@ -232,9 +232,9 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
     ): TExports {
       const done = built.get(def.id);
       if (done !== undefined) {
-        if (done.def !== def) {
-          throw new RangeError(`helper ${def.id} registered twice`);
-        }
+        // Vertical plugins may declare the same shared group (for example the
+        // key chain used by integrity and node-pool). The first declaration
+        // builds it; later declarations reuse its exports.
         return done.exports as TExports;
       }
       if (building.has(def.id)) {

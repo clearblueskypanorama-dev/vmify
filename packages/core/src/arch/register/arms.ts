@@ -405,6 +405,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
   }
   if (env.features.hasChaos) {
     const chaos = new ArmBuilder(env);
+    chaos.push(...(env.leaseBarrier?.() ?? []));
     const functionExpr = prop(id(env.f), 'fn');
     const nodeAt = (indexExpr: JsExpr): JsExpr =>
       index(prop(functionExpr, 'n'), indexExpr);

@@ -5,8 +5,9 @@ import { instructionSize } from './spec.js';
 
 /**
  * Rewrites every logical opcode word to the physical id for the owning node's
- * engine. Operands, jump targets and block offsets are untouched, so control
- * flow and digests keep the same shape.
+ * engine and reorders each instruction's operand words to its operand
+ * permutation (`V2-8b-1`). Instruction sizes and `T` operand values are
+ * unchanged, so control flow and digests keep the same shape.
  *
  * Call this only after selective merge/relocation and validation: later
  * scanners (`validateProgram`, `collectUsedOpcodes`) assume logical ids.
@@ -30,7 +31,8 @@ function remapFunction(
   if (fn.nodes !== undefined && fn.nodes.length > 0) {
     const nodes = fn.nodes.map((node) => {
       const engine = node.engine ?? fn.engine ?? 0;
-      return { ...node, code: remapCode(node.code, encFor(maps, engine), superops) };
+      const map = mapFor(maps, engine);
+      return { ...node, code: remapCode(node.code, map, superops) };
     });
     const withDigests = nodes.some((node) => node.digest !== undefined)
       ? attachDigests(nodes, fn.chaos)
@@ -44,28 +46,35 @@ function remapFunction(
   }
   return {
     ...fn,
-    code: remapCode(fn.code, encFor(maps, fn.engine ?? 0), superops),
+    code: remapCode(fn.code, mapFor(maps, fn.engine ?? 0), superops),
     physical: true,
   };
 }
 
-function encFor(maps: readonly EngineMaps[], engine: number): readonly number[] {
+function mapFor(maps: readonly EngineMaps[], engine: number): EngineMaps {
   const map = maps[engine];
   if (map === undefined) throw new RangeError(`No ISA map for engine ${String(engine)}`);
-  return map.enc;
+  return map;
 }
 
 function remapCode(
   code: Uint16Array,
-  enc: readonly number[],
+  map: EngineMaps,
   superops: VmProgram['superops'],
 ): Uint16Array {
-  const remapped = new Uint16Array(code);
+  const remapped = new Uint16Array(code.length);
   let pc = 0;
-  while (pc < remapped.length) {
-    const logical = remapped[pc]!;
-    remapped[pc] = enc[logical] ?? logical;
-    pc += instructionSize(logical, superops);
+  while (pc < code.length) {
+    const logical = code[pc]!;
+    const size = instructionSize(logical, superops);
+    const perm = map.operandPerm[logical];
+    remapped[pc] = map.enc[logical] ?? logical;
+    for (let index = 0; index < size - 1; index++) {
+      const slot = perm?.[index];
+      const word = slot === undefined || slot >= size - 1 ? index : slot;
+      remapped[pc + 1 + word] = code[pc + 1 + index]!;
+    }
+    pc += size;
   }
   return remapped;
 }

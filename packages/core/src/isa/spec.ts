@@ -150,6 +150,60 @@ export function definitionOf(op: number): OpDefinition | undefined {
   return BY_ID.get(op);
 }
 
+/**
+ * Opcodes that may share one merged handler (`V2-5a`). Lives next to the table
+ * so `isa/` never has to import `arch/register/` for the merge policy.
+ */
+export const MERGEABLE: ReadonlySet<number> = new Set([
+  // W,R,R (4 words)
+  Op.ADD_I32,
+  Op.SUB_I32,
+  Op.MUL_I32,
+  Op.IMUL32,
+  Op.BIT_AND,
+  Op.BIT_OR,
+  Op.BIT_XOR,
+  Op.SHL,
+  Op.SHR,
+  Op.USHR,
+  Op.LT,
+  Op.LTE,
+  Op.GT,
+  Op.GTE,
+  Op.SEQ,
+  Op.ADD_ANY,
+  Op.SUB_ANY,
+  Op.MUL_ANY,
+  Op.DIV_ANY,
+  Op.MOD_ANY,
+  Op.POW_ANY,
+  Op.EQ,
+  Op.NEQ,
+  Op.SNEQ,
+  Op.IN,
+  // W,R (3 words)
+  Op.MOV,
+  Op.NEG,
+  Op.POS,
+  Op.NOT,
+  Op.BIT_NOT,
+  Op.CELL_NEW,
+  // W,C (3 words)
+  Op.CONST,
+  Op.LOAD_GLOBAL,
+  Op.TYPEOF_GLOBAL,
+  // W (2 words)
+  Op.LOAD_UNINIT,
+  Op.GET_THIS,
+  Op.OBJ_NEW,
+]);
+
+/** Merge signature of an opcode, or `undefined` when it cannot share a handler. */
+export function mergeSignatureOf(op: number): string | undefined {
+  if (!MERGEABLE.has(op)) return undefined;
+  return definitionOf(op)?.operands.join(',');
+}
+
 export function opcodeName(op: number): string {
   const entry = Object.entries(OPS).find(([, definition]) => definition.id === op);
   return entry === undefined ? `op:${String(op)}` : entry[0];

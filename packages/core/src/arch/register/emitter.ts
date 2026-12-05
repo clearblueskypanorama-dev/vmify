@@ -75,6 +75,7 @@ import type { RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
 import { wrapInt32Mba, type Int32Op, type MbaOptions } from './mba.js';
 import { buildMergedArm, selectMergeGroups } from './merge.js';
+import { applyOperandOffsets } from './operand-words.js';
 
 /**
  * Register runtime emitter (`V2-4a`).
@@ -880,10 +881,25 @@ export function emitRegisterRuntime(
     nodeBeforeSwitch,
     nodeAfterSwitch,
   };
-  const armBodies = new Map<number, readonly JsStmt[]>([
+  // Operand permutation is engine independent (`V2-8b-1`), so one table entry
+  // decides the physical word slot for every opcode.
+  const operandPerm = options.maps?.[0]?.operandPerm;
+  const permutes = operandPerm !== undefined && operandPerm.some((slots) => slots.length > 0);
+  const rewrite = (body: readonly JsStmt[], opcode: number): readonly JsStmt[] => {
+    if (!permutes) return body;
+    const perm = operandPerm?.[opcode];
+    return applyOperandOffsets(body, armEnv.c, armEnv.pc, (word) => {
+      const slot = perm?.[word - 1];
+      return slot === undefined ? word : 1 + slot;
+    });
+  };
+  const arms: (readonly [number, readonly JsStmt[]])[] = [
     ...buildNativeArmMap(armEnv),
     ...buildNativeSuperopArms(program.superops, used, armEnv),
-  ]);
+  ];
+  const armBodies = new Map<number, readonly JsStmt[]>(
+    arms.map(([opcode, body]): [number, readonly JsStmt[]] => [opcode, rewrite(body, opcode)]),
+  );
   const engineSets = features.hasEngines
     ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
     : undefined;
@@ -917,7 +933,10 @@ export function emitRegisterRuntime(
       for (const group of groups) {
         cases.push({
           tests: group.map((opcode) => lit(labelOf(opcode))),
-          body: [...buildMergedArm(group, armEnv, labelOf), breakStmt],
+          body: [
+            ...rewrite(buildMergedArm(group, armEnv, labelOf), group[0]!),
+            breakStmt,
+          ],
         });
         for (const opcode of group) merged.add(opcode);
       }

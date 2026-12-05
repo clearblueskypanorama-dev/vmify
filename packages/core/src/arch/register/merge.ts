@@ -1,4 +1,4 @@
-import { Op, definitionOf } from '../../isa/spec.js';
+import { MERGEABLE, Op, definitionOf } from '../../isa/spec.js';
 import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
 import { createSeededPrng } from '../../mutation/prng.js';
@@ -12,50 +12,6 @@ import type { NativeArmEnvironment } from './arms.js';
  * physical opcode once and selects the expression, so operand decode and `pc`
  * advance stay shared while every case label remains unique.
  */
-
-const MERGEABLE: ReadonlySet<number> = new Set([
-  // W,R,R (4 words)
-  Op.ADD_I32,
-  Op.SUB_I32,
-  Op.MUL_I32,
-  Op.IMUL32,
-  Op.BIT_AND,
-  Op.BIT_OR,
-  Op.BIT_XOR,
-  Op.SHL,
-  Op.SHR,
-  Op.USHR,
-  Op.LT,
-  Op.LTE,
-  Op.GT,
-  Op.GTE,
-  Op.SEQ,
-  Op.ADD_ANY,
-  Op.SUB_ANY,
-  Op.MUL_ANY,
-  Op.DIV_ANY,
-  Op.MOD_ANY,
-  Op.POW_ANY,
-  Op.EQ,
-  Op.NEQ,
-  Op.SNEQ,
-  Op.IN,
-  // W,R (3 words)
-  Op.MOV,
-  Op.NEG,
-  Op.POS,
-  Op.NOT,
-  Op.BIT_NOT,
-  Op.CELL_NEW,
-  // W,C (3 words)
-  Op.CONST,
-  Op.LOAD_GLOBAL,
-  Op.TYPEOF_GLOBAL,
-  // W (2 words)
-  Op.LOAD_UNINIT,
-  Op.GET_THIS,
-  Op.OBJ_NEW,
-]);
 
 /** Deterministically groups same-signature cold ops into 2–3 label blocks. */
 export function selectMergeGroups(

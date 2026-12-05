@@ -41,6 +41,8 @@ export interface MeshProfile {
   /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
   readonly roleBlindMixing: boolean;
   readonly isaPermutation: boolean;
+  /** Per-opcode operand word permutation (`V2-8b-1`); engine independent. */
+  readonly operandPermutation: boolean;
   readonly keyBlinding: boolean;
   readonly keyBlindingMode: StringBlindingMode;
   readonly chaos: MeshChaosProfile;
@@ -105,6 +107,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dispatcherTopology: 'flat',
     roleBlindMixing: false,
     isaPermutation: false,
+    operandPermutation: false,
     keyBlinding: false,
     keyBlindingMode: 'utf16',
     chaos: {
@@ -137,6 +140,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dispatcherTopology: 'flat',
     roleBlindMixing: false,
     isaPermutation: true,
+    operandPermutation: false,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
     chaos: {
@@ -169,6 +173,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     dispatcherTopology: 'polymorphic',
     roleBlindMixing: true,
     isaPermutation: true,
+    operandPermutation: true,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
     chaos: {
@@ -202,6 +207,7 @@ const BOOLEAN_FIELDS = [
   'captureIntrinsics',
   'roleBlindMixing',
   'isaPermutation',
+  'operandPermutation',
   'keyBlinding',
   'dynamicSuperops',
   'handlerMba',
@@ -258,6 +264,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     dispatcherTopology: rest.dispatcherTopology ?? base.dispatcherTopology,
     roleBlindMixing: base.roleBlindMixing,
     isaPermutation: base.isaPermutation,
+    operandPermutation: base.operandPermutation,
     keyBlinding: base.keyBlinding,
     keyBlindingMode: keyBlindingMode ?? base.keyBlindingMode,
     dynamicSuperops: base.dynamicSuperops,
@@ -313,6 +320,11 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   if (profile.isaPermutation && !profile.engines) {
     throw new RangeError('profile.isaPermutation: true requires profile.engines: true');
   }
+  if (profile.operandPermutation && !profile.isaPermutation) {
+    throw new RangeError(
+      'profile.operandPermutation: true requires profile.isaPermutation: true',
+    );
+  }
   if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
     throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');
   }
@@ -325,9 +337,12 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   if (profile.perCallDecode && !profile.keyBlinding) {
     throw new RangeError('profile.perCallDecode: true requires profile.keyBlinding: true');
   }
-  if ((profile.handlerMba || profile.mergedHandlers) && preset !== 'hardened') {
+  if (
+    (profile.handlerMba || profile.mergedHandlers || profile.operandPermutation) &&
+    preset !== 'hardened'
+  ) {
     throw new RangeError(
-      'profile.handlerMba/mergedHandlers: true requires preset "hardened"',
+      'profile.handlerMba/mergedHandlers/operandPermutation: true requires preset "hardened"',
     );
   }
   if (

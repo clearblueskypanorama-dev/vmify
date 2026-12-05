@@ -22,7 +22,10 @@ const built = compilePresetProgram(HOT_SOURCE, 'hardened', 1, {
   profile,
   dynamicSuperops: profile.dynamicSuperops,
 });
-const maps = isa.buildEngineMaps(1);
+const maps = isa.buildEngineMaps(1, {
+  operandPermutation: profile.operandPermutation,
+  mergedHandlers: profile.mergedHandlers,
+});
 const physical = isa.remapProgramOpcodes(built.program, maps);
 const sealed = profile.seal ? runtime.sealProgramNodes(physical) : physical;
 const entropy = measurePayloadEntropy(sealed, 1);

@@ -154,7 +154,12 @@ export function emitPresetProgram(
   const packaging = options.packaging ?? 'literal';
   const stringBlinding = profile.keyBlinding ? profile.keyBlindingMode : undefined;
   const analysis = profile.isaPermutation ? analyzeProgram(program) : undefined;
-  const maps = profile.isaPermutation ? buildEngineMaps(seed) : undefined;
+  const maps = profile.isaPermutation
+    ? buildEngineMaps(seed, {
+        operandPermutation: profile.operandPermutation,
+        mergedHandlers: profile.mergedHandlers,
+      })
+    : undefined;
   const physical = maps === undefined ? program : remapProgramOpcodes(program, maps);
   const sealed = profile.seal ? sealProgramNodes(physical) : physical;
   const packed =

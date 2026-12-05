@@ -116,6 +116,18 @@ describe('MeshProfile validation (M3.0)', () => {
     expect(MESH_PROFILES.balanced.mergedHandlers).toBe(false);
   });
 
+  it('enables engine-independent operand permutation only for hardened', () => {
+    expect(MESH_PROFILES.fast.operandPermutation).toBe(false);
+    expect(MESH_PROFILES.balanced.operandPermutation).toBe(false);
+    expect(MESH_PROFILES.hardened.operandPermutation).toBe(true);
+    expect(() =>
+      resolveMeshProfile('balanced', { operandPermutation: true }),
+    ).toThrow(/preset "hardened"/);
+    expect(() =>
+      resolveMeshProfile('hardened', { operandPermutation: true, isaPermutation: false }),
+    ).toThrow(/operandPermutation: true requires profile.isaPermutation/);
+  });
+
   it('enables dynamic superops for balanced and hardened but not fast', () => {
     expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);

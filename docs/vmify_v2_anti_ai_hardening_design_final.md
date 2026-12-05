@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-1` 완료 상태 (HEAD `d954027`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-2` 완료 상태 (HEAD `8a1ea2f`)
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -15,7 +15,7 @@
 | `V2-8a-2` | 문자 팔레트 `_A`, `_bs`/`_ck` 팔레트 디코드, 시맨틱 캡처 | 완료 `a684ea4` |
 | `V2-8a-3` | 디스패처 토폴로지 4종, 콜드 엔진 시드 선택, `roleBlindMixing` | 완료 `ef188f1` |
 | `V2-8b-1` | 엔진 독립 오퍼랜드 순열 | 완료 `d954027` |
-| `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 설계 확정, 미구현 |
+| `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
 | `V2-8b-3` | 온도 기반 파티셔닝 + 다중 핫 엔진 + `_d0.._d3` | 설계 확정, 미구현 |
 | `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, 미구현 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
@@ -447,26 +447,36 @@ const wordOffset = (op: number, logicalIndex: number): number =>
 ### 9.1 범위
 
 * `COLD_SUPEROP_BASE = 136`, `MAX_COLD_SUPEROPS = 8`, 전체 슈퍼오퍼 대역 `128..143`.
-* 1차 템플릿 3~4종, 모두 `flow: 'next'` 비분기:
-  * `LOAD_GLOBAL_PROP` `['W','C','C']`
-  * `GET_PROP_CONST` `['W','R','C']`
-  * `CONST_ADD_I32` `['W','R','C']` (`CONST_ADD_ANY` 금지: JS `+` 의미 혼입 방지)
-* 분기 결합(`CONST_EQ_JMP` 등)은 `Assembler.dynamicSuperop`의 label fixup 미지원 때문에 제외한다.
+* 1차 템플릿 3종, 모두 `flow: 'next'` 비분기. id는 고정이다.
+  * `load-global-prop` (136) `['W','C','C']`
+  * `get-prop-const` (137) `['W','R','C']`
+  * `const-add-i32` (138) `['W','R','C']` (`CONST_ADD_ANY` 금지: JS `+` 의미 혼입 방지)
+* `139..143`은 예약. 분기 결합(`CONST_EQ_JMP` 등)은 `Assembler.dynamicSuperop`의 label fixup 미지원 때문에 제외한다.
 
-### 9.2 구현 인프라
+### 9.2 표현과 매칭
 
-* `isDynamicSuperopId`/`dynamicSuperopSpec`의 범위를 `128..143`으로 확장하거나 `superopSpec`으로 일반화한다.
-* `instructionSize(op, superops)`는 이미 `op >= 128`을 spec으로 처리한다.
-* `collectUsedOpcodes`/`buildNativeSuperopArms`는 id 범위를 가정하지 않으므로 그대로 동작한다.
-* `compiler.ts`에서 콜드 스팬의 `'C'` 인자를 `Assembler.constantIndex`로 노드 로컬 const 인덱스에 인터닝한다.
-* `buildSuperopArm.read`는 `'C'`일 때 `env.readConst(word(arg))`로 분기한다.
-* `wordOffset` 3곳(일반/병합/슈퍼오퍼)을 적용한다.
+* `DynamicSuperopSpec`에 `template?: ColdSuperopTemplate`을 추가한다. 콜드 스펙의 `steps`는 실행용이 아니라 **효과 기술용**이며, `checkDefiniteAssignment`가 이 스텝으로 슬롯 쓰기를 추적한다. 핫 슈퍼오퍼는 기존 `steps` 재생을 유지한다.
+* `isSuperopId`가 `128..143`을 인식하고 `dynamicSuperopSpec`이 이를 사용한다. `instructionSize`/`registerDefinitionOf`/`collectUsedOpcodes`는 id 범위를 가정하지 않는다.
+* 매처는 `block.isHotLoop !== true`이고 `coldSuperops`가 켜진 경우에만 동작한다.
+  * `CONST` + `GET_PROP`/`ADD_I32`: CONST가 소비자 바로 앞, CONST 슬롯의 함수 전역 읽기 횟수 1, 슬롯 피연산자가 CONST 슬롯과 다름.
+  * `LOAD_GLOBAL` + `CONST` + `GET_PROP`: 두 임시 슬롯 모두 읽기 1, `LOAD_GLOBAL` dst와 CONST dst가 다름.
+  * 소비자 위치에서 static fusion이 시작되면 콜드 매칭을 건너뛴다(`shadowsStaticFusion`).
+  * 소비한 구간은 `trackConst`로 `constNums` 상태를 갱신해 후속 static fusion이 오염되지 않게 한다.
+* 매칭된 템플릿만 `plan.superops`에 고정 id로 들어간다.
 
-### 9.3 packed
+### 9.3 `'C'` 인터닝과 아암
 
-* 생성 런타임은 build-time 아암을 사용하므로 wire에 superop spec 테이블이 필요 없다.
-* `unpackProgram`은 `superops`를 복원하지 않는다. `pack.test.ts`의 `toEqual(program)`은 cold superop 픽스처에서 `superops`를 제외 비교하고, `validateProgram`에는 `{ superops }`를 전달한다.
-* `pack.test.ts`의 기본 recipe는 `dynamicSuperops: false`이므로 cold superop 전용 픽스처를 별도로 둔다.
+* `emitSpan`의 콜드 분기가 `module.constants[constIdx]`를 `Assembler.constantIndex`(public)로 노드 const 풀에 인터닝한다.
+* `LOAD_GLOBAL` 이름 상수가 문자열이 아니면 콜드 융합을 포기하고 원본 3개 op를 그대로 방출한다.
+* `buildSuperopArm`은 `spec.template`이 있으면 `buildColdSuperopArm`으로 분기한다. `'C'`는 `env.readConst(c[pc + k])`, `get-prop`은 GET_PROP 아암과 동일한 null 검사·`TypeError` 문구를 쓴다.
+* 오퍼랜드 오프셋은 b-1의 `applyOperandOffsets`가 슈퍼오퍼 아암에도 적용되지만 현재 `128..143`은 항등 순열이다.
+
+### 9.4 게이트와 packed
+
+* `MeshProfile.coldSuperops`(fast/balanced `false`, hardened `true`) → `runRegisterPipeline({ coldSuperops })` → `RegisterCompileOptions`. `PipelineRecipe`는 바꾸지 않는다. `balanced`는 `dynamicSuperops`가 켜져 있어도 콜드 융합이 꺼져 바이트 동결이 유지된다.
+* `coldSuperops`는 `dynamicSuperops`를 요구한다.
+* 생성 런타임은 build-time 아암을 쓰므로 wire에 superop spec 테이블이 필요 없다. `unpackProgram`은 `superops`를 복원하지 않지만 packed 실행에는 영향이 없다.
+* `pack.test.ts`의 `toEqual(program)` 비교에 콜드 슈퍼오퍼 픽스처가 생기면 `superops`를 제외하고, `validateProgram`에는 `{ superops }`를 전달한다.
 
 ---
 
@@ -729,12 +739,12 @@ const _im = (a, b) => {
 
 ### b-2
 
-- [ ] `isa/dynamic-superops.ts` `128..143` 확장
-- [ ] `isa/validate.ts`/`arch/register/spec.ts` spec 조회 일반화
-- [ ] `arch/register/peephole.ts` 콜드 템플릿 3~4종
-- [ ] `arch/register/compiler.ts` `'C'` 상수 인터닝
-- [ ] `arch/register/arms.ts` `readConst` 분기/`wordOffset`
-- [ ] `pack.test.ts` cold superop 픽스처
+- [x] `isa/dynamic-superops.ts` `128..143` 확장, `template` 필드·고정 id·효과 스텝
+- [x] `arch/register/peephole.ts` 3종 콜드 매처(단일 사용·인접·핫 제외·static 우선)
+- [x] `arch/register/compiler.ts` `'C'` 상수 인터닝, 비문자열 이름 폴백
+- [x] `arch/register/arms.ts` `buildColdSuperopArm`/`readConst`
+- [x] `mesh/profile.ts` `coldSuperops` 게이트, `pipeline/register.ts`·`compile.ts` 플러밍
+- [x] `cold-superops.test.ts` 단위·차분·packed 검증
 
 ### b-3
 

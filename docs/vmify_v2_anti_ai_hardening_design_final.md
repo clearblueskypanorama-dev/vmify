@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 상태 (HEAD `677754a`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1` 완료 상태 (HEAD `342541e`)
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -18,7 +18,7 @@
 | `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
 | `V2-8b-3a` | 온도 기반 파티셔닝 + 다중 핫 엔진 + 카모플라주 스필오버 | 완료 `e7409ed` |
 | `V2-8b-3b` | `_d0.._d{N-1}` 노드 슬라이스 디스패처 + 적응형 엔진 풀 | 완료 `677754a` |
-| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, 미구현 |
+| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, c-1 완료 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
 | `V2-8f` | `features/*` 수직 플러그인화 | 예약 |
@@ -195,7 +195,7 @@
 
 ### 6.1 버전
 
-* `WIRE_VERSION = 6`. 구 Wire 호환은 폐기한다(`ADR-0009`).
+* `WIRE_VERSION = 6`. 구 Wire 호환은 폐기한다(`ADR-0009`). `c-1`에서 적용했다.
 
 ### 6.2 상수 태그
 
@@ -298,7 +298,8 @@ f.dk     = (H_full_live ^ fn.rk) >>> 0
   * `perCallDecode: true`이면 기존 `_ck` 프레임 LUT 경로를 사용한다.
 * **`H_ch`를 문자열 디코드에 섞지 않는다.** `H_full`이 `dk_0`/`perCall`을 오염시키는 단일 경로다.
 * `n.kc`는 런타임 전용이며 wire/해시 입력에서 제외한다.
-* packed 경로의 팔레트/레코드 상주는 `V2-8c`의 `TAG_PALETTE_STRING`/`_u` 작업을 선행 조건으로 한다.
+* packed 경로의 팔레트/레코드 상주는 `V2-8c`의 `TAG_PALETTE_STRING`/`_u` 작업을 선행 조건으로 한다. `c-1`에서 packed 팔레트 레코드와 `constRecord` 게이트를 적용했다.
+* `c-1` 구현 범위는 packed `TAG_PALETTE_STRING`와 게이트다. literal `n.k[i] = { z:1, m, b }` 레코드와 `n.kc` 메모이제이션은 `readConst`/`perCall`를 함께 바꾸는 `c-3`에서 결합한다.
 
 ### 7.4 상수 fold 범위
 
@@ -683,6 +684,7 @@ const _im = (a, b) => {
 * 실패 출력은 파일로 저장하고, 실패한 파일만 지정해 재실행한다. 같은 명령을 반복하지 않는다.
 * 전체 실행이 꼭 필요하면 `vitest run --maxWorkers=1`, 그래도 OOM이면 디렉터리/패키지 단위로 나눈다.
 * `fast`/`balanced` 출력은 b~d 동안 바이트 동일을 유지한다. `hardened`만 의도적으로 변경하고 골든을 재고정한다.
+* 예외: `V2-8c`의 Wire v6 범프는 모든 packed 직렬화 첫 바이트를 바꾼다. `fast`/`balanced`의 **직렬화 payload는 버전 바이트 이후 동일**하지만, base64/XOR/LZSS를 거친 최종 packed 번들은 그 1바이트 때문에 달라진다. literal 출력은 완전히 동일하다.
 
 ### 14.2 마일스톤별 게이트
 
@@ -784,8 +786,14 @@ const _im = (a, b) => {
 
 ### c
 
-- [ ] `pack/wire.ts` v6, `TAG_PALETTE_STRING`, `NODE_FLAG_*`, `FLAG_ROOT_KEY`/`FLAG_EXPECTED_HASH`
-- [ ] `runtime/codec/unpack.ts` packed palette/constRecord
+**c-1 (완료)**
+
+- [x] `pack/wire.ts` v6, `TAG_PALETTE_STRING`, `NODE_FLAG_*`, 플래그 상수 정의 (`fn.rk`/`fn.eh` 필드 방출은 c-3)
+- [x] `runtime/codec/unpack.ts` packed palette/constRecord, `pack/serialize.ts` tag 10, `mesh/profile.ts` `constRecord` 게이트
+- [x] `pack`/`wire-vector`/`chaos-wire`/`mesh-profile`/`zero-intrinsic`/size-gate 검증, fast/balanced literal 동결
+
+**c-2/c-3 (남음)**
+
 - [ ] `mesh/chaos.ts` 2-레인 `(outRoute32, outKey32)`
 - [ ] `isa/remap.ts` rolling mask
 - [ ] `runtime/pool.ts` `K` 캐시/`H` 공유 모듈

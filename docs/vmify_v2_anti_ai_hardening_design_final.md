@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3a` 완료 상태 (HEAD `e7409ed`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 상태 (HEAD `677754a`)
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -17,7 +17,7 @@
 | `V2-8b-1` | 엔진 독립 오퍼랜드 순열 | 완료 `d954027` |
 | `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
 | `V2-8b-3a` | 온도 기반 파티셔닝 + 다중 핫 엔진 + 카모플라주 스필오버 | 완료 `e7409ed` |
-| `V2-8b-3b` | `_d0.._d3` 노드 슬라이스 디스패처 | 설계 확정, 미구현 |
+| `V2-8b-3b` | `_d0.._d{N-1}` 노드 슬라이스 디스패처 + 적응형 엔진 풀 | 완료 `677754a` |
 | `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, 미구현 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
@@ -481,7 +481,7 @@ const wordOffset = (op: number, logicalIndex: number): number =>
 
 ---
 
-## 10. V2-8b-3 — 온도 기반 파티셔닝 + 다중 핫 엔진 + `_d0.._d3`
+## 10. V2-8b-3 — 온도 기반 파티셔닝 + 다중 핫 엔진 + `_d0.._d{N-1}`
 
 ### 10.1 `planThermalFunction` (`V2-8b-3a`)
 
@@ -496,19 +496,35 @@ const wordOffset = (op: number, logicalIndex: number): number =>
 * 게이트: `MeshProfile.thermalPartition`(fast/balanced `false`, hardened `true`) → `runRegisterPipeline({ thermalPartition })` → `partitionModule`. `balanced`는 바이트 동결.
 * V8 측정(hardened, seed 1, 20k iter, 5 rounds): `k-int-hash` 39.0 → 20.7 ns/op, `k-array-scan` 32.7 → 24.7 ns/op. 스필오버 캡을 0으로 낮출 필요가 없었다.
 
-### 10.2 엔진 디스패처 분리 — `_d0.._d3` (`V2-8b-3b`, 미구현)
+### 10.2 엔진 디스패처 분리 — `_d0.._d{N-1}` (`V2-8b-3b`)
 
-* 단일 `_dr` 안에 4개 엔진 루프를 인라인하지 않고 `_d0.._d3` 노드 슬라이스 함수로 분리한다.
-* `_dk`는 내부에 `for(;;)`/fiber `while`과 `switch`를 소유하고, **노드 슬라이스 진입 단위**로 호출된다. 명령어 단위 함수 호출 금지.
-* 동일 엔진 `CALL*`/`RET`는 `_dk` 내부에서 프레임 push/pop으로 처리한다.
-* `_dr` 복귀 조건 5가지:
-  1. 타 엔진 노드 전이(`nextFrame.en !== k`)
-  2. 최상위 프레임 반환(`fs.length === 0`)
-  3. `AWAIT`/비동기 홉 중단
-  4. 미포착 또는 타 엔진 핸들러 예외
-  5. 파이버 슬라이스 예산 소진(`left <= 0`)
-* hot node를 가진 엔진은 디스패치 토폴로지를 `flat-switch`로 고정한다.
-* Tier 2 슬롯 마스크 인터셉터는 `isHot` 노드를 보유한 엔진에서 제외한다.
+* 단일 `_dr` 안에 엔진 루프를 인라인하지 않고 `engineSets`에서 얻은 실제 엔진마다 `_d<engine>` 노드 슬라이스 함수를 만든다. 엔진 수는 4로 고정하지 않는다.
+* `_dk`는 내부에 `for(;;)`와 `switch`를 소유하고, **노드 슬라이스 진입 단위**로 호출된다. 명령어 단위 함수 호출은 없다.
+* `_dk`는 `_dr`의 클로저로 `fs`/`frame`/`code`/`consts`/`slots`/`this`/`pc`/`fiberLeft`/`counters`를 공유한다. frame 상태를 함수 경계마다 복사하지 않는다.
+* 동일 엔진 `CALL*`/`RET`는 `_dk` 내부에서 프레임 push/pop 후 루프를 계속한다. 팔 내부의 디스패치 재시작은 split 모드에서 `continue`로 방출되고, 루프 상단의 엔진 검사가 전이 여부를 판정한다.
+* `_d<engine>` 복귀 조건 5가지:
+  1. 타 엔진 노드 전이(`f.en !== k`): 루프 상단 검사 후 `return 1`
+  2. 최상위 프레임 반환: `{k:0,v}` / async root `{k:1}` 객체 반환
+  3. `AWAIT`/비동기 홉 중단: `{k:2,r}` 객체 반환
+  4. 미포착 또는 타 엔진 핸들러 예외: `_dk`에서 throw → `_dr`의 단일 `handlerSearch`
+  5. 파이버 슬라이스 예산 소진(`left <= 0`): `MESH_JUMP`/`CHAOS_JUMP`의 `fiberSlice`가 `return 2` → `_dr`이 handler-aware `_fs`로 재충전
+* `_dr`은 `switch (f.en|0)`로 해당 `_dk`를 호출하고, 숫자 `1`은 재디스패치, `2`는 fiber 재충전, 객체는 완료로 전달한다. `engineSets`에 없는 엔진은 기존과 같이 `Bad engine`으로 거부한다.
+* hot node를 가진 엔진은 `selectDispatcherTopology`에서 `flat-switch`로 고정한다. `hotEngines`는 `runRegisterPipeline`이 그래프의 `isHot` 노드에서 계산해 `CompiledPresetModule`→emitter로 전달한다.
+* 게이트: `thermalPartition`이 true이고 hot 엔진이 하나 이상이며 실제 엔진이 2개 이상일 때만 split한다. fast/balanced는 기존 AST 경로를 그대로 타서 바이트가 동일하다.
+* Tier 2 슬롯 마스크 인터셉터는 아직 구현 전이다. `hotEngines`가 emitter까지 전달되므로 §12에서 hot 엔진 제외 조건을 바로 사용할 수 있다.
+
+### 10.3 적응형 엔진 풀 (`V2-8b-3b`)
+
+* `MeshProfile.maxEngines`를 추가한다. `fast`는 1, `balanced`는 4로 고정하고, `hardened`는 기본 6이며 사용자 override를 1..16으로 제한한다. `fast`/`balanced`의 `maxEngines` 변경은 거부한다.
+* hardened는 모듈의 메쉬 노드 수 `M`과 hot 컴포넌트 수 `H`로 실제 엔진 수를 정한다.
+  * `M <= 1`이면 1.
+  * `maxByDensity = max(2, floor(M/2))`, `upper = min(maxEngines, maxByDensity)`.
+  * `lower = min(upper, max(2, min(H, upper)))`로 hot 컴포넌트가 우선 전용 엔진을 받게 한다.
+  * `count = lower + prng('engines:count').nextInt(upper - lower + 1)`.
+* `isa/maps.ts`의 `buildEngineMaps`는 `engineCount`를 받아 0..N-1 맵을 만든다. `compilePresetModule`이 실제 `engineCount`를 구해 파티셔닝과 remap에 같은 값을 쓴다.
+* `graph/partition.ts`의 role-blind 혼합은 `engineCount` 범위로 제한한다.
+* **`CALL_DIRECT` 친화도**: hot 노드에서 직접 호출하는 함수의 엔트리 노드는 호출자와 같은 엔진을 우선 배정한다. 엔트리 노드가 hot이면 multi-hot 분리를 위해 건드리지 않는다.
+* V8 측정(hardened, seed 1, 20k iter, 5 rounds): `k-int-hash` 14.5 ns/op, `k-array-scan` 18.6 ns/op. b-3a(20.7/24.7)보다 개선됐고, fast/balanced 바이트 해시는 HEAD와 동일하다.
 
 ---
 
@@ -675,7 +691,7 @@ const _im = (a, b) => {
 | b-1 | `isa-maps.test.ts`, `register-isa` 확장, `size-gate`, `preset-mesh` |
 | b-2 | `pack` 콜드 superop 픽스처, `register-emitter` 슈퍼오퍼, `differential` |
 | b-3a | `thermal-partition.test.ts`, `standalone` `ns/op`(int-hash/array-scan) |
-| b-3b | 복귀 5조건 단위 테스트, `register-emitter`/`register-chaos`/`async-contract`, standalone 게이트 |
+| b-3b | `dispatcher-slices.test.ts`, `mesh-profile`/`isa-maps`, `register-emitter`/`register-chaos`/`async-contract`, six-engine packed, standalone 게이트 |
 | c | `entangled-canopy.test.ts`, `silent-poison.test.ts`, `pack`/`wire-vector`, `anti-hook` |
 | d | `encoded-hot-loop.test.ts`, `differential`, `k-int-hash`/배열 스캔/FSM |
 | e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계 |
@@ -758,10 +774,13 @@ const _im = (a, b) => {
 
 ### b-3b
 
-- [ ] `arch/register/emitter.ts` `_d0.._d3` 노드 슬라이스
-- [ ] 동일 엔진 `CALL*`/`RET` 내부 처리와 복귀 5조건
-- [ ] 핸들러·노드풀·파이버·카운터 심볼 전달
-- [ ] 복귀 조건 단위 테스트와 standalone 게이트
+- [x] `arch/register/emitter.ts` 엔진별 `_d<engine>` 노드 슬라이스와 동적 엔진 수
+- [x] 동일 엔진 `CALL*`/`RET` 내부 처리와 복귀 5조건
+- [x] 핸들러·노드풀·파이버·카운터 심볼 전달, split fiber `return 2`
+- [x] `dispatcher.ts` `selectDispatcherTopology`/`planDispatchSlices`, hot 엔진 flat 고정
+- [x] `MeshProfile.maxEngines`, `mesh/engines.ts` 적응형 엔진 수, `buildEngineMaps(engineCount)`
+- [x] `CALL_DIRECT` 엔트리 엔진 친화도
+- [x] `dispatcher-slices.test.ts`, `mesh-profile`/`isa-maps` 확장, six-engine packed 실행
 
 ### c
 

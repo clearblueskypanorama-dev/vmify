@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2` 완료 상태 (HEAD `54cd912`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` 완료 상태
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -182,7 +182,8 @@
 
 **의존성 불변식**
 
-* `rollingFetch` → `chaos.enabled && seal`.
+* `rollingFetch` → `chaos.enabled && seal && entangledCanopy && constRecord`.
+* `constRecord` → `keyBlinding && zeroIntrinsicCore`.
 * `hotLoopDomainEncode` → `chaos.boundaryEntanglement`.
 * `reversibleDecoys` → `fiberInterleaving`.
 * `constRecord` → `zeroIntrinsicCore`.
@@ -294,12 +295,12 @@ f.dk     = (H_full_live ^ fn.rk) >>> 0
   * `b = xorStream(paletteIndices(str), maskSeed)`
   * `m = maskSeed`
   * 런타임 `n.k[i] = { z: 1, m, b }`
-  * `perCallDecode: false`이면 `readConst`가 `xorStream(v.b, v.m)`을 `n.kc[i]`에 1회 메모이제이션한다.
+  * `perCallDecode: false`이면 `readConst`가 `xorStream(v.b, v.m)` 결과를 레코드의 런타임 `t` 필드에 1회 메모이제이션한다.
   * `perCallDecode: true`이면 기존 `_ck` 프레임 LUT 경로를 사용한다.
 * **`H_ch`를 문자열 디코드에 섞지 않는다.** `H_full`이 `dk_0`/`perCall`을 오염시키는 단일 경로다.
-* `n.kc`는 런타임 전용이며 wire/해시 입력에서 제외한다.
+* 레코드의 런타임 `t` 메모는 wire/해시 입력에서 제외한다. `H_full`은 `{z, m, b}`만 fold한다.
 * packed 경로의 팔레트/레코드 상주는 `V2-8c`의 `TAG_PALETTE_STRING`/`_u` 작업을 선행 조건으로 한다. `c-1`에서 packed 팔레트 레코드와 `constRecord` 게이트를 적용했다.
-* `c-1` 구현 범위는 packed `TAG_PALETTE_STRING`와 게이트다. literal `n.k[i] = { z:1, m, b }` 레코드와 `n.kc` 메모이제이션은 `readConst`/`perCall`를 함께 바꾸는 `c-3`에서 결합한다.
+* `c-3`에서 literal과 packed 모두 `n.k[i] = { z:1, m, b }`로 상주하고 `_rc`가 최초 읽기 시 `t`에 메모한다. public `unpackProgram` 참조 리더는 기존처럼 평문으로 디코드한다.
 
 ### 7.4 상수 fold 범위
 
@@ -801,11 +802,14 @@ const _im = (a, b) => {
 - [x] `runtime/codec/chaos.ts` 2-레인 `_$ch`, `_im`·수동 슬롯 복사(하드닝 경로)
 - [x] `entangled-canopy.test.ts`, `chaos-engine` 키 레인, `pack`/`mesh-profile`/`zero-intrinsic`/bench 게이트
 
-**c-3 (남음)**
+**c-3 (완료)**
 
-- [ ] `mesh/chaos.ts` 외 `runtime/pool.ts` `K` 캐시/`H` 공유 모듈
-- [ ] `arch/register/emitter.ts` `fn.rk`를 `R_0 ^ H_full`로 교체, `fn.eh`/`degrade` 기본
-- [ ] `isa/validate.ts`/`silent-poison.test.ts`/anti-hook 최종
+- [x] `runtime/poisoning.ts` `foldHandlers`/`foldConsts`, `runtime/integrity.ts` `computeNodeKeys`
+- [x] `runtime/pool.ts` K 기반 unseal, `arch/register/emitter.ts` `_kf`/`_hf` 캐시와 `dk = H_full ^ fn.rk`
+- [x] `fn.rk = R_0 ^ H_full`, `fn.eh` wire(`FLAG_EXPECTED_HASH`), hardened `degrade` 기본
+- [x] `degrade` 방출 시점 `o.d`/`fn.eh` 생략, `passive`/`trap` `H_full` 비교
+- [x] literal/packed constRecord `{z,m,b}` + `_rc` 지연 디코드/`t` 메모
+- [x] `isa/validate.ts` rolling 불변식, `silent-poison.test.ts`, fast/balanced 바이트 동결 확인
 
 ### d
 
@@ -842,7 +846,7 @@ const _im = (a, b) => {
 | 디스패처/엔진 | `packages/core/src/arch/register/emitter.ts` |
 | 파티션 | `packages/core/src/graph/partition.ts`, `packages/core/src/mesh/partition.ts`, `regions.ts` |
 | 0-Intrinsic | `packages/core/src/codec/runtime-helpers.ts`, `packages/core/src/pack/blind.ts`, `packages/core/src/runtime/codegen/unpack.ts` |
-| Silent Poisoning | `packages/core/src/runtime/pool.ts`, `packages/core/src/runtime/integrity.ts`, `packages/core/src/pack/serialize.ts` |
+| Silent Poisoning | `packages/core/src/runtime/poisoning.ts`, `packages/core/src/runtime/pool.ts`, `packages/core/src/runtime/integrity.ts`, `packages/core/src/pack/serialize.ts` |
 | 카오스 | `packages/core/src/mesh/chaos.ts`, `packages/core/src/runtime/chaos/invertible.ts` |
 | Wire | `packages/core/src/pack/wire.ts`, `packages/core/src/pack/serialize.ts` |
 | 프로필 | `packages/core/src/mesh/profile.ts` |
@@ -853,7 +857,7 @@ const _im = (a, b) => {
 
 * `MUL_I32`(`(a*b)|0`)를 도메인 곱셈이나 `Math.imul` lowering에 쓰지 않는다.
 * 문자열 디코드에 `H_ch`를 섞지 않는다.
-* `H_full`에 `n.kc`, `fn.rk`, `fn.eh`를 넣지 않는다.
+* `H_full`에 런타임 문자열 메모(`t`), `fn.rk`, `fn.eh`를 넣지 않는다.
 * `degrade`에서 빌드 중 `o.d`를 지우지 않는다. wire/방출 시점에만 생략한다.
 * `CHAOS_JUMP` 티켓 합성에 `H_full`을 참조하지 않는다.
 * `NODE_FLAG` 비트를 재정의하지 않는다(16 QUIESCENT, 32 ROLLING).

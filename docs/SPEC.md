@@ -226,4 +226,4 @@ flowchart TD
   - 공개 진입점과 프리셋 이름은 유지하되 v1 wire와 `PreparedModule` v2 스키마, 레거시 내부 인터페이스는 폐기했다. 마이그레이션은 가산적으로 수행하고 `V2-6`에서 레거시 경로를 삭제했으며, Wire는 `V2-8c`에서 v6으로 올렸다.
 - **`V2-8` Anti-AI 하드닝 — 3대 진화 축·7대 방어 메커니즘 *(설계 정본: [vmify_v2_anti_ai_hardening_design_final.md](./vmify_v2_anti_ai_hardening_design_final.md))***
   - `V2-8a`(0-Intrinsic 보안 코어·문자 팔레트·디스패처 토폴로지), `V2-8b`(엔진 독립 오퍼랜드 순열·콜드 슈퍼오퍼 `136..143`·온도 기반 파티셔닝·`_d0.._d{N-1}` 슬라이스 디스패처), `V2-8c`(비분리형 카오스 2-레인·Rolling Fetch·Silent Poisoning), `V2-8d`(도메인 인코딩 핫 루프), `V2-8e`(2계층 상태 가역형 파이버 디코이), `V2-8f`(`features/*` 수직 플러그인화), `V2-8g`(AI Red-Team 하네스)를 완료했다. Wire는 v6이다.
-  - `V2-8g`(AI Red-Team 벤치마크 하네스)를 완료했다 — 4종 타깃, 정적 실패율·동적 슬롯 불일치율·변조 오답률 측정, `reports/v2-8g-redteam.json` 고정. `V2-9`(이종 ISA `StackArch`/`SubleqArch`, `NODE_FLAG_ARCH`)는 예약 상태다.
+  - `V2-8g`(AI Red-Team 벤치마크 하네스)를 완료했다 — 4종 타깃, 정적 실패율·동적 슬롯 불일치율·변조 오답률 측정, `reports/v2-8g-redteam.json` 고정. `V2-9`(이종 ISA `StackArch`/`SubleqArch`, `NODE_FLAG_ARCH`)는 보류(Deferred) 상태다.

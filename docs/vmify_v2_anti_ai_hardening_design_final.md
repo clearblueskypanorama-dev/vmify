@@ -1,9 +1,9 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8a`~`V2-8g` 완료 상태 (`V2-9` 예약)
+* **기준 코드베이스**: `vmify` v2, `V2-8a`~`V2-8g` 완료 상태 (`V2-9` 보류)
 * **문서 성격**: 초기 설계 핸드오프에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
-* **범위**: `V2-8a`~`V2-8g` 완료 기록, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
+* **범위**: `V2-8a`~`V2-8g` 완료 기록, `V2-9` 보류(Deferred). 구현 상태는 각 절의 **Status**로 구분한다.
 
 ---
 
@@ -23,7 +23,7 @@
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 완료 |
 | `V2-8f` | `features/*` 수직 플러그인화 | f-1~f-6 완료 |
 | `V2-8g` | AI Red-Team 벤치마크 하네스 | 완료 (`reports/v2-8g-redteam.json`) |
-| `V2-9` | 이종 ISA(`StackArch`/`SubleqArch`), `NODE_FLAG_ARCH` | 예약 |
+| `V2-9` | 이종 ISA(`StackArch`/`SubleqArch`), `NODE_FLAG_ARCH` | 보류 (Deferred) |
 
 ---
 
@@ -39,7 +39,7 @@
 
 ### 1.2 비목표 / 명시적 제외
 
-* 이종 ISA(`StackArch`, `SubleqArch`)는 `V2-9`로 보류한다. `RegisterArch` 단일 코어를 유지한다.
+* 이종 ISA(`StackArch`, `SubleqArch`)는 `V2-9`로 보류(Deferred)한다. `RegisterArch` 단일 코어를 유지한다.
 * 클라이언트 번들에 대한 완전한 암호학적 비밀성은 목표가 아니다. `H_full`은 원본 번들에서 누구나 계산할 수 있고, `fn.rk`도 비밀이 아니다. 방어 목표는 **정적 분석·동적 트레이싱·1비트 패치의 비용 상승**이다.
 * 실행 중 메모리 변조(live memory tampering)는 위협 모델 밖이다. 변조는 로드 이전 번들/와이어 패치를 가정한다.
 * 단일 핫 노드·무카오스 함수는 Silent Poisoning 범위에서 제외한다(§7.9).
@@ -722,7 +722,7 @@ fast/balanced 바이트 동결을 위해 코어가 원래 예약하던 심볼 �
 
 ### 13.3 `V2-9` — 이종 ISA
 
-`StackArch`/`SubleqArch`는 ROI를 고려해 `V2-9`로 보류한다. `NODE_FLAG_ARCH = 128`은 이때 사용할 예약 비트다. `createPolymorphicPreset(seed)`는 ISA 혼합용으로 예약하며, 디스패처 다형성은 `MeshProfile.dispatcherTopology`로 표현한다.
+`StackArch`/`SubleqArch`는 ROI를 고려해 `V2-9`를 보류(Deferred)한다. `NODE_FLAG_ARCH = 128`은 이때 사용할 예약 비트다. `createPolymorphicPreset(seed)`는 ISA 혼합용으로 예약하며, 디스패처 다형성은 `MeshProfile.dispatcherTopology`로 표현한다.
 
 ---
 

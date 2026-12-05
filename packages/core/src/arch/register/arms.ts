@@ -118,7 +118,7 @@ export const writeSlot = (
 
 class ArmBuilder {
   private readonly stmts: JsStmt[] = [];
-  readonly slot = (at: JsExpr): JsExpr => readSlot(this.env, at);
+  readonly slot = (at: JsExpr): JsExpr => index(id(this.env.s), at);
   readonly code = (at: JsExpr): JsExpr => index(id(this.env.c), at);
   readonly slotAt = (word: number): JsExpr => this.slot(this.code(bin('+', id(this.env.pc), lit(word))));
   readonly local = (): SymId => this.env.fresh();

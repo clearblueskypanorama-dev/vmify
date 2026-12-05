@@ -1,8 +1,10 @@
 import {
   lowerProgram,
+  mesh,
   pipeline,
   runtime,
   type MeshProfile,
+  type MeshProfileOverride,
   type ModuleIR,
   type ObfuscatePreset,
 } from '@vmify/core';
@@ -22,13 +24,13 @@ export interface PresetProgram {
   readonly profile: MeshProfile;
   readonly chaosPlans: ReadonlyMap<number, unknown>;
   readonly recipe: pipeline.PipelineRecipe;
-  readonly hooks?: readonly pipeline.RuntimeHooks[];
+  readonly hooks: readonly pipeline.RuntimeHooks[];
   readonly hotEngines?: readonly number[];
   readonly engineCount?: number;
 }
 
 export interface PresetProgramOptions {
-  profile?: MeshProfile;
+  profile?: MeshProfileOverride;
   chaosPlans?: ReadonlyMap<number, unknown>;
   /** Override the recipe's dynamic superop switch (standalone A/B gates). */
   dynamicSuperops?: boolean;
@@ -75,7 +77,9 @@ export function compilePresetProgram(
   const compiled = pipeline.compilePresetModule(module, {
     preset: preset as ObfuscatePreset,
     seed,
-    ...(options.profile === undefined ? {} : { profile: options.profile }),
+    ...(options.profile === undefined
+      ? {}
+      : { profile: mesh.resolveMeshProfile(preset as ObfuscatePreset, options.profile) }),
     ...(options.chaosPlans === undefined ? {} : { chaosPlans: options.chaosPlans }),
     ...(options.dynamicSuperops === undefined
       ? {}
@@ -88,8 +92,8 @@ export function compilePresetProgram(
     chaosPlans: compiled.chaosPlans,
     recipe: compiled.recipe,
     hooks: compiled.hooks,
-    hotEngines: compiled.hotEngines,
-    engineCount: compiled.engineCount,
+    ...(compiled.hotEngines === undefined ? {} : { hotEngines: compiled.hotEngines }),
+    ...(compiled.engineCount === undefined ? {} : { engineCount: compiled.engineCount }),
   };
 }
 

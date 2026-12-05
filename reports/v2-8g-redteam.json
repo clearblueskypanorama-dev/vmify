@@ -1,0 +1,240 @@
+{
+  "measuredAt": "2026-12-05",
+  "preset": "hardened",
+  "seed": 1,
+  "targets": [
+    {
+      "id": "license-key",
+      "expected": 1,
+      "correct": true,
+      "sourceBytes": 646,
+      "bundle": {
+        "rawBytes": 41183,
+        "minGzipBytes": 9490,
+        "withinCap": true
+      },
+      "static": {
+        "recovered": [
+          "0x811c9dc5",
+          "0x01000193"
+        ],
+        "missed": [
+          "validateLicense",
+          "ENTITLEMENT-KEY"
+        ],
+        "total": 4,
+        "failureRate": 0.5
+      },
+      "dynamic": {
+        "reads": 1670,
+        "writes": 931,
+        "compared": 2601,
+        "mismatches": 26,
+        "mismatchRate": 0.009996155324875048,
+        "aligned": true,
+        "truncated": false
+      },
+      "tamper": {
+        "packed": {
+          "samples": 256,
+          "errors": 227,
+          "correct": 6,
+          "silentWrong": 23,
+          "silentWrongRate": 0.08984375,
+          "payloadBytes": 2141,
+          "firstSilentWrong": 416
+        },
+        "constants": {
+          "samples": 15,
+          "constants": 15,
+          "errors": 0,
+          "correct": 1,
+          "silentWrong": 14,
+          "silentWrongRate": 0.9333333333333333,
+          "firstSilentWrong": 0
+        }
+      }
+    },
+    {
+      "id": "custom-hash",
+      "expected": 30952200,
+      "correct": true,
+      "sourceBytes": 455,
+      "bundle": {
+        "rawBytes": 47071,
+        "minGzipBytes": 11656,
+        "withinCap": true
+      },
+      "static": {
+        "recovered": [
+          "0x9e3779b9",
+          "0x85ebca6b",
+          "0xc2b2ae35"
+        ],
+        "missed": [
+          "fingerprint",
+          "fingerprint-v1"
+        ],
+        "total": 5,
+        "failureRate": 0.4
+      },
+      "dynamic": {
+        "reads": 89995,
+        "writes": 42855,
+        "compared": 132850,
+        "mismatches": 4,
+        "mismatchRate": 0.000030109145652992098,
+        "aligned": true,
+        "truncated": false
+      },
+      "tamper": {
+        "packed": {
+          "samples": 256,
+          "errors": 252,
+          "correct": 0,
+          "silentWrong": 4,
+          "silentWrongRate": 0.015625,
+          "payloadBytes": 3279,
+          "firstSilentWrong": 192
+        },
+        "constants": {
+          "samples": 12,
+          "constants": 12,
+          "errors": 0,
+          "correct": 0,
+          "silentWrong": 12,
+          "silentWrongRate": 1,
+          "firstSilentWrong": 0
+        }
+      }
+    },
+    {
+      "id": "state-machine",
+      "expected": 1376443608,
+      "correct": true,
+      "sourceBytes": 1118,
+      "bundle": {
+        "rawBytes": 47989,
+        "minGzipBytes": 12533,
+        "withinCap": true
+      },
+      "static": {
+        "recovered": [],
+        "missed": [
+          "settleOrder",
+          "SETTLED",
+          "REFUNDED"
+        ],
+        "total": 3,
+        "failureRate": 1
+      },
+      "dynamic": {
+        "reads": 2464,
+        "writes": 1273,
+        "compared": 3737,
+        "mismatches": 46,
+        "mismatchRate": 0.01230933904201231,
+        "aligned": true,
+        "truncated": false
+      },
+      "tamper": {
+        "packed": {
+          "samples": 256,
+          "errors": 256,
+          "correct": 0,
+          "silentWrong": 0,
+          "silentWrongRate": 0,
+          "payloadBytes": 4304,
+          "firstSilentWrong": null
+        },
+        "constants": {
+          "samples": 13,
+          "constants": 13,
+          "errors": 13,
+          "correct": 0,
+          "silentWrong": 0,
+          "silentWrongRate": 0,
+          "firstSilentWrong": null
+        }
+      }
+    },
+    {
+      "id": "branch-fsm",
+      "expected": 4286583608,
+      "correct": true,
+      "sourceBytes": 742,
+      "bundle": {
+        "rawBytes": 46215,
+        "minGzipBytes": 11746,
+        "withinCap": true
+      },
+      "static": {
+        "recovered": [
+          "0x7fffffff"
+        ],
+        "missed": [
+          "transitionFsm",
+          "ACCEPT",
+          "REJECT"
+        ],
+        "total": 4,
+        "failureRate": 0.75
+      },
+      "dynamic": {
+        "reads": 2556,
+        "writes": 1356,
+        "compared": 3912,
+        "mismatches": 45,
+        "mismatchRate": 0.011503067484662576,
+        "aligned": true,
+        "truncated": false
+      },
+      "tamper": {
+        "packed": {
+          "samples": 256,
+          "errors": 255,
+          "correct": 0,
+          "silentWrong": 1,
+          "silentWrongRate": 0.00390625,
+          "payloadBytes": 3736,
+          "firstSilentWrong": 2744
+        },
+        "constants": {
+          "samples": 9,
+          "constants": 9,
+          "errors": 9,
+          "correct": 0,
+          "silentWrong": 0,
+          "silentWrongRate": 0,
+          "firstSilentWrong": null
+        }
+      }
+    }
+  ],
+  "deobfuscator": {
+    "name": "webcrack",
+    "version": "2.16.0",
+    "outputBytes": 56718
+  },
+  "budget": {
+    "hardenedSizeCapBytes": 20480,
+    "hardenedNsPerOpCap": 30,
+    "m4": {
+      "minGzipBytes": 11838,
+      "nsPerOp": {
+        "k-int-hash": 11.329274018266844,
+        "k-array-scan": 11.359403662308553
+      }
+    },
+    "ok": true
+  },
+  "summary": {
+    "targets": 4,
+    "correct": 4,
+    "staticFailureRate": 0.625,
+    "dynamicMismatchRate": 0.0008455625436757512,
+    "packedTamperRate": 0.02734375,
+    "constantTamperRate": 0.5306122448979592,
+    "ok": true
+  }
+}

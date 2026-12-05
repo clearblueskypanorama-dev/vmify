@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` 완료 상태
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` + `V2-8e` 완료 상태
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -20,7 +20,7 @@
 | `V2-8b-3b` | `_d0.._d{N-1}` 노드 슬라이스 디스패처 + 적응형 엔진 풀 | 완료 `677754a` |
 | `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | c-1·c-2·c-3 완료 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | d-1·d-2·d-3 완료 |
-| `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
+| `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 완료 |
 | `V2-8f` | `features/*` 수직 플러그인화 | 예약 |
 | `V2-8g` | AI Red-Team 벤치마크 하네스 | 예약 |
 | `V2-9` | 이종 ISA(`StackArch`/`SubleqArch`), `NODE_FLAG_ARCH` | 예약 |
@@ -651,6 +651,14 @@ const _im = (a, b) => {
 
 `-0`, `NaN`, `0xffffffff`, `BigInt`, 객체, TDZ, 재귀 `walk(40)`, `try/finally`, 크로스노드 `catch`, `AWAIT`(`INV-T1~T4`) 전 경계 무결성. `isDecoy` 분기 강제 비활성화 시에도 진입 초기 마스크가 동작해야 한다.
 
+### 12.5 구현 상태 (v1)
+
+* `MeshProfile.reversibleFiberDecoys`: `fast`/`balanced` 기본 `false`, `hardened` 기본 `true`. `fiberInterleaving`을 요구한다.
+* Tier 1: `graph/decoy.ts`가 liveness로 hot node의 `quiescentSlots`를 계산하고, `arch/register/compiler.ts`가 물리 슬롯으로 기록한다. 모든 hot node는 후보가 없어도 `quiescentSlots: []`를 가져 Tier 1/2를 구분한다. literal은 `node.q`, packed는 `NODE_FLAG_QUIESCENT`로 직렬화한다.
+* Tier 2: 콜드 노드 진입 시 `f.dk ^ f.k` 파생 마스크로 `f.sl[0..15]` 중 첫 정확 int32 슬롯을 리스한다. hot 엔진은 원시 슬롯 아암, 콜드 엔진은 `readSlot`/`writeSlot` 인터셉터 아암을 사용한다.
+* 배리어: `_fl(f)`를 CALL 계열/`ARR_NEW`/`MAKE_CLOSURE`/`NEW`, 노드 전환, 핸들러 진입, `AWAIT`, frame release에 건다. catch slot 기록 직전에도 리스를 해제한다.
+* liveness는 BOTTOM 시작 worklist와 미처리 선행 블록 제외로 루프 헤더 상수 사실을 보존하면서 진동을 막는다.
+
 ---
 
 ## 13. V2-8f / V2-8g / V2-9
@@ -704,7 +712,7 @@ const _im = (a, b) => {
 | b-3b | `dispatcher-slices.test.ts`, `mesh-profile`/`isa-maps`, `register-emitter`/`register-chaos`/`async-contract`, six-engine packed, standalone 게이트 |
 | c | `entangled-canopy.test.ts`, `silent-poison.test.ts`, `pack`/`wire-vector`, `anti-hook` |
 | d | `encoded-hot-loop.test.ts`, `differential`, `k-int-hash`/배열 스캔/FSM |
-| e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계 |
+| e | `reversible-fiber.test.ts`, `async-contract`, `-0`/`NaN`/`BigInt` 경계, `pack`/`wire-vector`, `m33-seeds`/`standalone` |
 | f/g | 플러그인 계약 테스트, Red-Team 리포트 고정 |
 
 ### 14.3 Anti-hook 게이트
@@ -737,6 +745,10 @@ const _im = (a, b) => {
 | `IMUL32` | IR 4곳 + `Math.imul` 표시 lowering + compile-stage 치환 + 3개 아암 `env.imul32`. `_im`은 `a|=0;b|=0` |
 | Multi-hot | `_d0.._d3` 노드 슬라이스. 동일 엔진 CALL/RET 내부 처리. 복귀 5조건 |
 | 스필오버 캡 | `MAX_HOT_SPILLOVER_BLOCKS=2`, `MAX_HOT_EXTRA_OPCODES=4` |
+| 파이버 디코이 | Tier 1 hot `quiescentSlots` + Tier 2 콜드 lease. `reversibleFiberDecoys`는 hardened 기본, `fiberInterleaving` 의존 |
+| 디코이 아암 분리 | hot 엔진은 원시 `s[idx]`, 콜드 엔진은 `readSlot`/`writeSlot`. `_fl(f)`는 호출·전환·catch·AWAIT·release 배리어 |
+| 디코이 wire | hot node는 후보가 없어도 `quiescentSlots: []`. literal `q`, packed `NODE_FLAG_QUIESCENT`(index list) |
+| liveness | BOTTOM 시작 worklist, 미처리 선행 블록 제외, 상수는 단조 증가. 루프 헤더 진동 방지 |
 
 ---
 
@@ -753,6 +765,10 @@ const _im = (a, b) => {
 9. **`V2-8d` codec edge는 `invertible-dag` 단일 hop으로 강제된다.** 해당 엣지의 엔진 분포 다양성은 줄어든다.
 10. **V8 성능은 b-3a에서 측정됐다.** hardened `ns/op`는 thermal on이 개선됐고(§10.1), `_d0.._d3`는 b-3b에서 다시 측정한다. 5% 초과 시 스필오버를 0으로 두는 것은 CI/빌드 상수 결정이다.
 11. **`WIRE_VERSION=6`은 구 번들 호환을 깨뜨린다.** `ADR-0009` 원칙에 따른 의도적 단절이다.
+12. **`V2-8e` Tier 2는 콜드 노드 진입에서만 시작한다.** `_mf` 초기 프레임은 Tier 1만 건다. 콜드 엔트리 노드는 첫 콜드 전환 전까지 Tier 2 리스가 없다.
+13. **Tier 2 리스는 슬롯 0..15 스캔으로 제한된다.** 큰 슬롯 프레임은 앞쪽에 정확 int32 값이 없으면 리스하지 않는다.
+14. **Tier 1 후보가 없는 hot node는 `q: []`로 남는다.** hot loop에 quiescent slot이 없으면 디코이가 적용되지 않는다.
+15. **hot/cold 아암 분리는 thermal hot engine 전제에 가깝다.** hot engine에 콜드 노드가 섞이면 Tier 2 대신 Tier 0/Tier 1만 적용된다.
 
 ---
 
@@ -833,10 +849,10 @@ const _im = (a, b) => {
 
 ### e
 
-- [ ] `js-ast/context.ts` `readSlot`/`writeSlot`
-- [ ] `codec/runtime-helpers.ts` `ms/mm/mp/mq`, `_fl(f)`
-- [ ] `wire.ts` `NODE_FLAG_QUIESCENT`
-- [ ] `reversible-fiber.test.ts`, `async-contract`
+- [x] `js-ast/context.ts` `readSlot`/`writeSlot`
+- [x] `codec/runtime-helpers.ts` `ms/mm/mp/mq`, `_fl(f)`, `_i32`, `_le`
+- [x] `wire.ts` `NODE_FLAG_QUIESCENT`, literal `q`/packed wire, `graph/decoy.ts`
+- [x] `arch/register/*` hot 원시/콜드 인터셉터 아암, `reversible-fiber.test.ts`, `async-contract`
 
 ### f/g
 
@@ -856,6 +872,7 @@ const _im = (a, b) => {
 | 디스패처/엔진 | `packages/core/src/arch/register/emitter.ts` |
 | 파티션 | `packages/core/src/graph/partition.ts`, `packages/core/src/mesh/partition.ts`, `regions.ts` |
 | 도메인 인코딩 | `packages/core/src/graph/liveness.ts`, `packages/core/src/graph/loop-domain.ts`, `packages/core/src/mesh/edge-codec.ts` |
+| 파이버 디코이 | `packages/core/src/graph/decoy.ts`, `packages/core/src/codec/runtime-helpers.ts`, `packages/core/src/js-ast/context.ts` |
 | 0-Intrinsic | `packages/core/src/codec/runtime-helpers.ts`, `packages/core/src/pack/blind.ts`, `packages/core/src/runtime/codegen/unpack.ts` |
 | Silent Poisoning | `packages/core/src/runtime/poisoning.ts`, `packages/core/src/runtime/pool.ts`, `packages/core/src/runtime/integrity.ts`, `packages/core/src/pack/serialize.ts` |
 | 카오스 | `packages/core/src/mesh/chaos.ts`, `packages/core/src/runtime/chaos/invertible.ts` |

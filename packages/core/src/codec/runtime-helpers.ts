@@ -1,4 +1,5 @@
 import type { JsExpr, JsStmt, SymId } from '../js-ast/nodes.js';
+import type { RuntimeBuildContext, RuntimeHelperGroupDef } from '../js-ast/context.js';
 import { js } from '../js-ast/builders.js';
 import type { StringBlindingMode } from '../pack/blind.js';
 import { deriveSubSeed } from '../mutation/seed.js';
@@ -695,10 +696,208 @@ export function buildClassHelpers(fresh: (hint?: string) => SymId): RuntimeHelpe
 export const FNV_OFFSET_BASIS = 2166136261;
 export const FNV_PRIME = 16777619;
 
+/**
+ * Shared FNV-1a fold (`V2-7.3`). Integrity, node-pool and per-call helpers all
+ * request this group, so the bundle carries exactly one `_mx` declaration.
+ */
+export const HELPER_FNV1A_MIX: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'fnv1a-mix',
+  build(ctx) {
+    const h = ctx.freshSym('h');
+    const v = ctx.freshSym('v');
+    const mx = ctx.freshSym('mx');
+    return {
+      exports: { fn: mx },
+      stmts: [
+        decl(mx, fn([h, v], [
+          ret(bin('>>>', call(prop(global('Math'), 'imul'), [
+            bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
+            lit(FNV_PRIME),
+          ]), lit(0))),
+        ])),
+      ],
+    };
+  },
+};
+
 /** One FNV-1a fold over a 32-bit word, as a JS expression. */
 export function fnv1aMixExpr(h: string, value: string): string {
   return `Math.imul((${h} ^ (${value} >>> 0)) >>> 0, ${String(FNV_PRIME)}) >>> 0`;
 }
+
+/**
+ * Base64 text to byte array (`V2-7.3`). Literal blinding, per-call decoding and
+ * the packed decoder all share this declaration.
+ */
+export const HELPER_B64_DECODE: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'b64-decode',
+  stage: 'pre-table',
+  build(ctx) {
+    const s = ctx.freshSym('s');
+    const b = ctx.freshSym('b');
+    const v = ctx.freshSym('v');
+    const nb = ctx.freshSym('nb');
+    const i = ctx.freshSym('i');
+    const c = ctx.freshSym('c');
+    const d = ctx.freshSym('d');
+    const decode = ctx.freshSym('b64');
+    const digit = cond(
+      bin('&&', bin('>=', id(c), lit(65)), bin('<=', id(c), lit(90))),
+      bin('-', id(c), lit(65)),
+      cond(
+        bin('&&', bin('>=', id(c), lit(97)), bin('<=', id(c), lit(122))),
+        bin('-', id(c), lit(71)),
+        cond(
+          bin('&&', bin('>=', id(c), lit(48)), bin('<=', id(c), lit(57))),
+          bin('+', id(c), lit(4)),
+          cond(bin('===', id(c), lit(43)), lit(62), lit(63)),
+        ),
+      ),
+    );
+    return {
+      exports: { fn: decode },
+      stmts: [
+        decl(decode, fn([s], [
+          decl(b, array([])),
+          decl(v, lit(0), 'let'),
+          decl(nb, lit(0), 'let'),
+          forRange(i, lit(0), bin('<', id(i), prop(id(s), 'length')), increment(i), [
+            decl(c, call(prop(id(s), 'charCodeAt'), [id(i)])),
+            ifStmt(bin('===', id(c), lit(61)), [{ kind: 'break' }]),
+            decl(d, digit),
+            assignStmt(id(v), bin('&', bin('|', bin('<<', id(v), lit(6)), id(d)), lit(0xffffff))),
+            assignStmt(id(nb), lit(6), '+='),
+            ifStmt(bin('>=', id(nb), lit(8)), [
+              assignStmt(id(nb), lit(8), '-='),
+              expr(call(prop(id(b), 'push'), [bin('&', bin('>>', id(v), id(nb)), lit(255))])),
+            ]),
+          ]),
+          ret(id(b)),
+        ])),
+      ],
+    };
+  },
+};
+
+/**
+ * In-place xorshift32 byte mask (`V2-7.3`). Sealing and unsealing are the same
+ * XOR, so the literals, per-call records and wire payloads share one loop.
+ */
+export const HELPER_XOR_STREAM: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'xor-stream',
+  stage: 'pre-table',
+  build(ctx) {
+    const b = ctx.freshSym('b');
+    const key = ctx.freshSym('key');
+    const fallback = ctx.freshSym('fb');
+    const st = ctx.freshSym('st');
+    const i = ctx.freshSym('i');
+    const xor = ctx.freshSym('xs');
+    return {
+      exports: { fn: xor },
+      stmts: [
+        decl(xor, fn([b, key, fallback], [
+          decl(st, bin('||', bin('>>>', id(key), lit(0)), id(fallback)), 'let'),
+          forRange(i, lit(0), bin('<', id(i), prop(id(b), 'length')), increment(i), [
+            assignStmt(id(st), bin('<<', id(st), lit(13)), '^='),
+            assignStmt(id(st), bin('>>>', id(st), lit(17)), '^='),
+            assignStmt(id(st), bin('<<', id(st), lit(5)), '^='),
+            assignStmt(id(st), bin('>>>', id(st), lit(0))),
+            assignStmt(index(id(b), id(i)), bin('&', id(st), lit(255)), '^='),
+          ]),
+        ])),
+      ],
+    };
+  },
+};
+
+/** UTF-16LE byte pair decode (`V2-7.3`). */
+export const HELPER_UTF16_DECODE: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'utf16-decode',
+  stage: 'pre-table',
+  build(ctx) {
+    const b = ctx.freshSym('b');
+    const o = ctx.freshSym('o');
+    const i = ctx.freshSym('i');
+    const decode = ctx.freshSym('u16');
+    return {
+      exports: { fn: decode },
+      stmts: [
+        decl(decode, fn([b], [
+          decl(o, lit(''), 'let'),
+          forRange(
+            i,
+            lit(0),
+            bin('<', bin('+', id(i), lit(1)), prop(id(b), 'length')),
+            assign(id(i), bin('+', id(i), lit(2))),
+            [
+              assignStmt(
+                id(o),
+                call(prop(global('String'), 'fromCharCode'), [
+                  bin('|', index(id(b), id(i)), bin('<<', index(id(b), bin('+', id(i), lit(1))), lit(8))),
+                ]),
+                '+=',
+              ),
+            ],
+          ),
+          ret(id(o)),
+        ])),
+      ],
+    };
+  },
+};
+
+/** WTF-8 byte decode (`V2-7.3`). */
+export const HELPER_WTF8_DECODE: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'wtf8-decode',
+  stage: 'pre-table',
+  build(ctx) {
+    const b = ctx.freshSym('b');
+    const o = ctx.freshSym('o');
+    const i = ctx.freshSym('i');
+    const f = ctx.freshSym('f');
+    const t1 = ctx.freshSym('t1');
+    const t2 = ctx.freshSym('t2');
+    const decode = ctx.freshSym('w8');
+    return {
+      exports: { fn: decode },
+      stmts: [
+        decl(decode, fn([b], [
+          decl(o, lit(''), 'let'),
+          decl(i, lit(0), 'let'),
+          whileStmt(bin('<', id(i), prop(id(b), 'length')), [
+            decl(f, index(id(b), id(i))),
+            assignStmt(id(i), lit(1), '+='),
+            ifStmt(bin('<', id(f), lit(128)), [
+              assignStmt(id(o), call(prop(global('String'), 'fromCharCode'), [id(f)]), '+='),
+            ], [
+              ifStmt(bin('===', bin('&', id(f), lit(224)), lit(192)), [
+                decl(t1, index(id(b), id(i))),
+                assignStmt(id(i), lit(1), '+='),
+                assignStmt(id(o), call(prop(global('String'), 'fromCharCode'), [
+                  bin('|', bin('<<', bin('&', id(f), lit(31)), lit(6)), bin('&', id(t1), lit(63))),
+                ]), '+='),
+              ], [
+                decl(t1, index(id(b), id(i))),
+                assignStmt(id(i), lit(1), '+='),
+                decl(t2, index(id(b), id(i))),
+                assignStmt(id(i), lit(1), '+='),
+                assignStmt(id(o), call(prop(global('String'), 'fromCharCode'), [
+                  bin(
+                    '|',
+                    bin('|', bin('<<', bin('&', id(f), lit(15)), lit(12)), bin('<<', bin('&', id(t1), lit(63)), lit(6))),
+                    bin('&', id(t2), lit(63)),
+                  ),
+                ]), '+='),
+              ]),
+            ]),
+          ]),
+          ret(id(o)),
+        ])),
+      ],
+    };
+  },
+};
 
 /** Base64 text to bytes, accumulating eight-bit groups from six-bit digits. */
 export function emitBase64DecodeLines(
@@ -804,8 +1003,8 @@ const FIBER_RATIO_SCALE = 0x10000;
 
 /**
  * Cooperative fiber scheduler (`V2-7c-2`). This used to be a raw string
- * emitter; it is now a `RuntimeHelperDef` so the dispatch arms can reference
- * the symbol through the helper map and tree-shake it with the rest.
+ * emitter; it is now a JsAst helper group so the dispatch arms can reference
+ * the symbol through the helper graph and drop it when unused.
  */
 export function buildFiberHelper(
   fresh: (hint?: string) => SymId,
@@ -1011,57 +1210,22 @@ export function buildSynthesisHelper(
  * asked for one.
  */
 export function buildBlindHelper(
-  fresh: (hint?: string) => SymId,
+  ctx: RuntimeBuildContext,
   mode: StringBlindingMode,
   perCall = false,
 ): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
   const bs = fresh('bs');
   const s = fresh('s');
   const ms = fresh('ms');
   const b = fresh('b');
-  const v = fresh('v');
-  const nb = fresh('nb');
-  const i = fresh('i');
-  const c = fresh('c');
-  const d = fresh('d');
-  const st = fresh('st');
-  const o = fresh('o');
-  const f = fresh('f');
-  const t1 = fresh('t1');
-  const t2 = fresh('t2');
-  const A = (
-    op: '=' | '+=' | '-=' | '^=',
-    target: JsExpr,
-    value: JsExpr,
-  ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
-  const digit = cond(
-    bin('&&', bin('>=', id(c), lit(65)), bin('<=', id(c), lit(90))),
-    bin('-', id(c), lit(65)),
-    cond(
-      bin('&&', bin('>=', id(c), lit(97)), bin('<=', id(c), lit(122))),
-      bin('-', id(c), lit(71)),
-      cond(
-        bin('&&', bin('>=', id(c), lit(48)), bin('<=', id(c), lit(57))),
-        bin('+', id(c), lit(4)),
-        cond(bin('===', id(c), lit(43)), lit(62), lit(63)),
-      ),
-    ),
+  const decodeBase64 = ctx.useHelper(HELPER_B64_DECODE);
+  const xorStream = ctx.useHelper(HELPER_XOR_STREAM);
+  const decodeString = ctx.useHelper(
+    mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
   );
   const body: JsStmt[] = [
-    decl(b, array([])),
-    decl(v, lit(0), 'let'),
-    decl(nb, lit(0), 'let'),
-    forRange(i, lit(0), bin('<', id(i), prop(id(s), 'length')), increment(i), [
-      decl(c, call(prop(id(s), 'charCodeAt'), [id(i)])),
-      ifStmt(bin('===', id(c), lit(61)), [{ kind: 'break' }]),
-      decl(d, digit),
-      A('=', id(v), bin('&', bin('|', bin('<<', id(v), lit(6)), id(d)), lit(0xffffff))),
-      A('+=', id(nb), lit(6)),
-      ifStmt(bin('>=', id(nb), lit(8)), [
-        A('-=', id(nb), lit(8)),
-        expr(call(prop(id(b), 'push'), [bin('&', bin('>>', id(v), id(nb)), lit(255))])),
-      ]),
-    ]),
+    decl(b, call(id(decodeBase64), [id(s)])),
   ];
 
   if (perCall) {
@@ -1071,60 +1235,8 @@ export function buildBlindHelper(
       { key: 'b', value: newExpr(global('Uint8Array'), [id(b)]) },
     ])));
   } else {
-    body.push(decl(st, bin('||', bin('>>>', id(ms), lit(0)), lit(0x6d2b79f5)), 'let'));
-    body.push(forRange(i, lit(0), bin('<', id(i), prop(id(b), 'length')), increment(i), [
-      A('^=', id(st), bin('<<', id(st), lit(13))),
-      A('^=', id(st), bin('>>>', id(st), lit(17))),
-      A('^=', id(st), bin('<<', id(st), lit(5))),
-      A('=', id(st), bin('>>>', id(st), lit(0))),
-      A('^=', index(id(b), id(i)), bin('&', id(st), lit(255))),
-    ]));
-    if (mode === 'utf16') {
-      body.push(decl(o, lit(''), 'let'));
-      body.push(forRange(
-        i,
-        lit(0),
-        bin('<', bin('+', id(i), lit(1)), prop(id(b), 'length')),
-        assign(id(i), bin('+', id(i), lit(2))),
-        [
-          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-            bin('|', index(id(b), id(i)), bin('<<', index(id(b), bin('+', id(i), lit(1))), lit(8))),
-          ])),
-        ],
-      ));
-      body.push(ret(id(o)));
-    } else {
-      body.push(decl(o, lit(''), 'let'));
-      body.push(decl(i, lit(0), 'let'));
-      body.push(whileStmt(bin('<', id(i), prop(id(b), 'length')), [
-        decl(f, index(id(b), id(i))),
-        A('+=', id(i), lit(1)),
-        ifStmt(bin('<', id(f), lit(128)), [
-          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [id(f)])),
-        ], [
-          ifStmt(bin('===', bin('&', id(f), lit(224)), lit(192)), [
-            decl(t1, index(id(b), id(i))),
-            A('+=', id(i), lit(1)),
-            A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-              bin('|', bin('<<', bin('&', id(f), lit(31)), lit(6)), bin('&', id(t1), lit(63))),
-            ])),
-          ], [
-            decl(t1, index(id(b), id(i))),
-            A('+=', id(i), lit(1)),
-            decl(t2, index(id(b), id(i))),
-            A('+=', id(i), lit(1)),
-            A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-              bin(
-                '|',
-                bin('|', bin('<<', bin('&', id(f), lit(15)), lit(12)), bin('<<', bin('&', id(t1), lit(63)), lit(6))),
-                bin('&', id(t2), lit(63)),
-              ),
-            ])),
-          ]),
-        ]),
-      ]));
-      body.push(ret(id(o)));
-    }
+    body.push(expr(call(id(xorStream), [id(b), id(ms), lit(0x6d2b79f5)])));
+    body.push(ret(call(id(decodeString), [id(b)])));
   }
 
   return { symbols: { _bs: bs }, stmts: [decl(bs, fn([s, ms], body))] };
@@ -1136,19 +1248,18 @@ export function buildBlindHelper(
  * ref-counted epoch that wipes every registered LUT at zero.
  */
 export function buildPerCallHelper(
-  fresh: (hint?: string) => SymId,
+  ctx: RuntimeBuildContext,
   policy: PerCallPolicy,
 ): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
   const EK = fresh('EK');
   const PS = fresh('PS');
   const EP = fresh('EP');
-  const mx = fresh('mx');
   const km = fresh('km');
   const rv = fresh('rv');
   const ck = fresh('ck');
   const xl = fresh('xl');
-  const h = fresh('h');
-  const v = fresh('v');
   const a = fresh('a');
   const b = fresh('b');
   const c = fresh('c');
@@ -1160,12 +1271,6 @@ export function buildPerCallHelper(
   ): JsStmt => ({ kind: 'expr', expr: { kind: 'assign', op, target, value } });
   const literalList = (): JsExpr => prop(id(EP), 'l');
 
-  const mxBody: JsStmt[] = [
-    ret(bin('>>>', call(prop(global('Math'), 'imul'), [
-      bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
-      lit(FNV_PRIME),
-    ]), lit(0))),
-  ];
   const kmBody: JsStmt[] = [
     ret(call(id(mx), [
       call(id(mx), [call(id(mx), [id(a), id(b)]), id(c)]),
@@ -1174,70 +1279,16 @@ export function buildPerCallHelper(
   ];
 
   const bytes = fresh('rb');
-  const st = fresh('st');
-  const i = fresh('i');
-  const o = fresh('o');
-  const f = fresh('f');
-  const t1 = fresh('t1');
-  const t2 = fresh('t2');
   const rvV = fresh('r');
+  const xorStream = ctx.useHelper(HELPER_XOR_STREAM);
+  const decodeString = ctx.useHelper(
+    policy.mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
+  );
   const rvBody: JsStmt[] = [
     decl(bytes, newExpr(global('Uint8Array'), [prop(id(rvV), 'b')])),
-    decl(st, bin('||', bin('>>>', prop(id(rvV), 'm'), lit(0)), lit(0x6d2b79f5)), 'let'),
-    forRange(i, lit(0), bin('<', id(i), prop(id(bytes), 'length')), increment(i), [
-      A('^=', id(st), bin('<<', id(st), lit(13))),
-      A('^=', id(st), bin('>>>', id(st), lit(17))),
-      A('^=', id(st), bin('<<', id(st), lit(5))),
-      A('=', id(st), bin('>>>', id(st), lit(0))),
-      A('^=', index(id(bytes), id(i)), bin('&', id(st), lit(255))),
-    ]),
+    expr(call(id(xorStream), [id(bytes), prop(id(rvV), 'm'), lit(0x6d2b79f5)])),
+    ret(call(id(decodeString), [id(bytes)])),
   ];
-  if (policy.mode === 'utf16') {
-    rvBody.push(decl(o, lit(''), 'let'));
-    rvBody.push(forRange(
-      i,
-      lit(0),
-      bin('<', bin('+', id(i), lit(1)), prop(id(bytes), 'length')),
-      assign(id(i), bin('+', id(i), lit(2))),
-      [
-        A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-          bin('|', index(id(bytes), id(i)), bin('<<', index(id(bytes), bin('+', id(i), lit(1))), lit(8))),
-        ])),
-      ],
-    ));
-    rvBody.push(ret(id(o)));
-  } else {
-    rvBody.push(decl(o, lit(''), 'let'));
-    rvBody.push(decl(i, lit(0), 'let'));
-    rvBody.push(whileStmt(bin('<', id(i), prop(id(bytes), 'length')), [
-      decl(f, index(id(bytes), id(i))),
-      A('+=', id(i), lit(1)),
-      ifStmt(bin('<', id(f), lit(128)), [
-        A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [id(f)])),
-      ], [
-        ifStmt(bin('===', bin('&', id(f), lit(224)), lit(192)), [
-          decl(t1, index(id(bytes), id(i))),
-          A('+=', id(i), lit(1)),
-          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-            bin('|', bin('<<', bin('&', id(f), lit(31)), lit(6)), bin('&', id(t1), lit(63))),
-          ])),
-        ], [
-          decl(t1, index(id(bytes), id(i))),
-          A('+=', id(i), lit(1)),
-          decl(t2, index(id(bytes), id(i))),
-          A('+=', id(i), lit(1)),
-          A('+=', id(o), call(prop(global('String'), 'fromCharCode'), [
-            bin(
-              '|',
-              bin('|', bin('<<', bin('&', id(f), lit(15)), lit(12)), bin('<<', bin('&', id(t1), lit(63)), lit(6))),
-              bin('&', id(t2), lit(63)),
-            ),
-          ])),
-        ]),
-      ]),
-    ]));
-    rvBody.push(ret(id(o)));
-  }
 
   const ckF = fresh('f');
   const ckI = fresh('i');
@@ -1360,7 +1411,6 @@ export function buildPerCallHelper(
         { key: 'q', value: lit(0) },
         { key: 'l', value: array([]) },
       ])),
-      decl(mx, fn([h, v], mxBody)),
       decl(km, fn([a, b, c, d], kmBody)),
       decl(rv, fn([rvV], rvBody)),
       decl(ck, fn([ckF, ckI], ckBody)),
@@ -1381,16 +1431,17 @@ export interface NodePoolHelperOptions {
  * through `.call`, so patching `Map.prototype` after load does not break it.
  */
 export function buildNodePoolHelper(
-  fresh: (hint?: string) => SymId,
+  ctx: RuntimeBuildContext,
   options: NodePoolHelperOptions,
 ): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
   const PM = fresh('PM');
   const mg = fresh('mg');
   const ms = fresh('ms');
   const md = fresh('md');
   const mfe = fresh('mfe');
   const NM = fresh('NM');
-  const mx = fresh('mx');
   const nu = fresh('nu');
   const np = fresh('np');
   const nv = fresh('nv');
@@ -1567,12 +1618,6 @@ export function buildNodePoolHelper(
       decl(md, prop(prop(global('Map'), 'prototype'), 'delete')),
       decl(mfe, prop(prop(global('Map'), 'prototype'), 'forEach')),
       decl(NM, lit(options.maxResidentNodes)),
-      decl(mx, fn([h, v], [
-        ret(bin('>>>', call(prop(global('Math'), 'imul'), [
-          bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
-          lit(FNV_PRIME),
-        ]), lit(0))),
-      ])),
       decl(nu, fn([nuId, nuK], nuBody)),
       decl(np, newExpr(id(PM), [])),
       decl(nv, fn([], nvBody, true)),
@@ -1595,12 +1640,13 @@ export interface IntegrityHelperOptions {
  * and every node's engine, code and permutation into one FNV-1a digest.
  */
 export function buildIntegrityHelper(
-  fresh: (hint?: string) => SymId,
+  ctx: RuntimeBuildContext,
   options: IntegrityHelperOptions,
 ): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
   const V = fresh('V');
   const vf = fresh('vf');
-  const mx = fresh('mx');
   const mh = fresh('h');
   const mv = fresh('v');
   const idF = fresh('id');
@@ -1706,12 +1752,6 @@ export function buildIntegrityHelper(
     symbols: { _V: V, _vf: vf },
     stmts: [
       decl(V, newExpr(global('Uint8Array'), [prop(id(options.P), 'length')])),
-      decl(mx, fn([mh, mv], [
-        ret(bin('>>>', call(prop(global('Math'), 'imul'), [
-          bin('>>>', bin('^', id(mh), bin('>>>', id(mv), lit(0))), lit(0)),
-          lit(FNV_PRIME),
-        ]), lit(0))),
-      ])),
       decl(vf, fn([idF], body)),
     ],
   };

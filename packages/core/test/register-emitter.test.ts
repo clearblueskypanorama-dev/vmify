@@ -326,4 +326,17 @@ describe('shared runtime helpers (V2-7b)', () => {
       expect(source, packaging).not.toContain('_$mx');
     }
   });
+
+  it('declares the shared FNV mix exactly once', () => {
+    const source = obfuscate(CODE, {
+      preset: 'balanced',
+      packaging: 'literal',
+      mode: 'full',
+      sourceType: 'module',
+      seed: SEED,
+    }).code;
+    const declarations =
+      source.match(/const [A-Za-z0-9_$]+ = function\([A-Za-z0-9_$]+, [A-Za-z0-9_$]+\) \{\n  return Math\.imul\(/g) ?? [];
+    expect(declarations).toHaveLength(1);
+  });
 });

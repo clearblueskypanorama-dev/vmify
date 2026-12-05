@@ -48,7 +48,9 @@ import {
 import {
   createRuntimeBuildSession,
   type FrameSymbols,
+  type HelperStage,
   type RuntimeBuildContext,
+  type RuntimeHelperGroupDef,
 } from '../../js-ast/context.js';
 import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
@@ -209,6 +211,36 @@ function namespaceRaw(lines: readonly string[]): string[] {
 
 function rawGlobal(name: string): JsExpr {
   return { kind: 'global', name: rawName(name) };
+}
+
+interface EmittedHelperGroup {
+  readonly def: RuntimeHelperGroupDef;
+  readonly exports: readonly string[];
+}
+
+function helperGroupFrom(
+  id: string,
+  stage: HelperStage,
+  exports: readonly string[],
+  build: (ctx: RuntimeBuildContext) => RuntimeHelperBuild,
+): EmittedHelperGroup {
+  return {
+    def: {
+      id,
+      stage,
+      build(ctx) {
+        const built = build(ctx);
+        return { exports: built.symbols, stmts: built.stmts };
+      },
+    },
+    exports,
+  };
+}
+
+function withFresh(
+  build: (fresh: (hint?: string) => SymId) => RuntimeHelperBuild,
+): (ctx: RuntimeBuildContext) => RuntimeHelperBuild {
+  return (ctx) => build((hint) => ctx.freshSym(hint));
 }
 
 const SYNTH_TARGETS: readonly Int32Op[] = ['ADD_I32', 'SUB_I32', 'BIT_XOR'];
@@ -386,50 +418,107 @@ export function emitRegisterRuntime(
         }
       : undefined;
 
-  const preTableHelpers: readonly RuntimeHelperBuild[] =
-    blinded === undefined || blinded.table.size === 0
+  const helperGroups: EmittedHelperGroup[] = [
+    ...(blinded === undefined || blinded.table.size === 0
       ? []
-      : [buildBlindHelper(fresh, blinded.mode, perCall !== undefined)];
-  const helperGroups: readonly RuntimeHelperBuild[] = [
-    buildTdzHelper(fresh),
-    buildClosureHelpers(fresh, { P, mf, dr, sa }),
-    buildArgsHelpers(fresh),
-    buildNumericHelpers(fresh),
-    buildGlobalHelpers(fresh, { envBridge: options.envBridge === true }),
-    buildHandlerHelpers(fresh, { mesh: features.hasMesh }),
-    buildClassHelpers(fresh),
-    buildMeshHelpers(fresh),
-    ...(fiber === undefined ? [] : [buildFiberHelper(fresh, fiber)]),
+      : [
+          helperGroupFrom(
+            'blind',
+            'pre-table',
+            ['_bs'],
+            (ctx) => buildBlindHelper(ctx, blinded.mode, perCall !== undefined),
+          ),
+        ]),
+    helperGroupFrom('tdz', 'runtime', ['_T'], withFresh(buildTdzHelper)),
+    helperGroupFrom(
+      'closure',
+      'runtime',
+      ['_M', '_gm', '_cc'],
+      withFresh((buildFresh) => buildClosureHelpers(buildFresh, { P, mf, dr, sa })),
+    ),
+    helperGroupFrom('args', 'runtime', ['_ca', '_cp', '_ar', '_or'], withFresh(buildArgsHelpers)),
+    helperGroupFrom('numeric', 'runtime', ['_tp', '_tn', '_sn'], withFresh(buildNumericHelpers)),
+    helperGroupFrom(
+      'global',
+      'runtime',
+      ['_has', '_lg', '_sg', '_tg'],
+      withFresh((buildFresh) =>
+        buildGlobalHelpers(buildFresh, { envBridge: options.envBridge === true }),
+      ),
+    ),
+    helperGroupFrom(
+      'handler',
+      'runtime',
+      ['_bi', '_ha'],
+      withFresh((buildFresh) => buildHandlerHelpers(buildFresh, { mesh: features.hasMesh })),
+    ),
+    helperGroupFrom('class', 'runtime', ['_VC', '_Cls', '_ic', '_sb'], withFresh(buildClassHelpers)),
+    helperGroupFrom('mesh', 'runtime', ['_mv'], withFresh(buildMeshHelpers)),
+    ...(fiber === undefined
+      ? []
+      : [
+          helperGroupFrom('fiber', 'runtime', ['_fs'], withFresh((buildFresh) =>
+            buildFiberHelper(buildFresh, fiber),
+          )),
+        ]),
     ...(synthesis === undefined
       ? []
       : [
-          buildSynthesisHelper(fresh, {
-            seed: synthesis.seed,
-            expression: (op, left, right) => mbaBase(op, left, right),
-            print: (expr) => printExpression(expr, arena),
-            nameOf: (sym) => arena.nameOf(sym),
-          }),
+          helperGroupFrom(
+            'synthesis',
+            'runtime',
+            ['_sy'],
+            withFresh((buildFresh) =>
+              buildSynthesisHelper(buildFresh, {
+                seed: synthesis.seed,
+                expression: (op, left, right) => mbaBase(op, left, right),
+                print: (expr) => printExpression(expr, arena),
+                nameOf: (sym) => arena.nameOf(sym),
+              }),
+            ),
+          ),
         ]),
-    ...(perCall === undefined ? [] : [buildPerCallHelper(fresh, perCall)]),
+    ...(perCall === undefined
+      ? []
+      : [
+          helperGroupFrom(
+            'per-call',
+            'runtime',
+            ['_EK', '_PS', '_EP', '_km', '_rv', '_ck', '_xl'],
+            (ctx) => buildPerCallHelper(ctx, perCall),
+          ),
+        ]),
     ...(features.hasNodePool
       ? [
-          buildNodePoolHelper(fresh, {
-            maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
-            P,
-          }),
+          helperGroupFrom(
+            'node-pool',
+            'runtime',
+            ['_na', '_nr', '_ne'],
+            (ctx) =>
+              buildNodePoolHelper(ctx, {
+                maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
+                P,
+              }),
+          ),
         ]
       : []),
     ...(features.hasIntegrity
       ? [
-          buildIntegrityHelper(fresh, {
-            hasChaos: features.hasChaos,
-            tamper: options.tamper ?? 'passive',
-            P,
-          }),
+          helperGroupFrom(
+            'integrity',
+            'runtime',
+            ['_V', '_vf'],
+            (ctx) =>
+              buildIntegrityHelper(ctx, {
+                hasChaos: features.hasChaos,
+                tamper: options.tamper ?? 'passive',
+                P,
+              }),
+          ),
         ]
       : []),
   ];
-  const helperMap = new Map<string, SymId>([
+  const baseSymbols = new Map<string, SymId>([
     ['_P', P],
     ['_D', D],
     ['_mf', mf],
@@ -438,21 +527,31 @@ export function emitRegisterRuntime(
     ['_ra', ra],
     ['_sa', sa],
   ]);
-  for (const build of [...preTableHelpers, ...helperGroups]) {
-    for (const [name, sym] of Object.entries(build.symbols)) {
-      helperMap.set(name, sym);
+  const exportOwner = new Map<string, RuntimeHelperGroupDef>();
+  for (const group of helperGroups) {
+    for (const name of group.exports) {
+      if (baseSymbols.has(name) || exportOwner.has(name)) {
+        throw new RangeError(`register emitter: duplicate runtime helper ${name}`);
+      }
+      exportOwner.set(name, group.def);
     }
   }
-  // Tree-shaking: only the helper groups an emitted arm (or the dispatcher's
-  // catch path) actually names are printed. Names resolve through `helperMap`
-  // so an arm can reference any helper without shifting symbols.
-  const neededHelpers = new Set<string>(['_bi', '_ha']);
+  const blindGroup = helperGroups.find((group) => group.def.id === 'blind');
+  if (blindGroup !== undefined) buildContext.useHelperGroup(blindGroup.def);
+  // Helpers are built on first reference, so unused groups never reach the
+  // bundle and their symbols never shift the arena.
   const helper = (name: string): JsExpr => {
-    const sym = helperMap.get(name);
-    if (sym === undefined) {
+    const base = baseSymbols.get(name);
+    if (base !== undefined) return id(base);
+    const owner = exportOwner.get(name);
+    if (owner === undefined) {
       throw new RangeError(`register emitter: unknown runtime helper ${name}`);
     }
-    neededHelpers.add(name);
+    const exports = buildContext.useHelperGroup(owner);
+    const sym = exports[name];
+    if (sym === undefined) {
+      throw new RangeError(`register emitter: helper group ${owner.id} has no export ${name}`);
+    }
     return id(sym);
   };
   const release = buildRelease(hooks, buildContext);
@@ -787,10 +886,6 @@ export function emitRegisterRuntime(
     }
     return cases;
   };
-  const includedHelpers = helperGroups.filter((build) =>
-    Object.keys(build.symbols).some((name) => neededHelpers.has(name)),
-  );
-  const prelude = includedHelpers.flatMap((build) => build.stmts);
 
   const badOp = throwStmt(
     newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
@@ -1419,7 +1514,7 @@ export function emitRegisterRuntime(
     (hook) => hook.emitRuntimeSupport?.(buildContext) ?? [],
   );
   let outer: readonly JsStmt[] = [
-    ...preTableHelpers.flatMap((build) => build.stmts),
+    ...session.topStatements('pre-table'),
     ...supportStatements,
     decl(
       P,
@@ -1433,8 +1528,7 @@ export function emitRegisterRuntime(
       : [decl(drCounters, newExpr(global('Uint32Array'), [lit(256)]))]),
     ...(hopCounter === undefined ? [] : [decl(hopCounter, lit(0), 'let')]),
     ...(fiber === undefined ? [] : [decl(lastEx, un('void', lit(0)), 'let')]),
-    ...prelude,
-    ...session.topStatements(),
+    ...session.topStatements('runtime'),
     ...(release === undefined ? [] : [release.stmt]),
     ...topLevelInit,
     decl(mf, fn([mfId, mfA, mfRd, mfTv, mfCells, mfCt, mfHm, mfCc], mfBody)),

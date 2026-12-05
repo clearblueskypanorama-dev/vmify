@@ -4,9 +4,9 @@ import type { VmNodeCode, VmProgram } from './types.js';
 import { usedOpcodesOfCode } from './used.js';
 
 /**
- * Derived view of what a compiled program contains (`V2-7c-3`). Helper
- * dependency tracking moved to the emitter's `neededHelpers` set, so this type
- * no longer doubles as a manual tree-shaking table.
+ * Derived view of what a compiled program contains (`V2-7c-3`). Helper groups
+ * build on first reference (`HelperGraph`), so this type no longer doubles as a
+ * manual tree-shaking table.
  */
 export interface ProgramFeatures {
   readonly hasAsync: boolean;

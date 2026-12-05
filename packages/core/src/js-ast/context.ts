@@ -3,9 +3,10 @@ import { createSymbolArena, type SymbolArena } from './hygiene.js';
 import type { JsExpr, JsStmt, SymId } from './nodes.js';
 
 /**
- * Runtime build context (`V2-1`). Plugins register helpers here; the context
- * resolves dependencies once, captures intrinsics once and exposes the two
- * interceptors every handler must use for constants and Int32 math.
+ * Runtime build context (`V2-1`, `V2-7.3`). Plugins register helper groups
+ * here; the context resolves dependencies once, captures intrinsics once and
+ * exposes the two interceptors every handler must use for constants and Int32
+ * math.
  */
 
 export interface FrameSymbols {
@@ -20,11 +21,26 @@ export interface FrameSymbols {
   readonly thisVal: SymId;
 }
 
-export interface RuntimeHelperDef {
+export type HelperStage = 'pre-table' | 'runtime';
+
+export interface RuntimeHelperGroupDef<
+  TExports extends Record<string, SymId> = Record<string, SymId>,
+> {
   readonly id: string;
-  readonly requires?: readonly string[];
-  build(ctx: RuntimeBuildContext): { readonly sym: SymId; readonly stmts: readonly JsStmt[] };
+  /**
+   * `pre-table` helpers are declared before the program constant table (`P`).
+   * Every helper defaults to `runtime`.
+   */
+  readonly stage?: HelperStage;
+  readonly requires?: readonly RuntimeHelperGroupDef<Record<string, SymId>>[];
+  build(ctx: RuntimeBuildContext): {
+    readonly exports: TExports;
+    readonly stmts: readonly JsStmt[];
+  };
 }
+
+/** Single-function helper (`V2-1` compatibility shape). */
+export type RuntimeHelperDef = RuntimeHelperGroupDef<{ readonly fn: SymId }>;
 
 export type ReadConst = (frame: FrameSymbols, indexExpr: JsExpr) => JsExpr;
 export type EmitInt32Binary = (
@@ -37,7 +53,11 @@ export interface RuntimeBuildContext {
   freshSym(hint?: string): SymId;
   /** Capture a global path once at the top of the IIFE. */
   captureIntrinsic(path: readonly [string, ...string[]]): SymId;
-  /** Emit a registered helper and its dependencies exactly once. */
+  /** Build a registered helper group and its dependencies exactly once. */
+  useHelperGroup<TExports extends Record<string, SymId>>(
+    def: RuntimeHelperGroupDef<TExports>,
+  ): TExports;
+  /** Convenience wrapper for a single-function helper. */
   useHelper(def: RuntimeHelperDef): SymId;
   subSeed(namespace: string): number;
   readConst: ReadConst;
@@ -47,9 +67,9 @@ export interface RuntimeBuildContext {
 export interface RuntimeBuildSession {
   readonly context: RuntimeBuildContext;
   readonly arena: SymbolArena;
-  registerHelper(def: RuntimeHelperDef): void;
-  /** Top-level declarations in dependency order. */
-  topStatements(): readonly JsStmt[];
+  registerHelper(def: RuntimeHelperGroupDef): void;
+  /** Top-level declarations in dependency order, per emission stage. */
+  topStatements(stage?: HelperStage): readonly JsStmt[];
 }
 
 export interface RuntimeBuildOptions {
@@ -80,11 +100,15 @@ const defaultInt32Binary: EmitInt32Binary = (op, lhs, rhs) => {
 
 export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): RuntimeBuildSession {
   const arena = createSymbolArena(options.seed ?? 0);
-  const top: JsStmt[] = [];
+  const stages: Record<HelperStage, JsStmt[]> = { 'pre-table': [], runtime: [] };
   const intrinsics = new Map<string, SymId>();
-  const helpers = new Map<string, SymId>();
-  const registry = new Map<string, RuntimeHelperDef>();
+  const pending = new Map<string, RuntimeHelperGroupDef>();
+  const built = new Map<
+    string,
+    { readonly def: RuntimeHelperGroupDef; readonly exports: Record<string, SymId> }
+  >();
   const building = new Set<string>();
+  let currentStage: HelperStage = 'runtime';
 
   let readConst = defaultReadConst;
   if (options.wrapReadConst !== undefined) readConst = options.wrapReadConst(readConst);
@@ -106,30 +130,55 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
         expr = { kind: 'raw_prop', obj: expr, prop: part };
       }
       const sym = arena.fresh(path.join('_'));
-      top.push({ kind: 'decl', declKind: 'const', bindings: [{ sym, init: expr }] });
+      stages[currentStage].push({
+        kind: 'decl',
+        declKind: 'const',
+        bindings: [{ sym, init: expr }],
+      });
       intrinsics.set(key, sym);
       return sym;
     },
-    useHelper(def): SymId {
-      const done = helpers.get(def.id);
-      if (done !== undefined) return done;
+    useHelperGroup<TExports extends Record<string, SymId>>(
+      def: RuntimeHelperGroupDef<TExports>,
+    ): TExports {
+      const done = built.get(def.id);
+      if (done !== undefined) {
+        if (done.def !== def) {
+          throw new RangeError(`helper ${def.id} registered twice`);
+        }
+        return done.exports as TExports;
+      }
       if (building.has(def.id)) {
         throw new RangeError(`helper dependency cycle at ${def.id}`);
       }
+      const stage = def.stage ?? 'runtime';
       building.add(def.id);
-      registry.set(def.id, def);
-      for (const dependency of def.requires ?? []) {
-        const target = registry.get(dependency);
-        if (target === undefined) {
-          throw new RangeError(`helper ${def.id} requires unknown helper ${dependency}`);
+      try {
+        for (const dependency of def.requires ?? []) {
+          if (stage === 'pre-table' && (dependency.stage ?? 'runtime') !== 'pre-table') {
+            throw new RangeError(
+              `pre-table helper ${def.id} cannot require runtime helper ${dependency.id}`,
+            );
+          }
+          context.useHelperGroup(dependency);
         }
-        context.useHelper(target);
+        const previous = currentStage;
+        currentStage = stage;
+        let result: { readonly exports: TExports; readonly stmts: readonly JsStmt[] };
+        try {
+          result = def.build(context);
+        } finally {
+          currentStage = previous;
+        }
+        stages[stage].push(...result.stmts);
+        built.set(def.id, { def, exports: result.exports });
+        return result.exports;
+      } finally {
+        building.delete(def.id);
       }
-      const built = def.build(context);
-      top.push(...built.stmts);
-      helpers.set(def.id, built.sym);
-      building.delete(def.id);
-      return built.sym;
+    },
+    useHelper(def): SymId {
+      return context.useHelperGroup(def).fn;
     },
     subSeed(namespace: string): number {
       return deriveSubSeed(options.seed ?? 0, namespace);
@@ -141,15 +190,16 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
   return {
     context,
     arena,
-    registerHelper(def: RuntimeHelperDef): void {
-      const existing = registry.get(def.id);
+    registerHelper(def: RuntimeHelperGroupDef): void {
+      const existing = pending.get(def.id);
       if (existing !== undefined && existing !== def) {
         throw new RangeError(`helper ${def.id} registered twice`);
       }
-      registry.set(def.id, def);
+      pending.set(def.id, def);
     },
-    topStatements(): readonly JsStmt[] {
-      return [...top];
+    topStatements(stage?: HelperStage): readonly JsStmt[] {
+      if (stage !== undefined) return [...stages[stage]];
+      return [...stages['pre-table'], ...stages.runtime];
     },
   };
 }

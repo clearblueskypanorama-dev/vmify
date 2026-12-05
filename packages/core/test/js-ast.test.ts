@@ -7,7 +7,7 @@ import {
   printProgram,
   type JsExpr,
   type JsStmt,
-  type RuntimeHelperDef,
+  type RuntimeHelperGroupDef,
   type SymId,
 } from '../src/js-ast/index.js';
 
@@ -213,15 +213,21 @@ describe('runtime build context (V2-1)', () => {
   it('emits helper dependencies once in topological order', () => {
     const session = createRuntimeBuildSession({ seed: 1 });
     const depSym = session.arena.fresh();
-    const dep: RuntimeHelperDef = {
+    const dep: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
       id: 'dep',
-      build: () => ({ sym: depSym, stmts: [{ kind: 'decl', declKind: 'const' as const, bindings: [{ sym: depSym, init: lit(1) }] }] }),
+      build: () => ({
+        exports: { fn: depSym },
+        stmts: [{ kind: 'decl', declKind: 'const' as const, bindings: [{ sym: depSym, init: lit(1) }] }],
+      }),
     };
     const parentSym = session.arena.fresh();
-    const parent: RuntimeHelperDef = {
+    const parent: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
       id: 'parent',
-      requires: ['dep'],
-      build: () => ({ sym: parentSym, stmts: [{ kind: 'decl', declKind: 'const' as const, bindings: [{ sym: parentSym, init: id(depSym) }] }] }),
+      requires: [dep],
+      build: () => ({
+        exports: { fn: parentSym },
+        stmts: [{ kind: 'decl', declKind: 'const' as const, bindings: [{ sym: parentSym, init: id(depSym) }] }],
+      }),
     };
     session.registerHelper(dep);
     session.registerHelper(parent);

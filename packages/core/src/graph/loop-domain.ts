@@ -188,12 +188,11 @@ function protectedConstants(
   const protectedSlots = new Set<number>();
   for (const block of node.blocks) {
     for (const op of block.ops) {
-      if (MULTIPLY_OPS.has(op.op)) {
-        const reads = uniqueReads(op);
-        for (const slot of reads) if (constants.has(slot)) protectedSlots.add(slot);
-      } else if (op.op === 'BIT_XOR') {
-        const reads = uniqueReads(op);
-        for (const slot of reads) if (constants.has(slot)) protectedSlots.add(slot);
+      if (MULTIPLY_OPS.has(op.op) || op.op === 'BIT_XOR') {
+        const writes = new Set(uniqueWrites(op));
+        for (const slot of uniqueReads(op)) {
+          if (!writes.has(slot) && constants.has(slot)) protectedSlots.add(slot);
+        }
       }
     }
   }
@@ -418,8 +417,7 @@ export function planDomainEncoding(
   };
   const blocks = node.blocks.map((block) => {
     const ops: IrOp[] = [];
-    for (const op of block.ops) {
-      const dstSpec = op.op === 'CONST' || op.op === 'MUL_I32' || op.op === 'MOV'
+    for (const op of block.ops) {      const dstSpec = op.op === 'CONST' || op.op === 'MUL_I32' || op.op === 'MOV'
         ? slots.get(op.dst)
         : undefined;
       if (op.op === 'CONST' && dstSpec !== undefined) {

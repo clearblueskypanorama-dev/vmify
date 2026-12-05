@@ -1104,6 +1104,162 @@ export function emitChaosEdgeFoldLines(
 const FIBER_RATIO_SCALE = 0x10000;
 
 /**
+ * Reversible decoy lease helpers (`V2-8e`).
+ *
+ * `_i32(v)` accepts only exact Int32 values, refusing `-0`, `NaN`, floats and
+ * non-numbers. `_fl(f)` restores an active Tier 1 swap or Tier 2 XOR mask in
+ * O(1), so every exception, await and node boundary can call it unconditionally.
+ */
+export const HELPER_LEASE: RuntimeHelperGroupDef<{
+  readonly fl: SymId;
+  readonly i32: SymId;
+  readonly le: SymId;
+}> = {
+    id: 'lease',
+    build(ctx) {
+      const f = ctx.freshSym('f');
+      const v = ctx.freshSym('v');
+      const fl = ctx.freshSym('fl');
+      const i32 = ctx.freshSym('i32');
+      const le = ctx.freshSym('le');
+      const n = ctx.freshSym('n');
+      const q = ctx.freshSym('q');
+      const p = ctx.freshSym('p');
+      const m = ctx.freshSym('m');
+      const r = ctx.freshSym('r');
+      const t = ctx.freshSym('t');
+      const tier = ctx.freshSym('tier');
+      const lim = ctx.freshSym('lim');
+      const i2 = ctx.freshSym('i2');
+      const v2 = ctx.freshSym('v2');
+      const m2 = ctx.freshSym('m2');
+      const slots = prop(id(f), 'sl');
+      const ms = prop(id(f), 'ms');
+      const mm = prop(id(f), 'mm');
+      const mp = prop(id(f), 'mp');
+      const mq = prop(id(f), 'mq');
+      return {
+        exports: { fl, i32, le },
+        stmts: [
+          decl(
+            fl,
+            fn([f], [
+              ifStmt(bin('>=', ms, lit(0)), [
+                expr(assign(
+                  index(slots, ms),
+                  bin('|', bin('^', index(slots, ms), mm), lit(0)),
+                )),
+                expr(assign(ms, lit(-1))),
+                expr(assign(mm, lit(0))),
+              ]),
+              ifStmt(bin('>=', mp, lit(0)), [
+                decl(t, index(slots, mp), 'let'),
+                expr(assign(index(slots, mp), index(slots, mq))),
+                expr(assign(index(slots, mq), id(t))),
+                expr(assign(mp, lit(-1))),
+                expr(assign(mq, lit(-1))),
+              ]),
+            ]),
+          ),
+          decl(
+            i32,
+            fn(
+              [v],
+              [
+                ret(
+                  bin(
+                    '&&',
+                    bin('===', un('typeof', id(v)), lit('number')),
+                    bin(
+                      '&&',
+                      bin('===', bin('|', id(v), lit(0)), id(v)),
+                      bin('||', bin('!==', id(v), lit(0)), bin('>', bin('/', lit(1), id(v)), lit(0))),
+                    ),
+                  ),
+                ),
+              ],
+              true,
+            ),
+          ),
+          decl(
+            le,
+            fn([f, n, tier], [
+              decl(q, prop(id(n), 'q'), 'let'),
+              ifStmt(bin('!==', id(q), un('void', lit(0))), [
+                ifStmt(bin('===', prop(id(q), 'length'), lit(0)), [ret()]),
+                expr(call(id(fl), [id(f)])),
+                decl(p, index(id(q), lit(0))),
+                decl(v, index(slots, id(p))),
+                ifStmt(call(id(i32), [id(v)]), [
+                  decl(
+                    m,
+                    bin(
+                      '|',
+                      bin(
+                        '^',
+                        bin('^', prop(id(f), 'dk'), prop(id(f), 'k')),
+                        bin('*', bin('+', id(p), lit(1)), lit(0x9e3779b9)),
+                      ),
+                      lit(0),
+                    ),
+                    'let',
+                  ),
+                  ifStmt(bin('===', id(m), lit(0)), [
+                    expr(assign(id(m), lit(0x5bd1e995))),
+                  ]),
+                  expr(assign(ms, id(p))),
+                  expr(assign(mm, id(m))),
+                  expr(assign(index(slots, id(p)), bin('|', bin('^', id(v), id(m)), lit(0)))),
+                ], [
+                  ifStmt(bin('>', prop(id(q), 'length'), lit(1)), [
+                    decl(r, index(id(q), lit(1))),
+                    decl(t, index(slots, id(p)), 'let'),
+                    expr(assign(index(slots, id(p)), index(slots, id(r)))),
+                    expr(assign(index(slots, id(r)), id(t))),
+                    expr(assign(mp, id(p))),
+                    expr(assign(mq, id(r))),
+                  ]),
+                ]),
+                ret(),
+              ]),
+              ifStmt(un('!', id(tier)), [ret()]),
+              decl(
+                lim,
+                cond(bin('<', prop(slots, 'length'), lit(16)), prop(slots, 'length'), lit(16)),
+              ),
+              forRange(i2, lit(0), bin('<', id(i2), id(lim)), increment(i2), [
+                decl(v2, index(slots, id(i2))),
+                ifStmt(call(id(i32), [id(v2)]), [
+                  decl(
+                    m2,
+                    bin(
+                      '|',
+                      bin(
+                        '^',
+                        bin('^', prop(id(f), 'dk'), prop(id(f), 'k')),
+                        bin('*', bin('+', id(i2), lit(1)), lit(0x9e3779b9)),
+                      ),
+                      lit(0),
+                    ),
+                    'let',
+                  ),
+                  ifStmt(bin('===', id(m2), lit(0)), [
+                    expr(assign(id(m2), lit(0x5bd1e995))),
+                  ]),
+                  expr(assign(ms, id(i2))),
+                  expr(assign(mm, id(m2))),
+                  expr(assign(index(slots, id(i2)), bin('|', bin('^', id(v2), id(m2)), lit(0)))),
+                  ret(),
+                ]),
+              ]),
+            ]),
+          ),
+        ],
+      };
+    },
+  };
+
+/**
  * Cooperative fiber scheduler (`V2-7c-2`). This used to be a raw string
  * emitter; it is now a JsAst helper group so the dispatch arms can reference
  * the symbol through the helper graph and drop it when unused.

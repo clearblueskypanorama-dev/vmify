@@ -37,6 +37,12 @@ export interface NativeArmEnvironment {
   ) => JsExpr;
   /** Exact 32-bit multiply; `_im` under the zero-intrinsic core, else `Math.imul`. */
   readonly imul32: (lhs: JsExpr, rhs: JsExpr) => JsExpr;
+  /** Tier 2 slot read interceptor (`V2-8e`); absent keeps raw access. */
+  readonly readSlot?: (index: JsExpr) => JsExpr;
+  /** Tier 2 slot write interceptor (`V2-8e`); absent keeps raw access. */
+  readonly writeSlot?: (index: JsExpr, value: JsExpr) => JsStmt;
+  /** Restores a Tier 1/2 lease before a raw slot-window operation (`V2-8e`). */
+  readonly leaseBarrier?: () => readonly JsStmt[];
   /** Core-owned release function for one frame; absent when no hook needs it. */
   readonly release?: SymId;
   /** Per-call LUT active (`V2-5c`); arms release it before popping a frame. */
@@ -98,6 +104,20 @@ const armBreak = (env: NativeArmEnvironment): JsStmt =>
   env.splitDispatch === true ? js.continueStmt() : breakStmt;
 const increment = js.inc;
 
+/** Reads a slot through the optional `V2-8e` interceptor. */
+export const readSlot = (env: NativeArmEnvironment, at: JsExpr): JsExpr =>
+  env.readSlot === undefined ? index(id(env.s), at) : env.readSlot(at);
+
+/** Writes a slot through the optional `V2-8e` interceptor. */
+export const writeSlot = (
+  env: NativeArmEnvironment,
+  at: JsExpr,
+  value: JsExpr,
+): JsStmt =>
+  env.writeSlot === undefined
+    ? expr(assign(index(id(env.s), at), value))
+    : env.writeSlot(at, value);
+
 class ArmBuilder {
   private readonly stmts: JsStmt[] = [];
   readonly slot = (at: JsExpr): JsExpr => index(id(this.env.s), at);
@@ -151,23 +171,23 @@ class ArmBuilder {
 }
 
 function emitArithmetic(add: (opcode: number, body: readonly JsStmt[]) => void, env: NativeArmEnvironment): void {
-  const slots = (word: number): JsExpr =>
-    index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(word))));
-  const target = slots(1);
-  const left = slots(2);
-  const right = slots(3);
+  const operand = (word: number): JsExpr =>
+    index(id(env.c), bin('+', id(env.pc), lit(word)));
+  const target = operand(1);
+  const left = readSlot(env, operand(2));
+  const right = readSlot(env, operand(3));
   const assignTarget = (value: JsExpr): readonly JsStmt[] => [
-    expr(assign(target, value)),
+    writeSlot(env, target, value),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ];
   const simple = (op: string): readonly JsStmt[] => assignTarget(bin(op, left, right));
 
   add(Op.CONST, [
-    expr(assign(target, env.readConst(index(id(env.c), bin('+', id(env.pc), lit(2)))))),
+    writeSlot(env, target, env.readConst(operand(2))),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
   add(Op.MOV, [
-    expr(assign(target, slots(2))),
+    writeSlot(env, target, readSlot(env, operand(2))),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
   add(Op.ADD_I32, assignTarget(env.int32('ADD_I32', left, right)));
@@ -196,7 +216,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     expr(assign(
       id(env.pc),
       cond(
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
         bin('+', id(env.pc), lit(3)),
         index(id(env.c), bin('+', id(env.pc), lit(2))),
       ),
@@ -478,8 +498,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       id(env.pc),
       cond(
         bin('<',
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2))))
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2))))
         ),
         bin('+', id(env.pc), lit(4)),
         index(id(env.c), bin('+', id(env.pc), lit(3))),
@@ -491,8 +511,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       id(env.pc),
       cond(
         bin('>',
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2))))
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2))))
         ),
         bin('+', id(env.pc), lit(4)),
         index(id(env.c), bin('+', id(env.pc), lit(3))),
@@ -504,8 +524,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       id(env.pc),
       cond(
         bin('===',
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2))))
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2))))
         ),
         bin('+', id(env.pc), lit(4)),
         index(id(env.c), bin('+', id(env.pc), lit(3))),
@@ -518,8 +538,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       cond(
         bin('!==',
           bin('&',
-            index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-            index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2))))
+            readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
+            readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2))))
           ),
           lit(0),
         ),
@@ -532,11 +552,12 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
   const d = b.local();
   const v = b.local();
   b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-  b.declare(v, index(id(env.s), id(d)));
-  b.assign(
-    index(id(env.s), id(d)),
-    bin('^', id(v), bin('>>>', id(v), index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))))),
-  );
+  b.declare(v, readSlot(env, id(d)));
+  b.push(writeSlot(
+    env,
+    id(d),
+    bin('^', id(v), bin('>>>', id(v), readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))))),
+  ));
   b.advance(3);
   add(Op.XOR_USHR, b.build());
 
@@ -545,29 +566,31 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
   const rv = rb.local();
   const rsh = rb.local();
   rb.declare(rd, index(id(env.c), bin('+', id(env.pc), lit(1))));
-  rb.declare(rv, index(id(env.s), id(rd)));
-  rb.declare(rsh, bin('&', index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))), lit(31)));
-  rb.assign(
-    index(id(env.s), id(rd)),
+  rb.declare(rv, readSlot(env, id(rd)));
+  rb.declare(rsh, bin('&', readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))), lit(31)));
+  rb.push(writeSlot(
+    env,
+    id(rd),
     bin('|',
       bin('<<', id(rv), id(rsh)),
       bin('>>>', id(rv), bin('&', bin('-', lit(32), id(rsh)), lit(31))),
     ),
-  );
+  ));
   rb.advance(3);
   add(Op.ROTL, rb.build());
 
   const ab = new ArmBuilder(env);
   const ad = ab.local();
   ab.declare(ad, index(id(env.c), bin('+', id(env.pc), lit(1))));
-  ab.assign(
-    index(id(env.s), id(ad)),
+  ab.push(writeSlot(
+    env,
+    id(ad),
     env.int32(
       'ADD_I32',
-      index(id(env.s), id(ad)),
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+      readSlot(env, id(ad)),
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
     ),
-  );
+  ));
   ab.jump(index(id(env.c), bin('+', id(env.pc), lit(3))));
   add(Op.ADD_JMP, ab.build());
 }
@@ -604,20 +627,22 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const as = b.local();
     const ca = b.local();
     const i = b.local();
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
     b.declare(fid, index(id(env.c), bin('+', id(env.pc), lit(2))));
     b.declare(ac, index(id(env.c), bin('+', id(env.pc), lit(3))));
     b.declare(as, index(id(env.c), bin('+', id(env.pc), lit(4))));
     b.declare(ca, array([]));
     b.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     if (features.hasAsync) {
       b.push(ifStmt(prop(index(b.env.helper('_P'), id(fid)), 'a'), [
-        expr(assign(
-          index(id(env.s), id(d)),
+        writeSlot(
+          env,
+          id(d),
           b.call('_sa', [id(env.ctx), id(fid), id(ca), array([]), un('void', lit(0)), un('void', lit(0))]),
-        )),
+        ),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
         armBreak(env),
       ]));
@@ -643,13 +668,14 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const ca = b.local();
     const i = b.local();
     const m = b.local();
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.declare(fn, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(fn, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.declare(ac, index(id(env.c), bin('+', id(env.pc), lit(3))));
     b.declare(as, index(id(env.c), bin('+', id(env.pc), lit(4))));
     b.declare(ca, array([]));
     b.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     b.declare(m, b.call('_gm', [id(fn)]));
     const t = b.local();
@@ -660,10 +686,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     ];
     if (features.hasAsync) {
       body.push(ifStmt(prop(id(t), 'a'), [
-        expr(assign(
-          index(id(env.s), id(d)),
+        writeSlot(
+          env,
+          id(d),
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
-        )),
+        ),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
         armBreak(env),
       ]));
@@ -680,7 +707,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(fn), ' is not a function')));
-    b.push(expr(assign(index(id(env.s), id(d)), call(prop(id(fn), 'apply'), [un('void', lit(0)), id(ca)]))));
+    b.push(writeSlot(env, id(d), call(prop(id(fn), 'apply'), [un('void', lit(0)), id(ca)])));
     b.advance(5);
     add(Op.CALL, b.build());
   }
@@ -692,10 +719,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const ta = b.local();
     const ca = b.local();
     const m = b.local();
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.declare(fn, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    b.declare(ta, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
-    b.declare(ca, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(4)))));
+    b.declare(fn, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(ta, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    b.declare(ca, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(4)))));
     b.declare(m, b.call('_gm', [id(fn)]));
     const t = b.local();
     const bt = b.local();
@@ -705,10 +733,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     ];
     if (features.hasAsync) {
       body.push(ifStmt(prop(id(t), 'a'), [
-        expr(assign(
-          index(id(env.s), id(d)),
+        writeSlot(
+          env,
+          id(d),
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
-        )),
+        ),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
         armBreak(env),
       ]));
@@ -725,7 +754,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(fn), ' is not a function')));
-    b.push(expr(assign(index(id(env.s), id(d)), call(prop(id(fn), 'apply'), [id(ta), id(ca)]))));
+    b.push(writeSlot(env, id(d), call(prop(id(fn), 'apply'), [id(ta), id(ca)])));
     b.advance(5);
     add(Op.CALL_ARGS, b.build());
   }
@@ -741,9 +770,10 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const ca = b.local();
     const i = b.local();
     const m = b.local();
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.declare(rc, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    b.declare(ky, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    b.declare(rc, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(ky, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     b.declare(ac, index(id(env.c), bin('+', id(env.pc), lit(4))));
     b.declare(as, index(id(env.c), bin('+', id(env.pc), lit(5))));
     b.push(ifStmt(bin('==', id(rc), lit(null)), [
@@ -754,7 +784,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     b.declare(fn, index(id(rc), id(ky)));
     b.declare(ca, array([]));
     b.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     b.declare(m, b.call('_gm', [id(fn)]));
     const t = b.local();
@@ -765,10 +795,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     ];
     if (features.hasAsync) {
       body.push(ifStmt(prop(id(t), 'a'), [
-        expr(assign(
-          index(id(env.s), id(d)),
+        writeSlot(
+          env,
+          id(d),
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
-        )),
+        ),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(6)))),
         armBreak(env),
       ]));
@@ -785,21 +816,21 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(ky), ' is not a function')));
-    b.push(expr(assign(index(id(env.s), id(d)), call(prop(id(fn), 'apply'), [id(rc), id(ca)]))));
+    b.push(writeSlot(env, id(d), call(prop(id(fn), 'apply'), [id(rc), id(ca)])));
     b.advance(6);
     add(Op.CALL_METHOD, b.build());
   }
 
   {
     const b = new ArmBuilder(env);
-    const target = index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.assign(target, b.call('_cc', [
+    const target = index(id(env.c), bin('+', id(env.pc), lit(1)));
+    b.push(writeSlot(env, target, b.call('_cc', [
       id(env.ctx),
       index(id(env.c), bin('+', id(env.pc), lit(2))),
       array([]),
       id(env.tv),
       prop(id(env.f), 'hm'),
-    ]));
+    ])));
     b.advance(3);
     add(Op.MAKE_FUNCTION, b.build());
   }
@@ -810,14 +841,16 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const st = b.local();
     const cs = b.local();
     const i = b.local();
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.declare(n, index(id(env.c), bin('+', id(env.pc), lit(3))));
     b.declare(st, index(id(env.c), bin('+', id(env.pc), lit(4))));
     b.declare(cs, array([]));
     b.push(forRange(i, lit(0), bin('<', id(i), id(n)), increment(i), [
-      expr(call(prop(id(cs), 'push'), [index(id(env.s), bin('+', id(st), id(i)))])),
+      expr(call(prop(id(cs), 'push'), [readSlot(env, bin('+', id(st), id(i)))])),
     ]));
-    b.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    b.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       b.call('_cc', [
         id(env.ctx),
         index(id(env.c), bin('+', id(env.pc), lit(2))),
@@ -825,7 +858,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
         id(env.tv),
         prop(id(env.f), 'hm'),
       ]),
-    );
+    ));
     b.advance(5);
     add(Op.MAKE_CLOSURE, b.build());
   }
@@ -833,9 +866,9 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
   {
     const b = new ArmBuilder(env);
     const m = b.local();
-    b.declare(m, b.call('_gm', [index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1))))]));
+    b.declare(m, b.call('_gm', [readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1))))]));
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), [
-      expr(assign(prop(id(m), 'hm'), index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))))),
+      expr(assign(prop(id(m), 'hm'), readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))))),
     ]));
     b.advance(3);
     add(Op.SET_HOME, b.build());
@@ -852,10 +885,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     const d = b.local();
     const ct = b.local();
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.declare(ct, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(ct, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.push(ifStmt(bin('!==', b.call('_gm', [id(ct)]), un('void', lit(0))), [
       globalTypeError(lit('constructing virtualized functions is not supported yet')),
     ]));
+    b.push(...(env.leaseBarrier?.() ?? []));
     const { args, advance } = argsExpr(b, d);
     if (features.needsClass) {
       const ins = b.local();
@@ -871,7 +905,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
         ifStmt(
           bin('||', bin('===', id(ow), lit(null)), bin('===', prop(id(ow), 'ctor'), lit(null))),
           [
-            expr(assign(index(id(env.s), id(d)), id(ins))),
+            writeSlot(env, id(d), id(ins)),
             expr(assign(id(env.pc), bin('+', id(env.pc), lit(advance)))),
             armBreak(env),
           ],
@@ -897,10 +931,11 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
       ]));
     }
     b.push(functionCheck(id(ct), stringPlus(id(ct), ' is not a constructor')));
-    b.assign(
-      index(id(env.s), id(d)),
+    b.push(writeSlot(
+      env,
+      id(d),
       call(prop({ kind: 'global', name: 'Reflect' }, 'construct'), [id(ct), args]),
-    );
+    ));
     b.advance(advance);
     add(opcode, b.build());
   };
@@ -914,33 +949,35 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
     b.declare(as, index(id(env.c), bin('+', id(env.pc), lit(4))));
     b.declare(ca, array([]));
     b.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     return { args: id(ca), advance: 5 };
   });
 
   construct(Op.NEW_ARGS, (b, _d) => {
     const ca = b.local();
-    b.declare(ca, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    b.declare(ca, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     return { args: id(ca), advance: 4 };
   });
 }
 
 function emitCells(add: (opcode: number, body: readonly JsStmt[]) => void, env: NativeArmEnvironment): void {
   add(Op.GET_THIS, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       id(env.tv),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(2)))),
   ]);
 
   {
     const b = new ArmBuilder(env);
-    b.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-      object([{ key: 'value', value: index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))) }]),
-    );
+    b.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
+      object([{ key: 'value', value: readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))) }]),
+    ));
     b.advance(3);
     add(Op.CELL_NEW, b.build());
   }
@@ -948,22 +985,23 @@ function emitCells(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
   {
     const b = new ArmBuilder(env);
     const cl = b.local();
-    b.declare(cl, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(cl, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.push(ifStmt(bin('===', prop(id(cl), 'value'), b.helper('_T')), [
       throwStmt(newExpr({ kind: 'global', name: 'ReferenceError' }, [lit('TDZ')])),
     ]));
-    b.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    b.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       prop(id(cl), 'value'),
-    );
+    ));
     b.advance(3);
     add(Op.CELL_GET, b.build());
   }
 
   add(Op.CELL_SET, [
     expr(assign(
-      prop(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), 'value'),
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+      prop(readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))), 'value'),
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
     )),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
@@ -981,30 +1019,32 @@ function emitClassAdd(
     const ct = builder.local();
     const pr = builder.local();
     const nm = builder.local();
-    builder.declare(ct, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    builder.declare(pr, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    builder.declare(ct, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    builder.declare(pr, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     builder.declare(nm, builder.constAt(4));
     builder.push(ifStmt(
       bin('&&', bin('!==', id(pr), lit(null)), un('!', builder.call('_ic', [id(pr)]))),
       [throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('Class extends value is not a constructor')]))],
     ));
-    builder.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    builder.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       newExpr(builder.helper('_Cls'), [id(ct), id(nm), id(pr)]),
-    );
+    ));
     builder.advance(5);
     add(Op.MAKE_CLASS, builder.build());
   }
 
   add(Op.GET_SUPER, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(prop({ kind: 'global', name: 'Reflect' }, 'get'), [
         call(env.helper('_sb'), [prop(id(env.f), 'hm')]),
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
         id(env.tv),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
 
@@ -1019,15 +1059,16 @@ function emitClassAdd(
     const ca = builder.local();
     const i = builder.local();
     const m = builder.local();
+    builder.push(...(env.leaseBarrier?.() ?? []));
     builder.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
     builder.declare(base, builder.call('_sb', [prop(id(env.f), 'hm')]));
-    builder.declare(ky, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    builder.declare(ky, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     builder.declare(ac, index(id(env.c), bin('+', id(env.pc), lit(3))));
     builder.declare(as, index(id(env.c), bin('+', id(env.pc), lit(4))));
     builder.declare(fn, call(prop({ kind: 'global', name: 'Reflect' }, 'get'), [id(base), id(ky), id(env.tv)]));
     builder.declare(ca, array([]));
     builder.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     builder.declare(m, builder.call('_gm', [id(fn)]));
     const t = builder.local();
@@ -1038,10 +1079,11 @@ function emitClassAdd(
     ];
     if (features.hasAsync) {
       body.push(ifStmt(prop(id(t), 'a'), [
-        expr(assign(
-          index(id(env.s), id(d)),
+        writeSlot(
+          env,
+          id(d),
           builder.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
-        )),
+        ),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
         armBreak(env),
       ]));
@@ -1062,10 +1104,11 @@ function emitClassAdd(
         bin('+', call({ kind: 'global', name: 'String' }, [id(ky)]), lit(' is not a function')),
       ])),
     ]));
-    builder.assign(
-      index(id(env.s), id(d)),
+    builder.push(writeSlot(
+      env,
+      id(d),
       call(prop(id(fn), 'apply'), [id(env.tv), id(ca)]),
-    );
+    ));
     builder.advance(5);
     add(Op.CALL_SUPER, builder.build());
   }
@@ -1080,6 +1123,7 @@ function emitClassAdd(
     const tm = builder.local();
     const ca = builder.local();
     const i = builder.local();
+    builder.push(...(env.leaseBarrier?.() ?? []));
     builder.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
     builder.declare(ac, index(id(env.c), bin('+', id(env.pc), lit(2))));
     builder.declare(as, index(id(env.c), bin('+', id(env.pc), lit(3))));
@@ -1100,7 +1144,7 @@ function emitClassAdd(
     builder.push(ifStmt(
       bin('||', bin('===', id(t), lit(null)), bin('===', prop(id(t), 'ctor'), lit(null))),
       [
-        expr(assign(index(id(env.s), id(d)), id(env.tv))),
+        writeSlot(env, id(d), id(env.tv)),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
         armBreak(env),
       ],
@@ -1108,7 +1152,7 @@ function emitClassAdd(
     builder.declare(tm, builder.call('_gm', [prop(id(t), 'ctor')]));
     builder.declare(ca, array([]));
     builder.push(forRange(i, lit(0), bin('<', id(i), id(ac)), increment(i), [
-      expr(call(prop(id(ca), 'push'), [index(id(env.s), bin('+', id(as), id(i)))])),
+      expr(call(prop(id(ca), 'push'), [readSlot(env, bin('+', id(as), id(i)))])),
     ]));
     builder.push(expr(assign(prop(id(env.f), 'pc'), bin('+', id(env.pc), lit(4)))));
     builder.push(expr(assign(
@@ -1136,8 +1180,9 @@ function emitClassAdd(
     const ow = builder.local();
     const t = builder.local();
     const tm = builder.local();
+    builder.push(...(env.leaseBarrier?.() ?? []));
     builder.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    builder.declare(ca, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    builder.declare(ca, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     builder.declare(ow, prop(id(env.f), 'cc'));
     builder.push(ifStmt(
       bin('||', bin('===', id(ow), lit(null)), bin('===', prop(id(ow), 'parent'), lit(null))),
@@ -1155,7 +1200,7 @@ function emitClassAdd(
     builder.push(ifStmt(
       bin('||', bin('===', id(t), lit(null)), bin('===', prop(id(t), 'ctor'), lit(null))),
       [
-        expr(assign(index(id(env.s), id(d)), id(env.tv))),
+        writeSlot(env, id(d), id(env.tv)),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
         armBreak(env),
       ],
@@ -1187,7 +1232,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
   {
     const b = new ArmBuilder(env);
     const v = b.local();
-    b.declare(v, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))));
+    b.declare(v, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))));
     b.push(ifStmt(
       bin('||',
         bin('===', id(v), lit(null)),
@@ -1215,10 +1260,11 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
       target: prop(id(env.f), 'ao'),
       value: b.call('_ca', [prop(id(env.f), 'a')]),
     }));
-    b.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    b.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       prop(id(env.f), 'ao'),
-    );
+    ));
     b.advance(2);
     add(Op.GET_ARGS, b.build());
   }
@@ -1226,7 +1272,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
   {
     const b = new ArmBuilder(env);
     const v = b.local();
-    b.declare(v, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))));
+    b.declare(v, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))));
     b.push(ifStmt(
       bin('||',
         bin('===', id(v), lit(null)),
@@ -1242,45 +1288,49 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
   }
 
   add(Op.REST_ARGS, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(prop(prop(id(env.f), 'a'), 'slice'), [
         index(id(env.c), bin('+', id(env.pc), lit(2))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
 
   add(Op.ARRAY_REST, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(env.helper('_ar'), [
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
         index(id(env.c), bin('+', id(env.pc), lit(3))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ]);
 
   add(Op.OBJECT_REST, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(env.helper('_or'), [
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ]);
 
   add(Op.NEW_REGEXP, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       newExpr({ kind: 'global', name: 'RegExp' }, [
         env.readConst(index(id(env.c), bin('+', id(env.pc), lit(2)))),
         env.readConst(index(id(env.c), bin('+', id(env.pc), lit(3)))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ]);
 
@@ -1288,7 +1338,7 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     const b = new ArmBuilder(env);
     const v = b.local();
     const ca = b.local();
-    b.declare(v, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), 'let');
+    b.declare(v, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))), 'let');
     b.push(ifStmt(
       bin('&&',
         bin('!==', prop(id(env.f), 'ct'), un('void', lit(0))),
@@ -1350,11 +1400,12 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
     const pr = b.local();
     const rp = b.local();
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.declare(pr, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(pr, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.declare(rp, index(id(env.c), bin('+', id(env.pc), lit(3))));
     b.push(ifStmt(bin('===', prop(id(env.ex), 'cap'), lit(null)), [
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('await outside async')])),
     ]));
+    b.push(...(env.leaseBarrier?.() ?? []));
     if (env.hops !== undefined) {
       b.assign(prop(id(env.f), 'aw'), lit(1));
     }
@@ -1381,20 +1432,22 @@ function emitFrames(add: (opcode: number, body: readonly JsStmt[]) => void, env:
 function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, env: NativeArmEnvironment): void {
   const { features } = env;
   const binary4 = (op: string): readonly JsStmt[] => [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       bin(op,
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3))))
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3))))
       ),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ];
   const unary3 = (transform: (value: JsExpr) => JsExpr): readonly JsStmt[] => [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-      transform(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2))))),
-    )),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
+      transform(readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2))))),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ];
 
@@ -1415,29 +1468,31 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
   {
     const b = new ArmBuilder(env);
     const v = b.local();
-    b.declare(v, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(v, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.push(ifStmt(bin('===', id(v), b.helper('_T')), [
       throwStmt(newExpr({ kind: 'global', name: 'ReferenceError' }, [lit('TDZ')])),
     ]));
     const typeOf = un('typeof', id(v));
-    b.assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    b.push(writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       features.needsClass
         ? cond(b.call('_ic', [id(v)]), lit('function'), typeOf)
         : typeOf,
-    );
+    ));
     b.advance(3);
     add(Op.TYPEOF, b.build());
   }
 
   add(Op.LOAD_GLOBAL, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(env.helper('_lg'), [
         id(env.ctx),
         env.readConst(index(id(env.c), bin('+', id(env.pc), lit(2)))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
 
@@ -1445,34 +1500,36 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     expr(call(env.helper('_sg'), [
       id(env.ctx),
       env.readConst(index(id(env.c), bin('+', id(env.pc), lit(1)))),
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
       bin('!==', index(id(env.c), bin('+', id(env.pc), lit(3))), lit(0)),
     ])),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ]);
 
   add(Op.TYPEOF_GLOBAL, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(env.helper('_tg'), [
         id(env.ctx),
         env.readConst(index(id(env.c), bin('+', id(env.pc), lit(2)))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
 
   add(Op.LOAD_UNINIT, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       env.helper('_T'),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(2)))),
   ]);
 
   add(Op.CHECK_TDZ, [
     ifStmt(
-      bin('===', index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), env.helper('_T')),
+      bin('===', readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))), env.helper('_T')),
       [throwStmt(newExpr({ kind: 'global', name: 'ReferenceError' }, [lit('TDZ')]))],
     ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(2)))),
@@ -1482,7 +1539,7 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const b = new ArmBuilder(env);
     const t = b.local();
     b.declare(t, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.assign(index(id(env.s), id(t)), b.call('_sn', [index(id(env.s), id(t)), lit(1)]));
+    b.push(writeSlot(env, id(t), b.call('_sn', [readSlot(env, id(t)), lit(1)])));
     b.advance(2);
     add(Op.INC, b.build());
   }
@@ -1491,7 +1548,7 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const b = new ArmBuilder(env);
     const t = b.local();
     b.declare(t, index(id(env.c), bin('+', id(env.pc), lit(1))));
-    b.assign(index(id(env.s), id(t)), b.call('_sn', [index(id(env.s), id(t)), lit(-1)]));
+    b.push(writeSlot(env, id(t), b.call('_sn', [readSlot(env, id(t)), lit(-1)])));
     b.advance(2);
     add(Op.DEC, b.build());
   }
@@ -1503,16 +1560,17 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const o = b.local();
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
     b.declare(r, index(id(env.c), bin('+', id(env.pc), lit(2))));
-    b.declare(o, b.call('_tn', [index(id(env.s), id(r))]));
-    b.push(ifStmt(bin('!==', id(d), id(r)), [expr(assign(index(id(env.s), id(d)), id(o)))]));
-    b.assign(
-      index(id(env.s), id(r)),
+    b.declare(o, b.call('_tn', [readSlot(env, id(r))]));
+    b.push(ifStmt(bin('!==', id(d), id(r)), [writeSlot(env, id(d), id(o))]));
+    b.push(writeSlot(
+      env,
+      id(r),
       cond(
         bin('===', un('typeof', id(o)), lit('bigint')),
         bin('+', id(o), lit(1n)),
         bin('+', id(o), lit(1)),
       ),
-    );
+    ));
     b.advance(3);
     add(Op.POST_INC, b.build());
   }
@@ -1524,36 +1582,38 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const o = b.local();
     b.declare(d, index(id(env.c), bin('+', id(env.pc), lit(1))));
     b.declare(r, index(id(env.c), bin('+', id(env.pc), lit(2))));
-    b.declare(o, b.call('_tn', [index(id(env.s), id(r))]));
-    b.push(ifStmt(bin('!==', id(d), id(r)), [expr(assign(index(id(env.s), id(d)), id(o)))]));
-    b.assign(
-      index(id(env.s), id(r)),
+    b.declare(o, b.call('_tn', [readSlot(env, id(r))]));
+    b.push(ifStmt(bin('!==', id(d), id(r)), [writeSlot(env, id(d), id(o))]));
+    b.push(writeSlot(
+      env,
+      id(r),
       cond(
         bin('===', un('typeof', id(o)), lit('bigint')),
         bin('-', id(o), lit(1n)),
         bin('-', id(o), lit(1)),
       ),
-    );
+    ));
     b.advance(3);
     add(Op.POST_DEC, b.build());
   }
 
   add(Op.THROW, [
-    throwStmt(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1))))),
+    throwStmt(readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1))))),
   ]);
 
   add(Op.OBJ_NEW, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       object([]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(2)))),
   ]);
 
   add(Op.OBJ_SPREAD, [
     expr(call(env.helper('_cp'), [
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))),
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
     ])),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
@@ -1567,17 +1627,18 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     b.declare(n, index(id(env.c), bin('+', id(env.pc), lit(2))));
     b.declare(st, index(id(env.c), bin('+', id(env.pc), lit(3))));
     b.declare(a, array([]));
+    b.push(...(env.leaseBarrier?.() ?? []));
     b.push(forRange(i, lit(0), bin('<', id(i), id(n)), increment(i), [
-      expr(call(prop(id(a), 'push'), [index(id(env.s), bin('+', id(st), id(i)))])),
+      expr(call(prop(id(a), 'push'), [readSlot(env, bin('+', id(st), id(i)))])),
     ]));
-    b.assign(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), id(a));
+    b.push(writeSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1))), id(a)));
     b.advance(4);
     add(Op.ARR_NEW, b.build());
   }
 
   add(Op.ARR_PUSH, [
-    expr(call(prop(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), 'push'), [
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+    expr(call(prop(readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))), 'push'), [
+      readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
     ])),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
   ]);
@@ -1586,14 +1647,14 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const b = new ArmBuilder(env);
     const t = b.local();
     const ky = b.local();
-    b.declare(t, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    b.declare(ky, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    b.declare(t, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(ky, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     b.push(ifStmt(bin('==', id(t), lit(null)), [
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [
         bin('+', lit('Cannot read properties of '), call({ kind: 'global', name: 'String' }, [id(t)])),
       ])),
     ]));
-    b.assign(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), index(id(t), id(ky)));
+    b.push(writeSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1))), index(id(t), id(ky))));
     b.advance(4);
     add(Op.GET_PROP, b.build());
   }
@@ -1602,14 +1663,14 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const b = new ArmBuilder(env);
     const t = b.local();
     const ky = b.local();
-    b.declare(t, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))));
-    b.declare(ky, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(t, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1)))));
+    b.declare(ky, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     b.push(ifStmt(
       bin('&&',
         un('!', call(prop({ kind: 'global', name: 'Reflect' }, 'set'), [
           id(t),
           id(ky),
-          index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))),
+          readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))),
         ])),
         index(id(env.c), bin('+', id(env.pc), lit(4))),
       ),
@@ -1624,8 +1685,8 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
     const t = b.local();
     const ky = b.local();
     const ok = b.local();
-    b.declare(t, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    b.declare(ky, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    b.declare(t, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    b.declare(ky, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     b.push(ifStmt(bin('==', id(t), lit(null)), [
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('Cannot convert undefined or null to object')])),
     ]));
@@ -1637,19 +1698,20 @@ function emitAnyValues(add: (opcode: number, body: readonly JsStmt[]) => void, e
       bin('&&', un('!', id(ok)), index(id(env.c), bin('+', id(env.pc), lit(4)))),
       [throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [lit('Cannot delete property')]))],
     ));
-    b.assign(index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))), id(ok));
+    b.push(writeSlot(env, index(id(env.c), bin('+', id(env.pc), lit(1))), id(ok)));
     b.advance(5);
     add(Op.DEL_PROP, b.build());
   }
 
   add(Op.IN, [
-    expr(assign(
-      index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(1)))),
+    writeSlot(
+      env,
+      index(id(env.c), bin('+', id(env.pc), lit(1))),
       call(prop({ kind: 'global', name: 'Reflect' }, 'has'), [
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))),
-        index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))),
+        readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))),
       ]),
-    )),
+    ),
     expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
   ]);
 }
@@ -1743,7 +1805,7 @@ function buildSuperopArm(
       }
       return id(sym);
     }
-    return index(id(env.s), word(arg));
+    return readSlot(env, word(arg));
   };
 
   for (const entry of spec.steps) {
@@ -1756,7 +1818,7 @@ function buildSuperopArm(
       temps.set(entry.dst.index, sym);
       b.declare(sym, value);
     } else {
-      b.assign(index(id(env.s), word(entry.dst)), value);
+      b.push(writeSlot(env, word(entry.dst), value));
     }
   }
   b.advance(1 + spec.operands.length);
@@ -1771,8 +1833,11 @@ function buildColdSuperopArm(
   const b = new ArmBuilder(env);
   const word = (at: number): JsExpr =>
     index(id(env.c), bin('+', id(env.pc), lit(1 + at)));
-  const slot = (at: number): JsExpr => index(id(env.s), word(at));
+  const slot = (at: number): JsExpr => readSlot(env, word(at));
   const constant = (at: number): JsExpr => env.readConst(word(at));
+  const store = (at: number, value: JsExpr): void => {
+    b.push(writeSlot(env, word(at), value));
+  };
   const checkNull = (value: SymId): void => {
     b.push(ifStmt(bin('==', id(value), lit(null)), [
       throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [
@@ -1788,18 +1853,18 @@ function buildColdSuperopArm(
       const obj = b.local();
       b.declare(obj, call(env.helper('_lg'), [id(env.ctx), constant(1)]));
       checkNull(obj);
-      b.assign(slot(0), index(id(obj), constant(2)));
+      store(0, index(id(obj), constant(2)));
       break;
     }
     case 'get-prop-const': {
       const obj = b.local();
       b.declare(obj, slot(1));
       checkNull(obj);
-      b.assign(slot(0), index(id(obj), constant(2)));
+      store(0, index(id(obj), constant(2)));
       break;
     }
     case 'const-add-i32':
-      b.assign(slot(0), env.int32('ADD_I32', slot(1), constant(2)));
+      store(0, env.int32('ADD_I32', slot(1), constant(2)));
       break;
     default:
       throw new RangeError(`unsupported cold superop template ${String(spec.template)}`);

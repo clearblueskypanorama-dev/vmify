@@ -30,6 +30,7 @@ import {
   NODE_FLAG_DIGEST,
   NODE_FLAG_ENGINE,
   NODE_FLAG_PERMUTATION,
+  NODE_FLAG_QUIESCENT,
   NODE_FLAG_ROLLING,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
@@ -251,6 +252,7 @@ function writeNode(
   if (writeDigest) flags |= NODE_FLAG_DIGEST;
   if (node.sealed === true) flags |= NODE_FLAG_SEALED;
   if (node.rolling === true) flags |= NODE_FLAG_ROLLING;
+  if (node.quiescentSlots !== undefined) flags |= NODE_FLAG_QUIESCENT;
   writer.u8(flags);
   if (node.engine !== undefined) writer.varint(node.engine);
   if (node.permutation !== undefined) {
@@ -258,6 +260,10 @@ function writeNode(
     for (const slot of node.permutation) writer.varint(slot);
   }
   if (writeDigest) writer.varint(node.digest!);
+  if (node.quiescentSlots !== undefined) {
+    writer.varint(node.quiescentSlots.length);
+    for (const slot of node.quiescentSlots) writer.varint(slot);
+  }
 }
 
 function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
@@ -275,6 +281,13 @@ function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
     for (let i = 0; i < length; i++) permutation.push(reader.varint());
   }
   const digest = (flags & NODE_FLAG_DIGEST) !== 0 ? reader.varint() : undefined;
+  let quiescentSlots: number[] | undefined;
+  if ((flags & NODE_FLAG_QUIESCENT) !== 0) {
+    const length = reader.varint();
+    if (length > reader.remaining) throw new RangeError('packed quiescent list is truncated');
+    quiescentSlots = [];
+    for (let i = 0; i < length; i++) quiescentSlots.push(reader.varint());
+  }
   return {
     nodeId: 0,
     code,
@@ -286,6 +299,7 @@ function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
     ...(digest === undefined ? {} : { digest }),
     ...((flags & NODE_FLAG_SEALED) === 0 ? {} : { sealed: true }),
     ...((flags & NODE_FLAG_ROLLING) === 0 ? {} : { rolling: true }),
+    ...(quiescentSlots === undefined ? {} : { quiescentSlots }),
   };
 }
 

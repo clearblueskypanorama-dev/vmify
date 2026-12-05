@@ -4,6 +4,7 @@ import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
 import { createSeededPrng } from '../../mutation/prng.js';
 import { deriveSubSeed } from '../../mutation/seed.js';
 import type { NativeArmEnvironment } from './arms.js';
+import { readSlot, writeSlot } from './arms.js';
 
 /**
  * v2 merged handlers (`V2-5a`, `docs/IR.md` §4.29).
@@ -240,12 +241,12 @@ export function buildMergedArm(
   if (signature === 'W,R,R') {
     const x = env.fresh();
     const y = env.fresh();
-    register(x, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
-    register(y, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(3)))));
+    register(x, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    register(y, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(3)))));
     for (const op of group) syms.set(op, expressionOf(op, signature, env, id(x), id(y)));
   } else if (signature === 'W,R') {
     const x = env.fresh();
-    register(x, index(id(env.s), index(id(env.c), bin('+', id(env.pc), lit(2)))));
+    register(x, readSlot(env, index(id(env.c), bin('+', id(env.pc), lit(2)))));
     for (const op of group) syms.set(op, expressionOf(op, signature, env, id(x)));
   } else if (signature === 'W,C') {
     const at = env.fresh();
@@ -266,7 +267,7 @@ export function buildMergedArm(
     const op = group[i]!;
     value = cond(bin('===', id(p), lit(labelOf(op))), syms.get(op)!, value);
   }
-  stmts.push(expr(assign(index(id(env.s), id(d)), value)));
+  stmts.push(writeSlot(env, id(d), value));
   const words = signature === 'W,R,R' ? 4 : signature === 'W' ? 2 : 3;
   stmts.push(expr(assign(id(env.pc), bin('+', id(env.pc), lit(words)))));
   return stmts;

@@ -208,22 +208,30 @@ function applyOp(
 
 function meetInto(target: Map<number, SlotFact>, source: ReadonlyMap<number, SlotFact>): boolean {
   let changed = false;
-  for (const [slot, fact] of [...target]) {
+  for (const slot of new Set([...target.keys(), ...source.keys()])) {
+    const fact = target.get(slot);
     const other = source.get(slot);
-    if (other === undefined || !fact.int32 || !other.int32) {
-      target.delete(slot);
-      changed = true;
-      continue;
+    let next: SlotFact | undefined;
+    if (fact === undefined || other === undefined || !fact.int32 || !other.int32) {
+      next = undefined;
+    } else if (fact.constant === undefined || other.constant === undefined) {
+      next = { int32: true };
+    } else if (fact.constant === other.constant) {
+      next = fact;
+    } else {
+      next = { int32: true };
     }
-    if (fact.constant === undefined) {
-      if (other.constant !== undefined) {
-        target.set(slot, other);
+    if (next === undefined) {
+      if (fact !== undefined) {
+        target.delete(slot);
         changed = true;
       }
-      continue;
-    }
-    if (other.constant !== fact.constant) {
-      target.set(slot, { int32: true });
+    } else if (
+      fact === undefined ||
+      fact.int32 !== next.int32 ||
+      fact.constant !== next.constant
+    ) {
+      target.set(slot, next);
       changed = true;
     }
   }
@@ -337,39 +345,19 @@ export function analyzeLiveness(
     }
   }
 
-  // Forward must analysis. Roots (a chosen entry plus blocks without local
-  // predecessors) start empty because their incoming values cross a mesh
-  // boundary; every other block starts at TOP and is refined by predecessors.
-  const slotCount =
-    options.slotCount ??
-    Math.max(0, ...[...defs.keys(), ...uses.keys()].map((slot) => slot + 1));
-  const top = (): Map<number, SlotFact> => {
-    const map = new Map<number, SlotFact>();
-    for (let slot = 0; slot < slotCount; slot++) map.set(slot, { int32: true });
-    return map;
-  };
+  // Forward must analysis. Roots start at BOTTOM (unknown) and every other
+  // block joins its predecessors' exits; the worklist keeps the lattice
+  // monotone so loop headers do not oscillate.
   const roots = new Set(blocks.filter((block) => (predecessors.get(block.id)?.length ?? 0) === 0).map((block) => block.id));
   if (options.entryBlockId !== undefined && byId.has(options.entryBlockId)) {
     roots.add(options.entryBlockId);
   }
   if (roots.size === 0) roots.add(blocks[0]!.id);
   const entries = new Map<number, Map<number, SlotFact>>();
-  for (const block of blocks) {
-    entries.set(block.id, roots.has(block.id) ? new Map() : top());
-  }
-  const reachable = new Set<number>();
-  const queue = [...roots];
-  while (queue.length > 0) {
-    const id = queue.pop()!;
-    if (reachable.has(id)) continue;
-    reachable.add(id);
-    for (const next of successors.get(id) ?? []) {
-      if (!reachable.has(next)) queue.push(next);
-    }
-  }
   const exits = new Map<number, Map<number, SlotFact>>();
   for (const block of blocks) {
-    exits.set(block.id, roots.has(block.id) ? new Map() : top());
+    entries.set(block.id, new Map());
+    exits.set(block.id, new Map());
   }
   const sameFacts = (
     a: ReadonlyMap<number, SlotFact>,
@@ -383,35 +371,42 @@ export function analyzeLiveness(
     }
     return true;
   };
-  let factChanged = true;
-  while (factChanged) {
-    factChanged = false;
-    for (const block of blocks) {
-      if (!reachable.has(block.id)) continue;
-      const predList = [
-        ...new Set(
-          (predecessors.get(block.id) ?? []).filter((pred) => reachable.has(pred)),
-        ),
-      ];
-      let entry: Map<number, SlotFact>;
-      if (roots.has(block.id) || predList.length === 0) {
-        entry = new Map();
-      } else {
-        entry = top();
-        for (const pred of predList) {
-          meetInto(entry, exits.get(pred) ?? new Map());
+  const processed = new Set<number>();
+  const worklist = [...roots];
+  const queued = new Set(roots);
+  while (worklist.length > 0) {
+    const id = worklist.pop()!;
+    queued.delete(id);
+    const firstVisit = !processed.has(id);
+    const block = byId.get(id)!;
+    const predList = [
+      ...new Set(
+        (predecessors.get(id) ?? []).filter((pred) => processed.has(pred)),
+      ),
+    ];
+    let entry: Map<number, SlotFact> | undefined;
+    if (!roots.has(id) && predList.length > 0) {
+      for (const pred of predList) {
+        const predExit = exits.get(pred) ?? new Map<number, SlotFact>();
+        if (entry === undefined) entry = new Map(predExit);
+        else meetInto(entry, predExit);
+      }
+    }
+    const entryMap = entry ?? new Map<number, SlotFact>();
+    const entryChanged = !sameFacts(entryMap, entries.get(id)!);
+    if (entryChanged) entries.set(id, entryMap);
+    const state = new Map(entryMap);
+    for (const op of block.ops) applyOp(op, state, moduleConstants);
+    for (const slot of writeTerminatorSlots(block.terminator)) state.delete(slot);
+    const exitChanged = !sameFacts(state, exits.get(id)!);
+    if (exitChanged) exits.set(id, state);
+    processed.add(id);
+    if (entryChanged || exitChanged || firstVisit) {
+      for (const next of successors.get(id) ?? []) {
+        if (!queued.has(next)) {
+          queued.add(next);
+          worklist.push(next);
         }
-      }
-      if (!sameFacts(entry, entries.get(block.id)!)) {
-        entries.set(block.id, entry);
-        factChanged = true;
-      }
-      const state = new Map(entry);
-      for (const op of block.ops) applyOp(op, state, moduleConstants);
-      for (const slot of writeTerminatorSlots(block.terminator)) state.delete(slot);
-      if (!sameFacts(state, exits.get(block.id)!)) {
-        exits.set(block.id, state);
-        factChanged = true;
       }
     }
   }
@@ -421,7 +416,7 @@ export function analyzeLiveness(
   const defFacts = new Map<number, SlotFact[]>();
   const before = new Map<number, Map<number, ReadonlyMap<number, SlotFact>>>();
   for (const block of blocks) {
-    if (!reachable.has(block.id)) continue;
+    if (!processed.has(block.id)) continue;
     const state = new Map(entries.get(block.id)!);
     const blockBefore = new Map<number, ReadonlyMap<number, SlotFact>>();
     block.ops.forEach((op, opIndex) => {

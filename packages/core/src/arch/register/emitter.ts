@@ -56,6 +56,7 @@ import {
   buildSynthesisHelper,
   buildTdzHelper,
   HELPER_IMUL32,
+  HELPER_LEASE,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
 import {
@@ -138,6 +139,8 @@ export interface RegisterEmitOptions {
   readonly asyncHops?: AsyncHopPolicy;
   /** Sync cooperative fiber interleaving (`V2-5c`); needs mesh. */
   readonly fiber?: FiberPolicy;
+  /** Two-tier reversible fiber decoys (`V2-8e`); needs mesh and fiber. */
+  readonly reversibleFiberDecoys?: boolean;
   /**
    * Emit a dispatch counter array and expose it as `entry.counters()`
    * (`V2-6b`). Used by bench; production builds leave this off.
@@ -314,6 +317,9 @@ function nodeExpr(
   if (node.permutation !== undefined) {
     props.push({ key: 'y', value: array(node.permutation.map((slot) => lit(slot))) });
   }
+  if (node.quiescentSlots !== undefined) {
+    props.push({ key: 'q', value: array(node.quiescentSlots.map((slot) => lit(slot))) });
+  }
   if (node.engine !== undefined) props.push({ key: 'e', value: lit(node.engine) });
   if (node.digest !== undefined && !omitDigest) {
     props.push({ key: 'd', value: lit(node.digest) });
@@ -449,6 +455,9 @@ export function emitRegisterRuntime(
       ? options.asyncHops
       : undefined;
   const fiber = options.fiber !== undefined && features.hasMesh ? options.fiber : undefined;
+  const reversibleDecoys =
+    options.reversibleFiberDecoys === true && features.hasMesh && fiber !== undefined;
+  const lease = reversibleDecoys ? buildContext.useHelperGroup(HELPER_LEASE) : undefined;
   const hopCounter = hops === undefined ? undefined : fresh();
 
   const P = fresh();
@@ -672,6 +681,7 @@ export function emitRegisterRuntime(
             ...(perCall === undefined ? {} : { perCall: true }),
             ...(options.palette === undefined ? {} : { palette: options.palette }),
             ...(features.hasRolling ? { rolling: true } : {}),
+            ...(reversibleDecoys ? { quiescent: true } : {}),
           }),
         );
   const rawPrelude: string[] = hooks.flatMap(
@@ -782,6 +792,14 @@ export function emitRegisterRuntime(
       { key: 'hm', value: id(mfHm) },
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
+      ...(reversibleDecoys
+        ? [
+            { key: 'ms', value: lit(-1) },
+            { key: 'mm', value: lit(0) },
+            { key: 'mp', value: lit(-1) },
+            { key: 'mq', value: lit(-1) },
+          ]
+        : []),
       ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
       ...(features.hasRolling
         ? [
@@ -847,6 +865,9 @@ export function emitRegisterRuntime(
           expr(assign(prop(id(mfFrame), 'ep'), helper('_EP'))),
         ]),
     ...buildFrameEnter(hooks, mfFrame, id(mfId), buildContext),
+    ...(lease === undefined || !features.hasMesh
+      ? []
+      : [expr(call(id(lease.le), [id(mfFrame), id(mfNode), lit(0)]))]),
     ret(id(mfFrame)),
   ];
 
@@ -932,22 +953,37 @@ export function emitRegisterRuntime(
         : buildContext.readConst
       : (frame, indexExpr) => call(helper('_ck'), [id(frame.frame), indexExpr]),
   );
-  const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
-    hooks.flatMap(
+  const nodeBeforeSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => [
+    ...(lease === undefined
+      ? []
+      : [expr(call(id(lease.fl), [id(drFrame)]))]),
+    ...hooks.flatMap(
       (hook) =>
         hook.onNodeBeforeSwitch?.(
           { frame: frameSymbols, fromNode, toNode },
           buildContext,
         ) ?? [],
-    );
-  const nodeAfterSwitch = (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] =>
-    hooks.flatMap(
-      (hook) =>
-        hook.onNodeAfterSwitch?.(
-          { frame: frameSymbols, fromNode, toNode },
-          buildContext,
-        ) ?? [],
-    );
+    ),
+  ];
+  const nodeAfterSwitchFor = (allowTier2: boolean) =>
+    (fromNode: JsExpr, toNode: JsExpr): readonly JsStmt[] => {
+      const switched = hooks.flatMap(
+        (hook) =>
+          hook.onNodeAfterSwitch?.(
+            { frame: frameSymbols, fromNode, toNode },
+            buildContext,
+          ) ?? [],
+      );
+      if (lease === undefined) return switched;
+      const node = index(prop(prop(id(drFrame), 'fn'), 'n'), toNode);
+      return [
+        ...switched,
+        expr(call(id(lease.le), [id(drFrame), node, lit(allowTier2 ? 1 : 0)])),
+      ];
+    };
+  const hotNodeAfterSwitch = nodeAfterSwitchFor(false);
+  const coldNodeAfterSwitch = nodeAfterSwitchFor(true);
+  const nodeAfterSwitch = coldNodeAfterSwitch;
   const rollingOpExpr = (): JsExpr => {
     const plain = index(id(drCode), id(drPc));
     if (imulSym === undefined) return plain;
@@ -1016,6 +1052,49 @@ export function emitRegisterRuntime(
     nodeBeforeSwitch,
     nodeAfterSwitch,
   };
+  const leaseBarrier = reversibleDecoys && lease !== undefined
+    ? (): readonly JsStmt[] => [expr(call(id(lease.fl), [id(drFrame)]))]
+    : undefined;
+  const decoyRead = lease === undefined
+    ? undefined
+    : (at: JsExpr): JsExpr =>
+        cond(
+          bin('===', at, prop(id(drFrame), 'ms')),
+          bin('|', bin('^', index(id(drSlots), at), prop(id(drFrame), 'mm')), lit(0)),
+          index(id(drSlots), at),
+        );
+  const decoyWrite = lease === undefined
+    ? undefined
+    : (at: JsExpr, value: JsExpr): JsStmt => {
+        const t = fresh();
+        const leaseSlot = prop(id(drFrame), 'ms');
+        return {
+          kind: 'block',
+          stmts: [
+            decl(t, value, 'let'),
+            ifStmt(bin('===', at, leaseSlot), [
+              ifStmt(call(id(lease.i32), [id(t)]), [
+                expr(assign(
+                  index(id(drSlots), at),
+                  bin('|', bin('^', id(t), prop(id(drFrame), 'mm')), lit(0)),
+                )),
+              ], [
+                expr(assign(leaseSlot, lit(-1))),
+                expr(assign(prop(id(drFrame), 'mm'), lit(0))),
+                expr(assign(index(id(drSlots), at), id(t))),
+              ]),
+            ], [
+              expr(assign(index(id(drSlots), at), id(t))),
+            ]),
+          ],
+        };
+      };
+  const hotArmEnv: NativeArmEnvironment = leaseBarrier === undefined
+    ? armEnv
+    : { ...armEnv, leaseBarrier, nodeAfterSwitch: hotNodeAfterSwitch };
+  const coldArmEnv: NativeArmEnvironment = decoyRead === undefined || decoyWrite === undefined
+    ? hotArmEnv
+    : { ...hotArmEnv, readSlot: decoyRead, writeSlot: decoyWrite, nodeAfterSwitch: coldNodeAfterSwitch };
   // Operand permutation is engine independent (`V2-8b-1`), so one table entry
   // decides the physical word slot for every opcode.
   const operandPerm = options.maps?.[0]?.operandPerm;
@@ -1028,13 +1107,29 @@ export function emitRegisterRuntime(
       return slot === undefined ? word : 1 + slot;
     });
   };
-  const arms: (readonly [number, readonly JsStmt[]])[] = [
-    ...buildNativeArmMap(armEnv),
-    ...buildNativeSuperopArms(program.superops, used, armEnv),
+  const hotArms: (readonly [number, readonly JsStmt[]])[] = [
+    ...buildNativeArmMap(hotArmEnv),
+    ...buildNativeSuperopArms(program.superops, used, hotArmEnv),
   ];
-  const armBodies = new Map<number, readonly JsStmt[]>(
-    arms.map(([opcode, body]): [number, readonly JsStmt[]] => [opcode, rewrite(body, opcode)]),
+  const coldArms: (readonly [number, readonly JsStmt[]])[] =
+    coldArmEnv === hotArmEnv
+      ? hotArms
+      : [
+          ...buildNativeArmMap(coldArmEnv),
+          ...buildNativeSuperopArms(program.superops, used, coldArmEnv),
+        ];
+  const hotArmBodies = new Map<number, readonly JsStmt[]>(
+    hotArms.map(([opcode, body]): [number, readonly JsStmt[]] => [opcode, rewrite(body, opcode)]),
   );
+  const coldArmBodies =
+    coldArms === hotArms
+      ? hotArmBodies
+      : new Map<number, readonly JsStmt[]>(
+          coldArms.map(([opcode, body]): [number, readonly JsStmt[]] => [
+            opcode,
+            rewrite(body, opcode),
+          ]),
+        );
   const makeCases = (
     logical: ReadonlySet<number>,
     engine?: number,
@@ -1043,6 +1138,9 @@ export function emitRegisterRuntime(
     body: readonly JsStmt[];
     tableEligible?: boolean;
   }[] => {
+    const useHot = engine !== undefined && hotEngineSet.has(engine);
+    const armBodies = useHot ? hotArmBodies : coldArmBodies;
+    const armBase = useHot ? hotArmEnv : coldArmEnv;
     const entries = [...armBodies.entries()].filter(([opcode]) => logical.has(opcode));
     if (options.maps !== undefined && engine !== undefined) {
       shuffleInPlace(entries, deriveSubSeed(seed, `arm-order:${String(engine)}`));
@@ -1059,7 +1157,7 @@ export function emitRegisterRuntime(
     const merged = new Set<number>();
     if (options.mergedHandlers === true && engine !== undefined && engine <= 2) {
       const mergeEnv =
-        rollingEngines.has(engine) ? { ...armEnv, op: rawDiscExpr() } : armEnv;
+        rollingEngines.has(engine) ? { ...armBase, op: rawDiscExpr() } : armBase;
       const groups = selectMergeGroups(
         entries.map(([opcode]) => opcode),
         deriveSubSeed(seed, `merge-engine:${String(engine)}`),
@@ -1251,7 +1349,7 @@ export function emitRegisterRuntime(
                 ),
               ]
             : []),
-          ...nodeAfterSwitch(id(drCatchPrevious), id(drCatchNode)),
+          ...hotNodeAfterSwitch(id(drCatchPrevious), id(drCatchNode)),
         ]),
       ]
     : [];
@@ -1273,6 +1371,9 @@ export function emitRegisterRuntime(
     ),
     ifStmt(bin('!==', id(drHandler), un('void', lit(0))), [
       ...catchTransfer,
+      ...(lease === undefined
+        ? []
+        : [expr(call(id(lease.fl), [id(drFrame)]))]),
       ifStmt(bin('>=', index(id(drHandler), lit(3)), lit(0)), [
         expr(assign(index(id(drSlots), index(id(drHandler), lit(3))), id(drError))),
       ]),
@@ -1494,6 +1595,9 @@ export function emitRegisterRuntime(
   const relBody: JsStmt[] = [
     whileStmt(bin('>', prop(id(relFs), 'length'), lit(0)), [
       decl(relFrame, call(prop(id(relFs), 'pop'), [])),
+      ...(lease === undefined
+        ? []
+        : [expr(call(id(lease.fl), [id(relFrame)]))]),
       ...(release === undefined
         ? []
         : [expr(call(id(release.sym), [id(relFrame)]))]),

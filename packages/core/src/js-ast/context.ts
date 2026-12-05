@@ -48,6 +48,15 @@ export type EmitInt32Binary = (
   lhs: JsExpr,
   rhs: JsExpr,
 ) => JsExpr;
+/** Reads one slot; the default is the raw `slots[index]` access. */
+export type ReadSlot = (frame: JsExpr, slots: JsExpr, index: JsExpr) => JsExpr;
+/** Writes one slot; the default is the raw `slots[index] = value` assignment. */
+export type WriteSlot = (
+  frame: JsExpr,
+  slots: JsExpr,
+  index: JsExpr,
+  value: JsExpr,
+) => JsStmt;
 
 export interface RuntimeBuildContext {
   /** Avoid post-load-hookable built-ins in the security core (`V2-8a`). */
@@ -68,6 +77,9 @@ export interface RuntimeBuildContext {
   symbolName(sym: SymId): string;
   readConst: ReadConst;
   emitInt32Binary: EmitInt32Binary;
+  /** Slot access interceptor (`V2-8e`); defaults to raw array access. */
+  readSlot: ReadSlot;
+  writeSlot: WriteSlot;
 }
 
 export interface RuntimeBuildSession {
@@ -88,6 +100,9 @@ export interface RuntimeBuildOptions {
   readonly zeroIntrinsicCore?: boolean;
   readonly wrapReadConst?: (next: ReadConst) => ReadConst;
   readonly wrapInt32Binary?: (next: EmitInt32Binary) => EmitInt32Binary;
+  /** Wrap the raw slot accessors (`V2-8e`); the default emits a plain index. */
+  readonly wrapReadSlot?: (next: ReadSlot) => ReadSlot;
+  readonly wrapWriteSlot?: (next: WriteSlot) => WriteSlot;
 }
 
 const bin = (op: string, left: JsExpr, right: JsExpr): JsExpr => ({
@@ -110,6 +125,17 @@ const defaultInt32Binary: EmitInt32Binary = (op, lhs, rhs) => {
   return bin('|', sum, lit(0));
 };
 
+const defaultReadSlot: ReadSlot = (_frame, slots, index) => ({
+  kind: 'index',
+  obj: slots,
+  index,
+});
+
+const defaultWriteSlot: WriteSlot = (_frame, slots, index, value) => ({
+  kind: 'expr',
+  expr: { kind: 'assign', op: '=', target: { kind: 'index', obj: slots, index }, value },
+});
+
 export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): RuntimeBuildSession {
   const arena = createSymbolArena(options.seed ?? 0);
   const zeroIntrinsicCore = options.zeroIntrinsicCore === true;
@@ -131,6 +157,10 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
   if (options.wrapInt32Binary !== undefined) {
     emitInt32Binary = options.wrapInt32Binary(emitInt32Binary);
   }
+  let readSlot = defaultReadSlot;
+  if (options.wrapReadSlot !== undefined) readSlot = options.wrapReadSlot(readSlot);
+  let writeSlot = defaultWriteSlot;
+  if (options.wrapWriteSlot !== undefined) writeSlot = options.wrapWriteSlot(writeSlot);
 
   const context: RuntimeBuildContext = {
     zeroIntrinsicCore,
@@ -247,6 +277,8 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
     },
     readConst,
     emitInt32Binary,
+    readSlot,
+    writeSlot,
   };
 
   return {

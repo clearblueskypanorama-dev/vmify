@@ -96,6 +96,8 @@ export interface VmNodeCode {
   readonly sealed?: boolean;
   /** Cold-node Rolling Fetch mask (`V2-8c`). */
   readonly rolling?: boolean;
+  /** Physical slots that stay live across this hot node but are never used (`V2-8e`). */
+  readonly quiescentSlots?: readonly number[];
 }
 
 export interface VmFunction {

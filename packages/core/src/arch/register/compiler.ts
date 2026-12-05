@@ -5,6 +5,7 @@ import type {
   RegionNode,
 } from '../../graph/types.js';
 import type { DynamicSuperopSpec } from '../../isa/dynamic-superops.js';
+import { planQuiescentSlots } from '../../graph/decoy.js';
 import { permuteCode } from '../../mesh/permute.js';
 import type { CompiledNode } from '../../pipeline/types.js';
 import { Assembler } from '../../runtime/encode.js';
@@ -53,6 +54,8 @@ export interface RegisterCompileOptions {
   readonly slotPermutation?: boolean;
   /** Record archetype engine ids for per-engine ISA dispatch (`V2-4c`). */
   readonly engines?: boolean;
+  /** Attach Tier 1 quiescent slot lists to hot nodes (`V2-8e`). */
+  readonly decoySlots?: boolean;
   readonly seed?: number;
   /** Run whole-program validation after assembly. Default: true. */
   readonly validate?: boolean;
@@ -605,8 +608,8 @@ export function compileRegisterModule(
   });
   const superops = plan.superops;
 
-  const compiled = normalized.map(({ fn, views }) =>
-    compileFunction(
+  const compiled = normalized.map(({ fn, views }) => {
+    const entry = compileFunction(
       fn,
       views,
       graph,
@@ -614,8 +617,25 @@ export function compileRegisterModule(
       superops,
       options.slotPermutation === true,
       options.engines === true,
-    ),
-  );
+    );
+    if (options.decoySlots !== true) return entry;
+    const planSlots = planQuiescentSlots(fn);
+    const nodes = entry.vm.nodes?.map((node, index) => {
+      const logical = planSlots.get(index);
+      if (logical === undefined) {
+        return fn.nodes[index]?.isHot === true
+          ? { ...node, quiescentSlots: [] }
+          : node;
+      }
+      return {
+        ...node,
+        quiescentSlots: logical.map((slot) => node.permutation?.[slot] ?? slot),
+      };
+    });
+    return nodes === undefined
+      ? entry
+      : { ...entry, vm: { ...entry.vm, nodes } };
+  });
   const program: VmProgram = {
     functions: compiled.map((entry) => entry.vm),
     ...(superops.length === 0 ? {} : { superops }),

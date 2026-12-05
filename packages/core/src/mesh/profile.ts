@@ -82,6 +82,12 @@ export interface MeshProfile {
   readonly rollingFetch: boolean;
   /** Encode eligible hot-node Int32 slots at chaos boundaries (`V2-8d`). */
   readonly hotLoopDomainEncode: boolean;
+  /**
+   * Two-tier reversible fiber decoys (`V2-8e`). Tier 1 masks/swaps a quiescent
+   * hot-node slot; Tier 2 leases and masks a cold-node slot with read/write
+   * interceptors.
+   */
+  readonly reversibleFiberDecoys: boolean;
   /** Lv.2 `new Function` handler synthesis (`M4.5`, opt-in, CSP excluded). */
   readonly runtimeSynthesis: boolean;
   /** Permit an async hop before the first `await` (`M4.5`, opt-in). */
@@ -157,6 +163,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     entangledCanopy: false,
     rollingFetch: false,
     hotLoopDomainEncode: false,
+    reversibleFiberDecoys: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -197,6 +204,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     entangledCanopy: false,
     rollingFetch: false,
     hotLoopDomainEncode: false,
+    reversibleFiberDecoys: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -237,6 +245,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     entangledCanopy: true,
     rollingFetch: true,
     hotLoopDomainEncode: true,
+    reversibleFiberDecoys: true,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'degrade',
@@ -266,6 +275,7 @@ const BOOLEAN_FIELDS = [
   'entangledCanopy',
   'rollingFetch',
   'hotLoopDomainEncode',
+  'reversibleFiberDecoys',
   'runtimeSynthesis',
   'allowPreludeHop',
 ] as const;
@@ -334,6 +344,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     entangledCanopy: base.entangledCanopy,
     rollingFetch: base.rollingFetch,
     hotLoopDomainEncode: base.hotLoopDomainEncode,
+    reversibleFiberDecoys: base.reversibleFiberDecoys,
     runtimeSynthesis: base.runtimeSynthesis,
     allowPreludeHop: base.allowPreludeHop,
     tamperResponse: base.tamperResponse,
@@ -352,6 +363,9 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
   if (rest.fiberSliceBudget !== undefined) merged.fiberSliceBudget = rest.fiberSliceBudget;
   if (rest.decoyRatio !== undefined) merged.decoyRatio = rest.decoyRatio;
   else if (!merged.fiberInterleaving) merged.decoyRatio = 0;
+  if (rest.reversibleFiberDecoys === undefined && !merged.fiberInterleaving) {
+    merged.reversibleFiberDecoys = false;
+  }
   if (rest.tamperResponse !== undefined) merged.tamperResponse = rest.tamperResponse;
   return {
     ...merged,
@@ -456,6 +470,13 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     if (!profile.chaos.enabled || !profile.chaos.boundaryEntanglement) {
       throw new RangeError(
         'profile.hotLoopDomainEncode: true requires profile.chaos.boundaryEntanglement: true',
+      );
+    }
+  }
+  if (profile.reversibleFiberDecoys) {
+    if (!profile.fiberInterleaving) {
+      throw new RangeError(
+        'profile.reversibleFiberDecoys: true requires profile.fiberInterleaving: true',
       );
     }
   }

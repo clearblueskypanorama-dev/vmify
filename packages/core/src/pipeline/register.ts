@@ -65,6 +65,8 @@ export interface RegisterPipelineOptions {
   readonly engines?: boolean;
   /** Fold cold semantic templates (`V2-8b-2`). */
   readonly coldSuperops?: boolean;
+  /** Attach Tier 1 quiescent slot lists for reversible fiber decoys (`V2-8e`). */
+  readonly reversibleFiberDecoys?: boolean;
   /** Pipeline-owned chaos canopy. */
   readonly chaos?: RegisterPipelineChaos;
   /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
@@ -142,6 +144,7 @@ export function runRegisterPipeline(
     coldSuperops: options.coldSuperops === true,
     slotPermutation: options.slotPermutation === true,
     engines: options.engines === true,
+    decoySlots: options.reversibleFiberDecoys === true,
   };
 
   let compilation = compileRegisterModule(graph, compileOptions);

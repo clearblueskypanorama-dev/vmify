@@ -9,6 +9,7 @@ import {
   NODE_FLAG_DIGEST,
   NODE_FLAG_ENGINE,
   NODE_FLAG_PERMUTATION,
+  NODE_FLAG_QUIESCENT,
   NODE_FLAG_ROLLING,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
@@ -56,6 +57,8 @@ export interface UnpackOptions {
   readonly perCall?: boolean;
   /** Read `fn.rk` and `NODE_FLAG_ROLLING` (`V2-8c`); keeps frozen bundles lean. */
   readonly rolling?: boolean;
+  /** Read `NODE_FLAG_QUIESCENT` hot-slot lists (`V2-8e`). */
+  readonly quiescent?: boolean;
   /** Pure-JS byte/float decoding for the security core (`V2-8a`). */
   readonly zeroIntrinsicCore?: boolean;
   /** Capture `BigInt`/`RegExp` once at boot (`V2-8a` Tier B). */
@@ -187,7 +190,7 @@ export function unpackHelper(
 
       const rn = fresh('rn');
       body.push(
-        decl(rn, js.fn([], readNode(rv, rc, rcode, rb, rh, options.nodePool === true, options.rolling === true), { isArrow: true })),
+        decl(rn, js.fn([], readNode(rv, rc, rcode, rb, rh, options.nodePool === true, options.rolling === true, options.quiescent === true), { isArrow: true })),
       );
 
       let rq: SymId | undefined;
@@ -627,6 +630,7 @@ export function unpackHelper(
         rhSym: SymId,
         nodePool: boolean,
         rolling: boolean,
+        quiescent: boolean,
       ): JsStmt[] {
         const o = fresh('o');
         const block = fresh('blk');
@@ -635,6 +639,9 @@ export function unpackHelper(
         const yn = fresh('yn');
         const y = fresh('y');
         const i = fresh('i');
+        const qn = quiescent ? fresh('qn') : undefined;
+        const q = quiescent ? fresh('q') : undefined;
+        const qi = quiescent ? fresh('qi') : undefined;
         const stmts: JsStmt[] = [
           decl(o, object([
             { key: 'c', value: call(id(rcodeSym)) },
@@ -672,6 +679,18 @@ export function unpackHelper(
           stmts.push(
             ifStmt(bin('&', id(f), lit(NODE_FLAG_SEALED)), [
               set(prop(id(o), 'l'), lit(1)),
+            ]),
+          );
+        }
+        if (quiescent) {
+          stmts.push(
+            ifStmt(bin('&', id(f), lit(NODE_FLAG_QUIESCENT)), [
+              decl(qn!, call(id(rvSym))),
+              decl(q!, array([])),
+              forRange(qi!, lit(0), bin('<', id(qi!), id(qn!)), step(qi!), [
+                push(q!, call(id(rvSym))),
+              ]),
+              set(prop(id(o), 'q'), id(q!)),
             ]),
           );
         }

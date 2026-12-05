@@ -141,6 +141,7 @@ export function compilePresetModule(
     roleBlindMixing: profile.roleBlindMixing,
     thermalPartition: profile.thermalPartition,
     coldSuperops: profile.coldSuperops,
+    reversibleFiberDecoys: profile.reversibleFiberDecoys,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.pluginOptions === undefined
       ? {}
@@ -267,6 +268,7 @@ export function emitPresetProgram(
           },
         }
       : {}),
+    ...(profile.reversibleFiberDecoys ? { reversibleFiberDecoys: true } : {}),
     ...(profile.tamperResponse === 'passive' ? {} : { tamper: profile.tamperResponse }),
     ...(options.counters === true ? { counters: true } : {}),
   });

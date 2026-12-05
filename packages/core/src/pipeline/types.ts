@@ -28,6 +28,22 @@ export interface NodeSwitchSymbols {
   readonly toNode: JsExpr;
 }
 
+/** Emits one constant from the literal function table (`V2-8f`). */
+export type ConstEmitter = (value: unknown) => JsExpr;
+
+/** Symbols available while the frame factory resolves a new frame (`V2-8f`). */
+export interface FrameInitSymbols {
+  readonly fn: SymId;
+  readonly fnId: JsExpr;
+  readonly node: SymId;
+}
+
+/** Dispatcher locals that change during a cross-node catch transfer (`V2-8f`). */
+export interface CatchTransferSymbols extends NodeSwitchSymbols {
+  readonly code: SymId;
+  readonly consts: SymId;
+}
+
 export interface CompileContext {
   readonly module: MeshModuleGraph;
   readonly seed: number;
@@ -108,6 +124,17 @@ export interface RuntimeHooks {
     rhs: JsExpr,
     ctx: RuntimeBuildContext,
   ) => JsExpr;
+  /** Wrap literal constant emission before the function table is built (`V2-8f`). */
+  wrapConstEmit?(next: ConstEmitter): ConstEmitter;
+  /** Validate a freshly resolved function entry before its frame is built (`V2-8f`). */
+  onFrameValidate?(syms: FrameInitSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
+  /** Resolve the initial node code for a sealed node pool (`V2-8f`). */
+  resolveFrameCode?(
+    syms: FrameInitSymbols,
+    ctx: RuntimeBuildContext,
+  ): { readonly sym: SymId; readonly statements: readonly JsStmt[] } | undefined;
+  /** Rewrite dispatcher locals during a cross-node catch transfer (`V2-8f`). */
+  onCatchTransfer?(syms: CatchTransferSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
   extraFrameProperties?(
     fnSym: SymId,
     entryNodeSym: SymId,

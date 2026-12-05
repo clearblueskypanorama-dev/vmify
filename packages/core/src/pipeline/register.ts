@@ -57,6 +57,8 @@ export interface RegisterPipelineChaos {
 export interface RegisterPipelineOptions {
   readonly seed?: number;
   readonly plugins?: readonly PipelinePlugin[];
+  /** Built-in vertical feature plugins selected from the profile (`V2-8f`). */
+  readonly featurePlugins?: readonly PipelinePlugin[];
   /** Internal mesh cap; public recipes stay at their preset value until V2-4d. */
   readonly nodeCount?: number;
   /** Apply each node's graph `slotLayout` as `π_k` (`V2-4b`). */
@@ -125,7 +127,11 @@ export function runRegisterPipeline(
     ...(options.thermalPartition === true ? { thermalPartition: true } : {}),
     ...(options.engineCount === undefined ? {} : { engineCount: options.engineCount }),
   });
-  const userPlugins: PipelinePlugin[] = [...(options.plugins ?? []), ...builtinPlugins(recipe)];
+  const userPlugins: PipelinePlugin[] = [
+    ...(options.featurePlugins ?? []),
+    ...(options.plugins ?? []),
+    ...builtinPlugins(recipe),
+  ];
   const builtinChaos =
     options.chaos !== undefined && !userPlugins.some((plugin) => plugin.id === 'chaos-canopy');
   const chaosPlugin = builtinChaos ? chaosCanopyPlugin(options.chaos!) : undefined;

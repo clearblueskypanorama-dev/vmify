@@ -1,4 +1,5 @@
 import { emitRegisterRuntime } from '../arch/register/emitter.js';
+import { builtinFeaturePlugins } from '../features/registry.js';
 import { lowerIntrinsicCalls } from '../ir/intrinsics.js';
 import type { ModuleIR } from '../ir/types.js';
 import { buildEngineMaps } from '../isa/maps.js';
@@ -132,10 +133,12 @@ export function compilePresetModule(
     seed,
     nodeCount,
   });
+  const featurePlugins = builtinFeaturePlugins(profile, seed);
   const compiled = runRegisterPipeline(lowered, recipe, {
     seed,
     nodeCount,
     engineCount,
+    featurePlugins,
     slotPermutation: recipe.slotPermutation && profile.pi,
     engines: recipe.engines && profile.engines,
     roleBlindMixing: profile.roleBlindMixing,

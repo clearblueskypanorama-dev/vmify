@@ -50,7 +50,7 @@ type EmittedChaos = (
 function compileChaos(): EmittedChaos {
   const lines = emitChaosSupport([3]);
   return new Function(
-    `"use strict"; return (() => {\n${lines.join('\n')}\nreturn _ch;\n})();`,
+    `"use strict"; return (() => {\n${lines.join('\n')}\nreturn _$ch;\n})();`,
   )() as EmittedChaos;
 }
 

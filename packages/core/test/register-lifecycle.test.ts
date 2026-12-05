@@ -141,9 +141,16 @@ describe('v2 per-call LUT (V2-5c)', () => {
     const source = result.code.replace(/__vmify_run\(0, \[\], void 0\);\s*$/, '');
     const entry = new Function(`${source}\nreturn __vmify_run;`)() as RuntimeEntry;
     const sandbox = Object.create(globalThis) as Record<string, unknown>;
-    sandbox[OUT_REJECT] = undefined;
+    let rejected: unknown;
+    // Hardened zero-intrinsic mode receives env slots as [get, set] pairs.
+    sandbox[OUT_REJECT] = [
+      () => rejected,
+      (value: unknown) => {
+        rejected = value;
+      },
+    ];
     entry(0, [], undefined, sandbox);
-    await expect(sandbox[OUT_REJECT] as Promise<unknown>).rejects.toThrow('async-boom');
+    await expect(rejected as Promise<unknown>).rejects.toThrow('async-boom');
     const stats = entry.perCallStats?.();
     expect(stats?.refCount).toBe(0);
     expect(stats?.activeLuts).toBe(0);

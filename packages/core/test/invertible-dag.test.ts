@@ -80,7 +80,7 @@ type EmittedChaos = (
 function compileChaos(seed: number): EmittedChaos {
   const lines = emitChaosSupport([4], { seed, plans: buildChaosPlans(seed) });
   return new Function(
-    `"use strict"; return (() => {\n${lines.join('\n')}\nreturn _ch;\n})();`,
+    `"use strict"; return (() => {\n${lines.join('\n')}\nreturn _$ch;\n})();`,
   )() as EmittedChaos;
 }
 

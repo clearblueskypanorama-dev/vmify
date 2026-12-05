@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as core from '../src/index.js';
 import type { MeshModuleGraph } from '../src/graph/types.js';
 import type {
   BundleArtifact,
@@ -256,5 +257,37 @@ describe('frame lifecycle (V2-3a)', () => {
     expect(statements).toHaveLength(2);
     expect(statements[0]).toEqual(exprStmt(first, frame));
     expect(statements[1]).toEqual(exprStmt(second, frame));
+  });
+});
+
+describe('public plugin surface (V2-7.3)', () => {
+  it('exposes jsAst, codec and built-in features', () => {
+    expect(typeof core.jsAst.createRuntimeBuildSession).toBe('function');
+    expect(core.codec.HELPER_FNV1A_MIX.id).toBe('fnv1a-mix');
+    expect(typeof core.features.chaosCanopyPlugin).toBe('function');
+    expect(typeof core.features.dynamicSuperopsPlugin).toBe('function');
+  });
+
+  it('forwards custom plugins and pluginOptions through obfuscate', () => {
+    let received: unknown;
+    let transformed = 0;
+    const plugin: FeaturePlugin<unknown> = {
+      id: 'test-plugin',
+      validateOptions(options) {
+        received = options;
+      },
+      transformGraph(graph) {
+        transformed += 1;
+        return graph;
+      },
+    };
+    core.obfuscate('out = 1 + 2;', {
+      preset: 'fast',
+      mode: 'full',
+      plugins: [plugin],
+      pluginOptions: { 'test-plugin': { enabled: true } },
+    });
+    expect(received).toEqual({ enabled: true });
+    expect(transformed).toBe(1);
   });
 });

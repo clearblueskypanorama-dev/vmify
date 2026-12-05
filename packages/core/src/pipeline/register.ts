@@ -25,6 +25,7 @@ import {
   orderPlugins,
   runArtifactStage,
   runGraphStage,
+  validatePluginOptions,
   type PipelinePlugin,
 } from './runner.js';
 import type { BundleArtifact, RuntimeHooks } from './types.js';
@@ -60,6 +61,8 @@ export interface RegisterPipelineOptions {
   readonly engines?: boolean;
   /** Pipeline-owned chaos canopy. */
   readonly chaos?: RegisterPipelineChaos;
+  /** Per-plugin options keyed by `FeaturePlugin.id`. */
+  readonly pluginOptions?: Readonly<Record<string, unknown>>;
 }
 
 export interface RegisterPipelineResult {
@@ -107,7 +110,9 @@ export function runRegisterPipeline(
   const plugins = chaosPlugin === undefined ? userPlugins : [...userPlugins, chaosPlugin];
   const context = compileContext(partitioned, seed);
   const order = orderPlugins(plugins);
-  const graph = runGraphStage(partitioned, order, {}, context);
+  const pluginOptions = options.pluginOptions ?? {};
+  validatePluginOptions(plugins, pluginOptions, new Set(plugins.map((plugin) => plugin.id)));
+  const graph = runGraphStage(partitioned, order, pluginOptions, context);
   const dynamicSuperops =
     graph.metadata.get(DYNAMIC_SUPEROPS_METADATA) === true || recipe.dynamicSuperops;
   const compileOptions = {
@@ -121,7 +126,12 @@ export function runRegisterPipeline(
   let compilation = compileRegisterModule(graph, compileOptions);
   let chosenGraph = graph;
   let chosenOrder = order;
-  let chosenArtifact = runArtifactStage(artifactOf(compilation), order, {}, context);
+  let chosenArtifact = runArtifactStage(
+    artifactOf(compilation),
+    order,
+    pluginOptions,
+    context,
+  );
 
   if (
     builtinChaos &&
@@ -137,12 +147,17 @@ export function runRegisterPipeline(
     });
     const fallbackOrder = orderPlugins([...userPlugins, fallbackPlugin]);
     const fallbackContext = compileContext(partitioned, seed);
-    const fallbackGraph = runGraphStage(partitioned, fallbackOrder, {}, fallbackContext);
+    const fallbackGraph = runGraphStage(
+      partitioned,
+      fallbackOrder,
+      pluginOptions,
+      fallbackContext,
+    );
     const fallbackCompilation = compileRegisterModule(fallbackGraph, compileOptions);
     const fallbackArtifact = runArtifactStage(
       artifactOf(fallbackCompilation),
       fallbackOrder,
-      {},
+      pluginOptions,
       fallbackContext,
     );
     if (needsFallback(fallbackArtifact)) {
@@ -163,7 +178,7 @@ export function runRegisterPipeline(
     );
   }
 
-  const hooks = collectRuntimeHooks(chosenOrder, {}, chosenArtifact);
+  const hooks = collectRuntimeHooks(chosenOrder, pluginOptions, chosenArtifact);
   const chaosAssignments = assignmentsOf(chosenArtifact);
   return {
     compilation: {

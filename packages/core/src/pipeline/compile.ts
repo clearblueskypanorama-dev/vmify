@@ -17,7 +17,7 @@ import { DEFAULT_MAX_RESIDENT_NODES, sealProgramNodes } from '../runtime/pool.js
 import type { VmProgram } from '../runtime/types.js';
 import { v2PipelineRecipe, type PipelineRecipe } from './presets.js';
 import { runRegisterPipeline } from './register.js';
-import type { RuntimeHooks } from './types.js';
+import type { FeaturePlugin, RuntimeHooks } from './types.js';
 
 /**
  * Shared compile/emit entry point for the register pipeline.
@@ -36,6 +36,10 @@ export interface CompilePresetOptions {
   readonly chaosPlans?: ReadonlyMap<number, unknown>;
   /** Bench A/B override; production recipes come from `v2PipelineRecipe`. */
   readonly dynamicSuperops?: boolean;
+  /** Extra feature plugins appended to the preset recipe (`V2-7.3`). */
+  readonly plugins?: readonly FeaturePlugin<unknown>[];
+  /** Per-plugin options keyed by `FeaturePlugin.id`. */
+  readonly pluginOptions?: Readonly<Record<string, unknown>>;
 }
 
 export interface EmitPresetOptions {
@@ -114,6 +118,10 @@ export function compilePresetModule(
     nodeCount,
     slotPermutation: recipe.slotPermutation && profile.pi,
     engines: recipe.engines && profile.engines,
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    ...(options.pluginOptions === undefined
+      ? {}
+      : { pluginOptions: options.pluginOptions }),
     ...(recipe.chaos && profile.chaos.enabled
       ? {
           chaos: {

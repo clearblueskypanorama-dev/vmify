@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -b",
     "prepack": "pnpm clean && pnpm build",
-    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('tsconfig.tsbuildinfo', { force: true }); })\""
   },
   "dependencies": {
     "oxc-parser": "^0.72.0"

@@ -22,6 +22,7 @@ import {
   type Packaging,
 } from './options.js';
 import { assertPresetNodeCount, compileAndEmitModule } from './pipeline/compile.js';
+import type { FeaturePlugin } from './pipeline/types.js';
 
 export interface PrepareOptions {
   sourceType?: 'module' | 'script';
@@ -45,6 +46,10 @@ export interface SynthesizeOptions {
   allowPreludeHop?: boolean;
   aggressiveTrap?: boolean;
   degradeOnTamper?: boolean;
+  /** Extra feature plugins appended to the preset recipe (`V2-7.3`). */
+  plugins?: readonly FeaturePlugin<unknown>[];
+  /** Per-plugin options keyed by `FeaturePlugin.id`. */
+  pluginOptions?: Readonly<Record<string, unknown>>;
 }
 
 /** JSON-safe constant; numbers are strings so NaN/Infinity/-0 survive. */
@@ -321,6 +326,10 @@ export function synthesizeFromIR(
       runtimeFnName,
       packaging,
       maxCallDepth: prepared.maxCallDepth,
+      ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+      ...(options.pluginOptions === undefined
+        ? {}
+        : { pluginOptions: options.pluginOptions }),
     });
     return {
       code: `${compiled.code}\n${runtimeFnName}(0, [], void 0);\n`,
@@ -363,6 +372,10 @@ export function synthesizeFromIR(
     packaging,
     maxCallDepth: prepared.maxCallDepth,
     ...(envBridge ? { envBridge: true } : {}),
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    ...(options.pluginOptions === undefined
+      ? {}
+      : { pluginOptions: options.pluginOptions }),
   });
   const runtimeCode = compiled.code;
 

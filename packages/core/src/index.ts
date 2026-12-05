@@ -12,6 +12,9 @@ export * as mutation from './mutation/index.js';
 export * as pack from './pack/index.js';
 export * as pipeline from './pipeline/index.js';
 export * as runtime from './runtime/index.js';
+export * as jsAst from './js-ast/index.js';
+export * as codec from './codec/index.js';
+export * as features from './features/index.js';
 
 export { prepareIR, synthesizeFromIR } from './prepared.js';
 export type {

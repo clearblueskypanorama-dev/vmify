@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('tsconfig.tsbuildinfo', { force: true }); })\""
   },
   "dependencies": {
     "@vmify/core": "workspace:*"

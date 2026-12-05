@@ -12,7 +12,7 @@
     "bench:m33": "tsx src/run-m33-gates.ts",
     "bench:m4": "tsx src/run-m4-gates.ts",
     "bench:deobf": "tsx src/run-deobf.ts",
-    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('tsconfig.tsbuildinfo', { force: true }); })\""
   },
   "dependencies": {
     "@vmify/core": "workspace:*",

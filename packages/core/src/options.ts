@@ -1,4 +1,5 @@
 import type { MeshProfile, MeshProfileOverride } from './mesh/profile.js';
+import type { FeaturePlugin } from './pipeline/types.js';
 
 export type ObfuscatePreset = 'fast' | 'balanced' | 'hardened';
 
@@ -63,6 +64,10 @@ export interface ObfuscateOptions {
   aggressiveTrap?: boolean;
   /** Silent result degradation on tamper (`M4.5`, `D37`, opt-in). Alias for `profile.tamperResponse: 'degrade'`. */
   degradeOnTamper?: boolean;
+  /** Extra feature plugins appended to the preset recipe (`V2-7.3`). */
+  plugins?: readonly FeaturePlugin<unknown>[];
+  /** Per-plugin options keyed by `FeaturePlugin.id`. */
+  pluginOptions?: Readonly<Record<string, unknown>>;
 }
 
 /** Top-level booleans that mirror the same-named `profile` field (`D37`). */

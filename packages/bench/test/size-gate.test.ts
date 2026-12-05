@@ -73,16 +73,16 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
  */
 const FAST_GOLDEN: Readonly<Record<string, { packed: string; packedMin: string }>> = {
   empty: {
-    packed: 'f3d5b83121d51bfe9c70390d64360721387bd5d6db9b0a1a1e514eff151a2395',
-    packedMin: '70271bc717300977ff223bc4d8e1048b0865ba52e289ae2f187ae0f889535f7f',
+    packed: '869c573c17e90a496216ce4aa38ce6e96162b51586c2857b62c32dcfc63fbeb5',
+    packedMin: 'ab66b2e9e29f9b763818697ed3e10859c318376ea8597915fb05e80d4ff8a05c',
   },
   small: {
-    packed: '95321fb179d7825e3ce1673d82f27583bc31827f4392c8e6e09731028b080e95',
-    packedMin: '1d722c271295a27bd5588d0b6222e623cac65b0b07a978c723d962b90d2cd153',
+    packed: 'a450e8f990a9bf7c7118ff2d2d4bd863323bb68a0212b34ac9cf80d6c77391d1',
+    packedMin: 'a16d9dc9e7363f9b359db47a7432293b01502c6230ff42d7d8201f635ec90e5e',
   },
   medium: {
-    packed: 'a77da0165e775fca99f76bdb8e3a1196aff109eaeafb849a37b24a212d6084d4',
-    packedMin: '92c4ede058923052c8706c4c10446882ef4ac3c082ff68fc9ca8aeacb0dacfef',
+    packed: '9c871e0f929161cb580cc7d3b6fb63233bd065f3f6868a34ad9c5e01d73cdb31',
+    packedMin: '98203169b56156f35c99297a017d8a7788b449cc05ee693243e4abb7f06304e7',
   },
 };
 

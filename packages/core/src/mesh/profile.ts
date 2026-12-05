@@ -40,6 +40,8 @@ export interface MeshProfile {
   readonly dispatcherTopology: 'flat' | 'polymorphic';
   /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
   readonly roleBlindMixing: boolean;
+  /** Thermal mixed partition with seeded multi-hot engines (`V2-8b-3a`). */
+  readonly thermalPartition: boolean;
   readonly isaPermutation: boolean;
   /** Per-opcode operand word permutation (`V2-8b-1`); engine independent. */
   readonly operandPermutation: boolean;
@@ -108,6 +110,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     captureIntrinsics: false,
     dispatcherTopology: 'flat',
     roleBlindMixing: false,
+    thermalPartition: false,
     isaPermutation: false,
     operandPermutation: false,
     keyBlinding: false,
@@ -142,6 +145,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     captureIntrinsics: true,
     dispatcherTopology: 'flat',
     roleBlindMixing: false,
+    thermalPartition: false,
     isaPermutation: true,
     operandPermutation: false,
     keyBlinding: true,
@@ -176,6 +180,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     captureIntrinsics: true,
     dispatcherTopology: 'polymorphic',
     roleBlindMixing: true,
+    thermalPartition: true,
     isaPermutation: true,
     operandPermutation: true,
     keyBlinding: true,
@@ -211,6 +216,7 @@ const BOOLEAN_FIELDS = [
   'zeroIntrinsicCore',
   'captureIntrinsics',
   'roleBlindMixing',
+  'thermalPartition',
   'isaPermutation',
   'operandPermutation',
   'keyBlinding',
@@ -269,6 +275,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     captureIntrinsics: base.captureIntrinsics,
     dispatcherTopology: rest.dispatcherTopology ?? base.dispatcherTopology,
     roleBlindMixing: base.roleBlindMixing,
+    thermalPartition: base.thermalPartition,
     isaPermutation: base.isaPermutation,
     operandPermutation: base.operandPermutation,
     keyBlinding: base.keyBlinding,
@@ -323,6 +330,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   }
   if (profile.seal && !profile.integrity) {
     throw new RangeError('profile.seal: true requires profile.integrity: true');
+  }
+  if (profile.thermalPartition && !profile.engines) {
+    throw new RangeError('profile.thermalPartition: true requires profile.engines: true');
   }
   if (profile.isaPermutation && !profile.engines) {
     throw new RangeError('profile.isaPermutation: true requires profile.engines: true');

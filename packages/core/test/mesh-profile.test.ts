@@ -128,6 +128,15 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/operandPermutation: true requires profile.isaPermutation/);
   });
 
+  it('enables thermal mixed partitioning only for hardened', () => {
+    expect(MESH_PROFILES.fast.thermalPartition).toBe(false);
+    expect(MESH_PROFILES.balanced.thermalPartition).toBe(false);
+    expect(MESH_PROFILES.hardened.thermalPartition).toBe(true);
+    expect(() =>
+      resolveMeshProfile('hardened', { thermalPartition: true, engines: false }),
+    ).toThrow(/thermalPartition: true requires profile.engines/);
+  });
+
   it('enables cold semantic superops only for hardened', () => {
     expect(MESH_PROFILES.fast.coldSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.coldSuperops).toBe(false);

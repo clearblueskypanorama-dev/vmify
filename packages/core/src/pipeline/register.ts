@@ -65,6 +65,8 @@ export interface RegisterPipelineOptions {
   readonly chaos?: RegisterPipelineChaos;
   /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
   readonly roleBlindMixing?: boolean;
+  /** Thermal mixed partition with seeded multi-hot engines (`V2-8b-3a`). */
+  readonly thermalPartition?: boolean;
   /** Per-plugin options keyed by `FeaturePlugin.id`. */
   readonly pluginOptions?: Readonly<Record<string, unknown>>;
 }
@@ -110,6 +112,7 @@ export function runRegisterPipeline(
     seed,
     nodeCount,
     ...(options.roleBlindMixing === true ? { roleBlindMixing: true } : {}),
+    ...(options.thermalPartition === true ? { thermalPartition: true } : {}),
   });
   const userPlugins: PipelinePlugin[] = [...(options.plugins ?? []), ...builtinPlugins(recipe)];
   const builtinChaos =

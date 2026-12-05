@@ -119,6 +119,7 @@ export function compilePresetModule(
     slotPermutation: recipe.slotPermutation && profile.pi,
     engines: recipe.engines && profile.engines,
     roleBlindMixing: profile.roleBlindMixing,
+    thermalPartition: profile.thermalPartition,
     coldSuperops: profile.coldSuperops,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.pluginOptions === undefined

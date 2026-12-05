@@ -9,6 +9,8 @@ export interface MeshFunctionPlan {
   readonly assignments: ReadonlyMap<number, number>;
   /** Dominant archetype id per populated node (M2.2 cloud partitioner). */
   readonly nodeArchetypes?: readonly number[];
+  /** Engine id per populated node (`V2-8b-3a` thermal planner). */
+  readonly nodeEngines?: readonly number[];
   /** True when an invariant failure forced the whole function onto one node. */
   readonly fallback: boolean;
   /** Human-readable reason for `fallback`, for tests and diagnostics. */
@@ -37,4 +39,10 @@ export interface MeshPartitionOptions {
    * that pin the M2.0 layout (notably `compileMeshModule` without a preset).
    */
   archetypes?: boolean;
+  /**
+   * Thermal mixed partition (`V2-8b-3a`): dedicated nodes per hot component,
+   * seeded multi-hot engines and capped camouflage spillover.
+   */
+  thermal?: boolean;
+  readonly seed?: number;
 }

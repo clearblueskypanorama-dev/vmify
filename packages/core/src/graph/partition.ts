@@ -19,6 +19,8 @@ export interface GraphOptions {
   readonly nodeCount?: number;
   /** Mix non-hot node engines deterministically (`V2-8a`). */
   readonly roleBlindMixing?: boolean;
+  /** Thermal mixed partition with seeded multi-hot engines (`V2-8b-3a`). */
+  readonly thermalPartition?: boolean;
 }
 
 function fixedSlotsOf(fn: FunctionIR): Set<number> {
@@ -45,7 +47,9 @@ function targetsOf(term: IrTerminator): readonly number[] {
 function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionGraph {
   const seed = options.seed ?? 0;
   const plan = planMeshFunction(fn, {
-    archetypes: true,
+    ...(options.thermalPartition === true
+      ? { thermal: true, seed }
+      : { archetypes: true }),
     ...(options.nodeCount === undefined ? {} : { nodeCount: options.nodeCount }),
   });
   const fixedSlots = fixedSlotsOf(fn);
@@ -60,9 +64,10 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
     const isHot = blocks.some((block) => block.isHotLoop);
     const archetypeEngine = plan.nodeArchetypes?.[nodeId] ?? 0;
     const engineVariant =
-      options.roleBlindMixing === true && !isHot
+      plan.nodeEngines?.[nodeId] ??
+      (options.roleBlindMixing === true && !isHot
         ? 1 + (deriveSubSeed(seed, `role:${String(fn.id)}:${String(nodeId)}`) % 3)
-        : archetypeEngine;
+        : archetypeEngine);
     nodes.push({
       id: nodeId,
       archetype: archetypeName(archetypeEngine),

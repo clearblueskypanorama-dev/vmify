@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` 완료 상태
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2`·`c-3` + `V2-8d d-1`·`d-2`·`d-3` 완료 상태
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -18,8 +18,8 @@
 | `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
 | `V2-8b-3a` | 온도 기반 파티셔닝 + 다중 핫 엔진 + 카모플라주 스필오버 | 완료 `e7409ed` |
 | `V2-8b-3b` | `_d0.._d{N-1}` 노드 슬라이스 디스패처 + 적응형 엔진 풀 | 완료 `677754a` |
-| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | c-1·c-2 완료 |
-| `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
+| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | c-1·c-2·c-3 완료 |
+| `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | d-1·d-2·d-3 완료 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
 | `V2-8f` | `features/*` 수직 플러그인화 | 예약 |
 | `V2-8g` | AI Red-Team 벤치마크 하네스 | 예약 |
@@ -539,6 +539,12 @@ const wordOffset = (op: number, logicalIndex: number): number =>
 * `mesh/types.ts`의 `MeshEdge`에 codec 부착 지점을 추가한다.
 * `oddInverse`는 빌드 타임에 계산해 상수로 굽는다(`runtime/chaos/invertible.ts`의 구현 참조).
 
+**v1 구현 (d-1~d-3)**
+
+* `graph/liveness.ts`는 함수 전체 블록을 정규화한 뒤 `liveIn`/`liveOut`, 연산 지점별 `int32`/상수 팩트(`before`)를 제공한다.
+* `graph/loop-domain.ts`는 `node.id !== 0`, `isHot`, 예외 없음, `nodes >= 2` 조건의 노드만 본다. `CONST`/`MOV`/`ADD_I32`/`SUB_I32`/`MUL_I32`/`IMUL32`/`BIT_XOR`/`BIT_NOT`/`CHECK_TDZ` 닫힘만 사용하고, 인코딩/디코딩이 필요한 `MOV` 경계는 노드 안에서 `CONST` + `IMUL32`/`BIT_XOR`로 변환한다.
+* `MeshEdge` 대신 chaos edge의 `encodeCodecKey`/`decodeCodecKey`로 codec을 붙인다. 브리지 블록을 지나는 조건 분기도 목적지 기준 키로 매칭한다.
+
 ### 11.2 적격 조건
 
 * 도메인 인코딩 대상: `fn.nodes !== undefined && fn.nodes.length >= 2 && node.id !== 0 && node.isHot === true`.
@@ -593,12 +599,13 @@ E(~x)    = ~E(x)                // 0 op
 * chaos edge tail:
   * `OP_AFFINE`(tag 3): `o[dst] = (_im(o[src], odd) + add ^ m32 ^ em) | 0`
   * `OP_XOR_MASK`(tag 4): `o[dst] = (o[src] ^ k32 ^ m32 ^ em) | 0`
-* Stage 3 카오스 합성 실패 시 해당 hot node의 변환을 원본 IR로 롤백한다(all-or-nothing).
+* tail은 op별 가변 길이다(tag 0..2: 7바이트, tag 3: 13바이트, tag 4: 9바이트). 무변조 실행에서 `m32 == em`이므로 codec은 순수 `E(x)`/`D(x')`로 동작하고, 변조 시에만 값이 오염된다.
+* Stage 3 카오스 합성 실패 시 해당 hot node의 변환을 원본 IR로 롤백한다(all-or-nothing). v1은 chaos codec edge를 `invertible-dag` 단일 hop으로 강제하고, 함수 계획이 실패하면 기존 no-entanglement 재컴파일 경로가 partitioned 그래프에서 domain 인코딩 없이 다시 만든다.
 
 ### 11.7 `IMUL32` / `_im`
 
 * `ir/types.ts`, `ir/spec.ts`, `ir/oracle.ts`, `arch/register/emit.ts`에 `IMUL32` IR 추가.
-* `ir/lower/calls.ts`: `zeroIntrinsicCore`에서 섀도잉되지 않은 전역 `Math.imul(a, b)`(비-spread 2인자)를 `IMUL32`로 lowering.
+* `ir/lower/calls.ts`는 섀도잉되지 않은 `Math.imul(a, b)`를 `CALL_METHOD { intrinsic: 'math.imul' }`로 표시만 한다. `compilePresetModule`이 `zeroIntrinsicCore`일 때 `IMUL32`로 치환한다. `PreparedModule`이 preset 독립이어야 하고 fast/balanced 바이트를 동결해야 하므로 IR lowering 시점에 프로필을 알 수 없다.
 * `arms.ts`, `merge.ts`의 `int32Expression`, `superopExpression` 세 곳 모두 `env.imul32`를 사용한다.
 * `_im`은 다음 구현으로 고정한다.
 
@@ -726,8 +733,8 @@ const _im = (a, b) => {
 | `NODE_FLAG` | 16 QUIESCENT, 32 ROLLING, 64 PATH_HASH, 128 ARCH |
 | 함수 플래그 | 64 ROOT_KEY, 128 EXPECTED_HASH. `FLAG_INIT_SEED` 폐기 |
 | 콜드 슈퍼오퍼 | `136..143`(8개), `flow:'next'` 3~4종. `'C'`는 `readConst`, `wordOffset` 3곳 |
-| 도메인 인코딩 | `b=0` linear_mul로 0-op 상수 곱셈. `b!=0`은 보정. 시프트/회전/AND/OR 1차 제외 |
-| `IMUL32` | IR 4곳 + `Math.imul` lowering + 3개 아암 `env.imul32`. `_im`은 `a|=0;b|=0` |
+| 도메인 인코딩 | `b=0` linear_mul로 0-op 상수 곱셈. `b!=0`은 보정. 시프트/회전/AND/OR/비교 1차 제외. `MOV` 경계는 노드 내부 `CONST`+`IMUL32`/`BIT_XOR` 변환 |
+| `IMUL32` | IR 4곳 + `Math.imul` 표시 lowering + compile-stage 치환 + 3개 아암 `env.imul32`. `_im`은 `a|=0;b|=0` |
 | Multi-hot | `_d0.._d3` 노드 슬라이스. 동일 엔진 CALL/RET 내부 처리. 복귀 5조건 |
 | 스필오버 캡 | `MAX_HOT_SPILLOVER_BLOCKS=2`, `MAX_HOT_EXTRA_OPCODES=4` |
 
@@ -742,8 +749,10 @@ const _im = (a, b) => {
 5. **bigint/비정수 double/객체 상수는 값 변조를 감지하지 않는다.** 태그만 fold한다.
 6. **packed 팔레트/constRecord는 `V2-8c` 선행이다.** 그 전까지 packed hardened의 문자열 표현은 평문 또는 기존 `TAG_BLINDED_STRING` 경로다.
 7. **`V2-8d`의 `MUL_I32` 승격은 정적 분석에 의존한다.** `graph/liveness.ts`/def-use가 없으면 `C`가 정적 상수인지 증명할 수 없다.
-8. **V8 성능은 b-3a에서 측정됐다.** hardened `ns/op`는 thermal on이 개선됐고(§10.1), `_d0.._d3`는 b-3b에서 다시 측정한다. 5% 초과 시 스필오버를 0으로 두는 것은 CI/빌드 상수 결정이다.
-9. **`WIRE_VERSION=6`은 구 번들 호환을 깨뜨린다.** `ADR-0009` 원칙에 따른 의도적 단절이다.
+8. **`V2-8d` v1은 affine `b=0`과 XOR 마스크만 인코딩한다.** `b!=0`, 시프트/회전/AND/OR/비교, 변수×변수, 예외 범위 hot node는 제외한다. 비교에 쓰이는 값은 노드 안 `MOV` 경계에서 디코딩/재인코딩하므로 루프 카운터도 인코딩될 수 있지만, 그만큼 명령이 늘어난다.
+9. **`V2-8d` codec edge는 `invertible-dag` 단일 hop으로 강제된다.** 해당 엣지의 엔진 분포 다양성은 줄어든다.
+10. **V8 성능은 b-3a에서 측정됐다.** hardened `ns/op`는 thermal on이 개선됐고(§10.1), `_d0.._d3`는 b-3b에서 다시 측정한다. 5% 초과 시 스필오버를 0으로 두는 것은 CI/빌드 상수 결정이다.
+11. **`WIRE_VERSION=6`은 구 번들 호환을 깨뜨린다.** `ADR-0009` 원칙에 따른 의도적 단절이다.
 
 ---
 
@@ -813,13 +822,14 @@ const _im = (a, b) => {
 
 ### d
 
-- [ ] `graph/liveness.ts`
-- [ ] `graph/loop-domain.ts`
-- [ ] `ir/types.ts`/`ir/spec.ts`/`ir/oracle.ts`/`arch/register/emit.ts` `IMUL32`
-- [ ] `ir/lower/calls.ts` `Math.imul` lowering
-- [ ] `arms.ts`/`merge.ts`/`superopExpression` `env.imul32`
-- [ ] `runtime/chaos/invertible.ts` `OP_AFFINE`/`OP_XOR_MASK`
-- [ ] `encoded-hot-loop.test.ts`
+- [x] `graph/liveness.ts` — 블록별 `liveIn`/`liveOut`, def-use, 연산 지점 `int32`/상수 팩트
+- [x] `graph/loop-domain.ts` — affine `b=0`/XOR 적격성, `CONST`/`MUL_I32`/`MOV` 경계 변환, codec 맵
+- [x] `ir/types.ts`/`ir/spec.ts`/`ir/oracle.ts`/`arch/register/emit.ts` `IMUL32`
+- [x] `ir/lower/calls.ts` `Math.imul` 표시, `pipeline/compile.ts` compile-stage 치환
+- [x] `arms.ts`/`merge.ts`/`superopExpression` `env.imul32`
+- [x] `runtime/chaos/invertible.ts` `OP_AFFINE`/`OP_XOR_MASK` 가변 tail, `runtime/codegen/invertible.ts` 동일 파서
+- [x] `features/chaos-canopy` domain 계획/codec 부착/`invertible-dag` 강제/fallback
+- [x] `encoded-hot-loop.test.ts`, `liveness.test.ts`, `imul32.test.ts`
 
 ### e
 
@@ -845,6 +855,7 @@ const _im = (a, b) => {
 | 아암 | `packages/core/src/arch/register/arms.ts`, `merge.ts`, `dispatcher.ts` |
 | 디스패처/엔진 | `packages/core/src/arch/register/emitter.ts` |
 | 파티션 | `packages/core/src/graph/partition.ts`, `packages/core/src/mesh/partition.ts`, `regions.ts` |
+| 도메인 인코딩 | `packages/core/src/graph/liveness.ts`, `packages/core/src/graph/loop-domain.ts`, `packages/core/src/mesh/edge-codec.ts` |
 | 0-Intrinsic | `packages/core/src/codec/runtime-helpers.ts`, `packages/core/src/pack/blind.ts`, `packages/core/src/runtime/codegen/unpack.ts` |
 | Silent Poisoning | `packages/core/src/runtime/poisoning.ts`, `packages/core/src/runtime/pool.ts`, `packages/core/src/runtime/integrity.ts`, `packages/core/src/pack/serialize.ts` |
 | 카오스 | `packages/core/src/mesh/chaos.ts`, `packages/core/src/runtime/chaos/invertible.ts` |

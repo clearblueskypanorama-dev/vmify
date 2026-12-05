@@ -286,6 +286,15 @@ export interface WireReaderSymbols {
 }
 
 /**
+ * Physical slot access pair. `V2-8g` lets the Red-Team harness observe the
+ * hot-tier reads and writes the runtime would otherwise perform inline.
+ */
+export interface SlotAccess {
+  read(at: JsExpr): JsExpr;
+  write(at: JsExpr, value: JsExpr): JsStmt;
+}
+
+/**
  * Runtime hooks every feature plugin may contribute. Only the core lifecycle
  * splices `fs.pop()`; a plugin returns cleanup for the single frame it is given
  * (`V2-0` contract).
@@ -302,6 +311,11 @@ export interface RuntimeHooks {
   wrapConstRead?(
     next: (f: FrameSymbols, idx: JsExpr) => JsExpr,
   ): (f: FrameSymbols, idx: JsExpr) => JsExpr;
+  /**
+   * Wrap physical hot-tier slot access (`V2-8g`). Absent leaves the emitted
+   * runtime byte-identical, so only benchmark trace builds opt in.
+   */
+  wrapSlotAccess?(next: SlotAccess): SlotAccess;
   wrapInt32Binary?(
     next: (
       op: 'ADD_I32' | 'SUB_I32' | 'BIT_XOR',

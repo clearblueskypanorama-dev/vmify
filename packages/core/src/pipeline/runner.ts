@@ -7,6 +7,7 @@ import type {
   ConstEmitter,
   FeaturePlugin,
   RuntimeHooks,
+  SlotAccess,
 } from './types.js';
 
 /**
@@ -221,6 +222,18 @@ export function composeInt32Binary(
       const next = hook.wrapInt32Binary((op, lhs, rhs) => previous(op, lhs, rhs));
       current = (op, lhs, rhs) => next(op, lhs, rhs, ctx);
     }
+  }
+  return current;
+}
+
+/** Composes slot observers; hooks listed later see the previous chain. */
+export function composeSlotAccess(
+  hooks: readonly RuntimeHooks[],
+  base: SlotAccess,
+): SlotAccess {
+  let current = base;
+  for (const hook of hooks) {
+    if (hook.wrapSlotAccess !== undefined) current = hook.wrapSlotAccess(current);
   }
   return current;
 }

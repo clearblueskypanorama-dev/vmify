@@ -55,6 +55,7 @@ import {
   composeConstEmit,
   composeInt32Binary,
   composeReadConst,
+  composeSlotAccess,
 } from '../../pipeline/runner.js';
 import type {
   ConstEmitter,
@@ -879,9 +880,25 @@ export function emitRegisterRuntime(
   const leaseBarrier = armInstrumentation?.leaseBarrier;
   const decoyRead = armInstrumentation?.readSlot;
   const decoyWrite = armInstrumentation?.writeSlot;
-  const hotArmEnv: NativeArmEnvironment = leaseBarrier === undefined
+  // A trace build (`V2-8g`) observes the physical hot-tier access. Without a
+  // slot observer the hot environment keeps the inline `s[idx]` form, so normal
+  // preset output stays byte-identical.
+  const hotSlotAccess = hooks.some((hook) => hook.wrapSlotAccess !== undefined)
+    ? composeSlotAccess(hooks, {
+        read: (at) => index(id(drSlots), at),
+        write: (at, value) => expr(assign(index(id(drSlots), at), value)),
+      })
+    : undefined;
+  const leasedArmEnv: NativeArmEnvironment = leaseBarrier === undefined
     ? armEnv
     : { ...armEnv, leaseBarrier, nodeAfterSwitch: hotNodeAfterSwitch };
+  const hotArmEnv: NativeArmEnvironment = hotSlotAccess === undefined
+    ? leasedArmEnv
+    : {
+        ...leasedArmEnv,
+        readSlot: hotSlotAccess.read,
+        writeSlot: hotSlotAccess.write,
+      };
   const coldArmEnv: NativeArmEnvironment = decoyRead === undefined || decoyWrite === undefined
     ? hotArmEnv
     : { ...hotArmEnv, readSlot: decoyRead, writeSlot: decoyWrite, nodeAfterSwitch: coldNodeAfterSwitch };

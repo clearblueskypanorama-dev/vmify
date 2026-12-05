@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { base64Encode, xorStream } from '../src/pack/index.js';
 import { deserializeProgram, serializeProgram } from '../src/pack/serialize.js';
-import { emitUnpackDecoder } from '../src/runtime/codegen/unpack.js';
+import { createRuntimeBuildSession, printProgram } from '../src/js-ast/index.js';
+import { unpackHelper } from '../src/runtime/codegen/unpack.js';
 import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../src/runtime/types.js';
 
 /**
@@ -234,8 +235,16 @@ function canonicalEmitted(fn: EmittedFunction): unknown {
 }
 
 function emittedDecoder(): (payload: string, key: number) => EmittedFunction[] {
-  const code = emitUnpackDecoder(false, true, true).join('\n');
-  return new Function(`${code}\nreturn _u;`)() as (payload: string, key: number) => EmittedFunction[];
+  const session = createRuntimeBuildSession({ seed: 1 });
+  const decoder = session.context.useHelper(
+    unpackHelper({ compressed: false, chaos: true, nodePool: true }),
+  );
+  const code = printProgram(session.topStatements(), session.arena);
+  const name = session.arena.nameOf(decoder);
+  return new Function(`${code}\nreturn ${name};`)() as (
+    payload: string,
+    key: number,
+  ) => EmittedFunction[];
 }
 
 describe('v5 wire vector', () => {

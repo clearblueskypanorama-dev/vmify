@@ -212,7 +212,9 @@ describe('packed standalone runtime', () => {
       packed,
       seed: 0,
     });
-    expect(code).toContain('o[o.length - off]');
+    // The LZSS stage re-wraps the decoded buffer, so compressed output has two
+    // `Uint8Array.from` calls (base64 + LZSS) while plain output has one.
+    expect(code.match(/Uint8Array\.from\(/g)).toHaveLength(2);
 
     const factory = new Function(`${code}\nreturn __pack_lzss;`) as () => (
       id: number,
@@ -237,7 +239,7 @@ describe('packed standalone runtime', () => {
       packed: tinyPacked,
       seed: 0,
     });
-    expect(tinyCode).not.toContain('o[o.length - off]');
+    expect(tinyCode.match(/Uint8Array\.from\(/g)).toHaveLength(1);
   });
 
   it('executes packed mesh programs with cross-node jump, catch and await', async () => {

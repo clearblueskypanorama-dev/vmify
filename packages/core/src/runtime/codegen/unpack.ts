@@ -20,270 +20,563 @@ import {
   WIRE_VERSION,
 } from '../../pack/wire.js';
 import type { StringBlindingMode } from '../../pack/blind.js';
+import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import type { RuntimeBuildContext, RuntimeHelperGroupDef } from '../../js-ast/context.js';
+import { js } from '../../js-ast/builders.js';
 import {
-  emitBase64DecodeLines,
-  emitStringDecodeToLines,
-  emitXorKeystreamLines,
+  HELPER_B64_DECODE,
+  HELPER_UTF16_DECODE,
+  HELPER_WTF8_DECODE,
+  HELPER_XOR_STREAM,
 } from '../../codec/runtime-helpers.js';
 
 /**
- * Emits the synchronous decoder for `PackedProgram`. The wire format mirrors
- * `pack/serialize.ts`; the field and flag constants come from `pack/wire.ts`
- * (`docs/IR.md` §4.10) so the two readers cannot drift on bit assignments.
- * The LZSS stage is only included when `compressed` is true (`BENCH_GATES.md` §3.1).
+ * Synchronous `PackedProgram` decoder (`V2-7.3`).
+ *
+ * The wire format mirrors `pack/serialize.ts`; the field and flag constants come
+ * from `pack/wire.ts` (`docs/IR.md` §4.10) so the two readers cannot drift on bit
+ * assignments. The LZSS stage is only included when `compressed` is true
+ * (`BENCH_GATES.md` §3.1).
  *
  * `chaos` gates the `rq` table and the `x` field; `nodePool` gates the sealed
  * node flag. Both stay off for `fast` so its packed output keeps a minimal
- * decoder.
+ * decoder. The helper is declared as a pre-table group because `P` is built by
+ * calling it before the runtime-stage helpers exist.
  */
-export function emitUnpackDecoder(
-  compressed: boolean,
-  chaos = false,
-  nodePool = false,
-  stringBlinding?: StringBlindingMode,
-  perCall = false,
-): string[] {
-  const lines = ['  const _u = (s, key) => {', ...emitBase64Reader(), ...emitKeystream()];
-  lines.push('    let src = Uint8Array.from(b);');
-  if (compressed) lines.push(...emitLzssStage());
-  lines.push(
-    ...emitVarintReader(),
-    ...emitStringReader(),
-    ...emitConstantReader(stringBlinding, perCall),
-    ...emitCodeReader(),
-    ...emitBlockReader(),
-    ...emitHandlerReader(),
-    ...emitNodeReader(nodePool),
-  );
-  if (chaos) lines.push(...emitChaosReader());
-  lines.push(...emitFunctionReader(chaos));
-  lines.push(
-    chaos
-      ? `    const vr = rv(); if (vr !== ${WIRE_VERSION}) throw new RangeError("unsupported packed version");`
-      : `    if (rv() !== ${WIRE_VERSION}) throw new RangeError("unsupported packed version");`,
-  );
-  lines.push(
-    '    const fc = rv(), fs = []; for (let i = 0; i < fc; i++) fs.push(rf()); return fs;',
-    '  };',
-  );
-  return lines;
+
+export interface UnpackOptions {
+  readonly compressed: boolean;
+  readonly chaos?: boolean;
+  readonly nodePool?: boolean;
+  readonly stringBlinding?: StringBlindingMode;
+  readonly perCall?: boolean;
 }
 
-/** Base64 text to bytes, accumulating eight-bit groups from six-bit digits. */
-function emitBase64Reader(): string[] {
-  return emitBase64DecodeLines('    ', 's', 'b');
-}
+const { id, lit, bin, un, call, prop, index, array, object, assign, ret, throwStmt, ifStmt, whileStmt, forRange, forInf, newExpr } = js;
 
-/** xorshift32 keystream; sealing and unsealing are the same XOR. */
-function emitKeystream(): string[] {
-  return emitXorKeystreamLines('    ', 'b', 'key', '1831565813');
-}
+const void0 = (): JsExpr => un('void', lit(0));
 
-/** LZSS stage: one flag byte per eight tokens, 12-bit distance + 4-bit length. */
-function emitLzssStage(): string[] {
-  return [
-    '    const o = []; let i = 0;',
-    '    while (i < src.length) {',
-    '      const f = src[i++];',
-    '      for (let k = 0; k < 8 && i < src.length; k++) {',
-    '        if (f & (1 << k)) o.push(src[i++]);',
-    '        else {',
-    '          const lo = src[i++], hi = src[i++];',
-    '          const off = lo | ((hi >> 4) << 8), len = (hi & 15) + 3;',
-    '          for (let j = 0; j < len; j++) o.push(o[o.length - off]);',
-    '        }',
-    '      }',
-    '    }',
-    '    src = Uint8Array.from(o);',
-  ];
-}
+export function unpackHelper(
+  options: UnpackOptions,
+): RuntimeHelperGroupDef<{ readonly fn: SymId }> {
+  return {
+    id: 'unpack',
+    stage: 'pre-table',
+    build(ctx) {
+      const fresh = (hint: string): SymId => ctx.freshSym(hint);
+      const decl = (
+        sym: SymId,
+        init?: JsExpr,
+        declKind: 'const' | 'let' = 'const',
+      ): JsStmt =>
+        declKind === 'let' ? js.letDecl(sym, init) : js.constDecl(sym, init);
+      const set = (
+        target: JsExpr,
+        value: JsExpr,
+        op: '=' | '+=' | '-=' | '|=' | '^=' = '=',
+      ): JsStmt => js.assignStmt(target, value, op);
+      const step = (sym: SymId): JsExpr => assign(id(sym), lit(1), '+=');
+      const increment = (sym: SymId, amount: number): JsStmt =>
+        set(id(sym), lit(amount), '+=');
+      const push = (target: SymId, value: JsExpr): JsStmt =>
+        js.exprStmt(call(prop(id(target), 'push'), [value]));
 
-function emitVarintReader(): string[] {
-  return [
-    '    let p = 0;',
-    '    const rv = () => {',
-    '      let x = 0, sh = 0;',
-    '      for (;;) {',
-    '        const c = src[p++];',
-    '        x |= (c & 127) << sh;',
-    '        if (!(c & 128)) return x >>> 0;',
-    '        sh += 7;',
-    '      }',
-    '    };',
-  ];
-}
+      const b64 = ctx.useHelper(HELPER_B64_DECODE);
+      const xor = ctx.useHelper(HELPER_XOR_STREAM);
+      const stringDecode =
+        options.stringBlinding === undefined
+          ? undefined
+          : ctx.useHelper(
+              options.stringBlinding === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
+            );
 
-function emitStringReader(): string[] {
-  return [
-    '    const rs = () => {',
-    '      const n = rv(), a = [];',
-    '      for (let i = 0; i < n; i++) a.push(String.fromCharCode(rv()));',
-    '      return a.join("");',
-    '    };',
-  ];
-}
+      const u = fresh('u');
+      const s = fresh('s');
+      const key = fresh('key');
+      const b = fresh('b');
+      const src = fresh('src');
+      const p = fresh('p');
+      const body: JsStmt[] = [
+        decl(b, call(id(b64), [id(s)])),
+        js.exprStmt(call(id(xor), [id(b), id(key), lit(1831565813)])),
+        decl(src, call(prop(global('Uint8Array'), 'from'), [id(b)]), 'let'),
+      ];
 
-function emitConstantReader(stringBlinding?: StringBlindingMode, perCall = false): string[] {
-  const lines = [
-    '    const rc = () => {',
-    '      const n = rv(), a = [];',
-    '      for (let i = 0; i < n; i++) {',
-    '        const t = src[p++];',
-    `        if (t === ${TAG_UNDEFINED}) a.push(void 0);`,
-    `        else if (t === ${TAG_NULL}) a.push(null);`,
-    `        else if (t === ${TAG_FALSE}) a.push(false);`,
-    `        else if (t === ${TAG_TRUE}) a.push(true);`,
-    `        else if (t === ${TAG_NUMBER}) {`,
-    '          const d = new DataView(src.buffer, src.byteOffset + p, 8);',
-    '          a.push(d.getFloat64(0, true));',
-    '          p += 8;',
-    `        } else if (t === ${TAG_STRING}) a.push(rs());`,
-  ];
-  if (stringBlinding !== undefined) {
-    const tag = stringBlinding === 'utf16' ? TAG_BLINDED_STRING : TAG_BLINDED_STRING_WTF8;
-    lines.push(
-      `        else if (t === ${tag}) {`,
-      '          const ms = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; p += 4;',
-    );
-    if (perCall) {
-      lines.push(
-        '          const bl = rv();',
-        '          const mb = new Uint8Array(bl);',
-        '          for (let k = 0; k < bl; k++) mb[k] = src[p++];',
-        '          a.push({ z: 1, m: ms, b: mb });',
+      if (options.compressed) body.push(...lzss());
+
+      body.push(decl(p, lit(0), 'let'));
+
+      const rv = fresh('rv');
+      body.push(decl(rv, js.fn([], readVarint(), { isArrow: true })));
+
+      const rs = fresh('rs');
+      body.push(decl(rs, js.fn([], readString(rv), { isArrow: true })));
+
+      const rc = fresh('rc');
+      body.push(
+        decl(
+          rc,
+          js.fn(
+            [],
+            readConstants(rs, rv, stringDecode, options.stringBlinding, options.perCall === true),
+            { isArrow: true },
+          ),
+        ),
       );
-    } else {
-      lines.push(
-        '          const bl = rv(), bb = []; let st = ms || 0x6d2b79f5;',
-        '          for (let k = 0; k < bl; k++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; st >>>= 0; bb.push(src[p++] ^ (st & 255)); }',
+
+      const rcode = fresh('rcode');
+      body.push(decl(rcode, js.fn([], readCode(rv), { isArrow: true })));
+
+      const rb = fresh('rb');
+      body.push(decl(rb, js.fn([], readBlock(rv), { isArrow: true })));
+
+      const rh = fresh('rh');
+      body.push(decl(rh, js.fn([], readHandler(rv), { isArrow: true })));
+
+      const rn = fresh('rn');
+      body.push(
+        decl(rn, js.fn([], readNode(rv, rc, rcode, rb, rh, options.nodePool === true), { isArrow: true })),
       );
-      if (stringBlinding === 'utf16') {
-        lines.push(
-          ...emitStringDecodeToLines('          ', 'bb', 'utf16', 's2', 'k'),
-          '          a.push(s2);',
-        );
-      } else {
-        lines.push(
-          ...emitStringDecodeToLines('          ', 'bb', 'wtf8', 's2', 'bi'),
-          '          a.push(s2);',
-        );
+
+      let rq: SymId | undefined;
+      if (options.chaos === true) {
+        rq = fresh('rq');
+        body.push(decl(rq, js.fn([], readChaos(rv), { isArrow: true })));
       }
-    }
-    lines.push('        }');
-  }
-  lines.push(
-    `        else if (t === ${TAG_BIGINT}) a.push(BigInt(rs()));`,
-    '        else a.push(new RegExp(rs(), rs()));',
-    '      }',
-    '      return a;',
-    '    };',
-  );
-  return lines;
+
+      const rf = fresh('rf');
+      body.push(
+        decl(rf, js.fn([], readFunction(rv, rc, rcode, rb, rh, rn, rq, options.chaos === true), { isArrow: true })),
+      );
+
+      const fc = fresh('fc');
+      const fs = fresh('fs');
+      const i = fresh('i');
+      body.push(
+        ifStmt(bin('!==', call(id(rv)), lit(WIRE_VERSION)), [
+          throwStmt(newExpr(global('RangeError'), [lit('unsupported packed version')])),
+        ]),
+        decl(fc, call(id(rv))),
+        decl(fs, array([])),
+        forRange(i, lit(0), bin('<', id(i), id(fc)), step(i), [push(fs, call(id(rf)))]),
+        ret(id(fs)),
+      );
+
+      return {
+        exports: { fn: u },
+        stmts: [decl(u, js.fn([s, key], body, { isArrow: true }))],
+      };
+
+      function lzss(): JsStmt[] {
+        const o = fresh('o');
+        const i = fresh('i');
+        const f = fresh('f');
+        const k = fresh('k');
+        const lo = fresh('lo');
+        const hi = fresh('hi');
+        const off = fresh('off');
+        const len = fresh('len');
+        const j = fresh('j');
+        return [
+          decl(o, array([])),
+          decl(i, lit(0), 'let'),
+          whileStmt(bin('<', id(i), prop(id(src), 'length')), [
+            decl(f, index(id(src), id(i))),
+            increment(i, 1),
+            forRange(
+              k,
+              lit(0),
+              bin('&&', bin('<', id(k), lit(8)), bin('<', id(i), prop(id(src), 'length'))),
+              step(k),
+              [
+                ifStmt(bin('&', id(f), bin('<<', lit(1), id(k))), [
+                  push(o, index(id(src), id(i))),
+                  increment(i, 1),
+                ], [
+                  decl(lo, index(id(src), id(i))),
+                  increment(i, 1),
+                  decl(hi, index(id(src), id(i))),
+                  increment(i, 1),
+                  decl(off, bin('|', id(lo), bin('<<', bin('>>', id(hi), lit(4)), lit(8)))),
+                  decl(len, bin('+', bin('&', id(hi), lit(15)), lit(3))),
+                  forRange(j, lit(0), bin('<', id(j), id(len)), step(j), [
+                    push(o, index(id(o), bin('-', prop(id(o), 'length'), id(off)))),
+                  ]),
+                ]),
+              ],
+            ),
+          ]),
+          js.exprStmt(assign(id(src), call(prop(global('Uint8Array'), 'from'), [id(o)]))),
+        ];
+      }
+
+      function readVarint(): JsStmt[] {
+        const x = fresh('x');
+        const sh = fresh('sh');
+        const c = fresh('c');
+        return [
+          decl(x, lit(0), 'let'),
+          decl(sh, lit(0), 'let'),
+          forInf([
+            decl(c, index(id(src), id(p))),
+            increment(p, 1),
+            set(id(x), bin('<<', bin('&', id(c), lit(127)), id(sh)), '|='),
+            ifStmt(un('!', bin('&', id(c), lit(128))), [ret(bin('>>>', id(x), lit(0)))]),
+            set(id(sh), lit(7), '+='),
+          ]),
+        ];
+      }
+
+      function readString(readVarintSym: SymId): JsStmt[] {
+        const n = fresh('n');
+        const a = fresh('a');
+        const i = fresh('i');
+        return [
+          decl(n, call(id(readVarintSym))),
+          decl(a, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+            push(a, call(prop(global('String'), 'fromCharCode'), [call(id(readVarintSym))])),
+          ]),
+          ret(call(prop(id(a), 'join'), [lit('')])),
+        ];
+      }
+
+      function readConstants(
+        rsSym: SymId,
+        rvSym: SymId,
+        decode: SymId | undefined,
+        mode: StringBlindingMode | undefined,
+        perCall: boolean,
+      ): JsStmt[] {
+        const n = fresh('n');
+        const a = fresh('a');
+        const i = fresh('i');
+        const t = fresh('t');
+        const entries: { tag: number; stmts: JsStmt[] }[] = [
+          { tag: TAG_UNDEFINED, stmts: [push(a, void0())] },
+          { tag: TAG_NULL, stmts: [push(a, lit(null))] },
+          { tag: TAG_FALSE, stmts: [push(a, lit(false))] },
+          { tag: TAG_TRUE, stmts: [push(a, lit(true))] },
+          { tag: TAG_NUMBER, stmts: readNumber(a) },
+          { tag: TAG_STRING, stmts: [push(a, call(id(rsSym)))] },
+        ];
+        if (decode !== undefined && mode !== undefined) {
+          const tag = mode === 'utf16' ? TAG_BLINDED_STRING : TAG_BLINDED_STRING_WTF8;
+          entries.push({
+            tag,
+            stmts: perCall ? readBlindedPerCall(a, rvSym) : readBlinded(a, rvSym, decode),
+          });
+        }
+        entries.push({ tag: TAG_BIGINT, stmts: [push(a, call(global('BigInt'), [call(id(rsSym))]))] });
+
+        let chain: JsStmt[] = [
+          push(a, newExpr(global('RegExp'), [call(id(rsSym)), call(id(rsSym))])),
+        ];
+        for (let index = entries.length - 1; index >= 0; index--) {
+          const entry = entries[index]!;
+          chain = [ifStmt(bin('===', id(t), lit(entry.tag)), entry.stmts, chain)];
+        }
+
+        return [
+          decl(n, call(id(rvSym))),
+          decl(a, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+            decl(t, index(id(src), id(p))),
+            increment(p, 1),
+            ...chain,
+          ]),
+          ret(id(a)),
+        ];
+      }
+
+      function readNumber(a: SymId): JsStmt[] {
+        const d = fresh('d');
+        return [
+          decl(
+            d,
+            newExpr(global('DataView'), [
+              prop(id(src), 'buffer'),
+              bin('+', prop(id(src), 'byteOffset'), id(p)),
+              lit(8),
+            ]),
+          ),
+          push(a, call(prop(id(d), 'getFloat64'), [lit(0), lit(true)])),
+          increment(p, 8),
+        ];
+      }
+
+      function readBlinded(a: SymId, rvSym: SymId, decode: SymId): JsStmt[] {
+        const ms = fresh('ms');
+        const bl = fresh('bl');
+        const bb = fresh('bb');
+        const k = fresh('k');
+        return [
+          decl(ms, maskedValue()),
+          increment(p, 4),
+          decl(bl, call(id(rvSym))),
+          decl(bb, array([])),
+          forRange(k, lit(0), bin('<', id(k), id(bl)), step(k), [
+            push(bb, index(id(src), id(p))),
+            increment(p, 1),
+          ]),
+          js.exprStmt(call(id(xor), [id(bb), id(ms), lit(0x6d2b79f5)])),
+          push(a, call(id(decode), [id(bb)])),
+        ];
+      }
+
+      function readBlindedPerCall(a: SymId, rvSym: SymId): JsStmt[] {
+        const ms = fresh('ms');
+        const bl = fresh('bl');
+        const mb = fresh('mb');
+        const k = fresh('k');
+        return [
+          decl(ms, maskedValue()),
+          increment(p, 4),
+          decl(bl, call(id(rvSym))),
+          decl(mb, newExpr(global('Uint8Array'), [id(bl)])),
+          forRange(k, lit(0), bin('<', id(k), id(bl)), step(k), [
+            set(index(id(mb), id(k)), index(id(src), id(p))),
+            increment(p, 1),
+          ]),
+          push(
+            a,
+            object([
+              { key: 'z', value: lit(1) },
+              { key: 'm', value: bin('>>>', id(ms), lit(0)) },
+              { key: 'b', value: id(mb) },
+            ]),
+          ),
+        ];
+      }
+
+      function maskedValue(): JsExpr {
+        const byte = (offset: number): JsExpr =>
+          offset === 0 ? index(id(src), id(p)) : index(id(src), bin('+', id(p), lit(offset)));
+        let value = byte(0);
+        value = bin('|', value, bin('<<', byte(1), lit(8)));
+        value = bin('|', value, bin('<<', byte(2), lit(16)));
+        value = bin('|', value, bin('<<', byte(3), lit(24)));
+        return bin('>>>', value, lit(0));
+      }
+
+      function readCode(rvSym: SymId): JsStmt[] {
+        const n = fresh('n');
+        const a = fresh('a');
+        const i = fresh('i');
+        return [
+          decl(n, call(id(rvSym))),
+          decl(a, newExpr(global('Uint16Array'), [id(n)])),
+          forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+            set(index(id(a), id(i)), call(id(rvSym))),
+          ]),
+          ret(id(a)),
+        ];
+      }
+
+      function readBlock(rvSym: SymId): JsStmt[] {
+        const n = fresh('n');
+        const a = fresh('a');
+        const i = fresh('i');
+        return [
+          decl(n, call(id(rvSym))),
+          ifStmt(bin('===', id(n), lit(0)), [ret(void0())]),
+          decl(a, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+            push(a, array([call(id(rvSym)), call(id(rvSym))])),
+          ]),
+          ret(id(a)),
+        ];
+      }
+
+      function readHandler(rvSym: SymId): JsStmt[] {
+        const n = fresh('n');
+        const a = fresh('a');
+        const i = fresh('i');
+        const e = fresh('e');
+        const cn = fresh('cn');
+        return [
+          decl(n, call(id(rvSym))),
+          ifStmt(bin('===', id(n), lit(0)), [ret(void0())]),
+          decl(a, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+            decl(
+              e,
+              array([
+                call(id(rvSym)),
+                call(id(rvSym)),
+                call(id(rvSym)),
+                bin('-', call(id(rvSym)), lit(1)),
+              ]),
+            ),
+            decl(cn, call(id(rvSym))),
+            ifStmt(id(cn), [push(e, bin('-', id(cn), lit(1)))]),
+            push(a, id(e)),
+          ]),
+          ret(id(a)),
+        ];
+      }
+
+      function readNode(
+        rvSym: SymId,
+        rcSym: SymId,
+        rcodeSym: SymId,
+        rbSym: SymId,
+        rhSym: SymId,
+        nodePool: boolean,
+      ): JsStmt[] {
+        const o = fresh('o');
+        const block = fresh('blk');
+        const handlers = fresh('hd');
+        const f = fresh('f');
+        const yn = fresh('yn');
+        const y = fresh('y');
+        const i = fresh('i');
+        const stmts: JsStmt[] = [
+          decl(o, object([
+            { key: 'c', value: call(id(rcodeSym)) },
+            { key: 'k', value: call(id(rcSym)) },
+          ])),
+          decl(block, call(id(rbSym))),
+          ifStmt(id(block), [set(prop(id(o), 'b'), id(block))]),
+          decl(handlers, call(id(rhSym))),
+          ifStmt(id(handlers), [set(prop(id(o), 'h'), id(handlers))]),
+          decl(f, index(id(src), id(p))),
+          increment(p, 1),
+          ifStmt(bin('&', id(f), lit(NODE_FLAG_ENGINE)), [
+            set(prop(id(o), 'e'), call(id(rvSym))),
+          ]),
+          ifStmt(bin('&', id(f), lit(NODE_FLAG_PERMUTATION)), [
+            decl(yn, call(id(rvSym))),
+            decl(y, array([])),
+            forRange(i, lit(0), bin('<', id(i), id(yn)), step(i), [
+              push(y, call(id(rvSym))),
+            ]),
+            set(prop(id(o), 'y'), id(y)),
+          ]),
+          ifStmt(bin('&', id(f), lit(NODE_FLAG_DIGEST)), [
+            set(prop(id(o), 'd'), call(id(rvSym))),
+          ]),
+        ];
+        if (nodePool) {
+          stmts.push(
+            ifStmt(bin('&', id(f), lit(NODE_FLAG_SEALED)), [
+              set(prop(id(o), 'l'), lit(1)),
+            ]),
+          );
+        }
+        stmts.push(ret(id(o)));
+        return stmts;
+      }
+
+      function readChaos(rvSym: SymId): JsStmt[] {
+        const ec = fresh('ec');
+        const a = fresh('a');
+        const i = fresh('i');
+        const hc = fresh('hc');
+        const e = fresh('e');
+        const j = fresh('j');
+        const en = fresh('en');
+        const tk = fresh('tk');
+        const pn = fresh('pn');
+        const pg = fresh('pg');
+        const k = fresh('k');
+        return [
+          decl(ec, call(id(rvSym))),
+          decl(a, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(ec)), step(i), [
+            decl(hc, call(id(rvSym))),
+            decl(e, array([])),
+            forRange(j, lit(0), bin('<', id(j), id(hc)), step(j), [
+              decl(en, index(id(src), id(p))),
+              increment(p, 1),
+              decl(tk, call(id(rvSym))),
+              decl(pn, call(id(rvSym))),
+              decl(pg, newExpr(global('Uint8Array'), [id(pn)])),
+              forRange(k, lit(0), bin('<', id(k), id(pn)), step(k), [
+                set(index(id(pg), id(k)), index(id(src), id(p))),
+                increment(p, 1),
+              ]),
+              push(e, array([id(en), id(tk), id(pg)])),
+            ]),
+            push(a, id(e)),
+          ]),
+          ret(id(a)),
+        ];
+      }
+
+      function readFunction(
+        rvSym: SymId,
+        rcSym: SymId,
+        rcodeSym: SymId,
+        rbSym: SymId,
+        rhSym: SymId,
+        rnSym: SymId,
+        rqSym: SymId | undefined,
+        chaos: boolean,
+      ): JsStmt[] {
+        const s2 = fresh('s');
+        const pa = fresh('pa');
+        const uCount = fresh('un');
+        const u = fresh('u');
+        const i = fresh('i');
+        const fl = fresh('fl');
+        const o = fresh('o');
+        const nn = fresh('nn');
+        const ns = fresh('ns');
+        const j = fresh('j');
+        const block = fresh('blk');
+        const handlers = fresh('hd');
+        const node = () => index(id(ns), lit(0));
+        const stmts: JsStmt[] = [
+          decl(s2, call(id(rvSym))),
+          decl(pa, call(id(rvSym))),
+          decl(uCount, call(id(rvSym))),
+          decl(u, array([])),
+          forRange(i, lit(0), bin('<', id(i), id(uCount)), step(i), [push(u, call(id(rvSym)))]),
+          decl(fl, index(id(src), id(p))),
+          increment(p, 1),
+          decl(o, object([
+            { key: 's', value: id(s2) },
+            { key: 'p', value: id(pa) },
+          ])),
+          ifStmt(prop(id(u), 'length'), [set(prop(id(o), 'u'), id(u))]),
+          ifStmt(bin('&', id(fl), lit(FLAG_ENGINE)), [set(prop(id(o), 'e'), call(id(rvSym)))]),
+          ifStmt(
+            bin('&', id(fl), lit(FLAG_NODES)),
+            [
+              decl(nn, call(id(rvSym))),
+              decl(ns, array([])),
+              forRange(j, lit(0), bin('<', id(j), id(nn)), step(j), [push(ns, call(id(rnSym)))]),
+              set(prop(id(o), 'n'), id(ns)),
+              set(prop(id(o), 'c'), prop(node(), 'c')),
+              set(prop(id(o), 'k'), prop(node(), 'k')),
+              ifStmt(prop(node(), 'b'), [set(prop(id(o), 'b'), prop(node(), 'b'))]),
+              ifStmt(prop(node(), 'h'), [set(prop(id(o), 'h'), prop(node(), 'h'))]),
+            ],
+            [
+              set(prop(id(o), 'c'), call(id(rcodeSym))),
+              set(prop(id(o), 'k'), call(id(rcSym))),
+              decl(block, call(id(rbSym))),
+              ifStmt(id(block), [set(prop(id(o), 'b'), id(block))]),
+              decl(handlers, call(id(rhSym))),
+              ifStmt(id(handlers), [set(prop(id(o), 'h'), id(handlers))]),
+            ],
+          ),
+          ifStmt(bin('&', id(fl), lit(FLAG_ASYNC)), [set(prop(id(o), 'a'), lit(1))]),
+          ifStmt(bin('&', id(fl), lit(FLAG_ARROW)), [set(prop(id(o), 'w'), lit(1))]),
+        ];
+        if (chaos && rqSym !== undefined) {
+          stmts.push(
+            ifStmt(bin('&', id(fl), lit(FLAG_CHAOS)), [set(prop(id(o), 'x'), call(id(rqSym)))]),
+          );
+        }
+        stmts.push(ret(id(o)));
+        return stmts;
+      }
+    },
+  };
 }
 
-function emitCodeReader(): string[] {
-  return [
-    '    const rcode = () => {',
-    '      const n = rv(), a = new Uint16Array(n);',
-    '      for (let i = 0; i < n; i++) a[i] = rv();',
-    '      return a;',
-    '    };',
-  ];
-}
-
-function emitBlockReader(): string[] {
-  return [
-    '    const rb = () => {',
-    '      const n = rv();',
-    '      if (n === 0) return void 0;',
-    '      const a = [];',
-    '      for (let i = 0; i < n; i++) a.push([rv(), rv()]);',
-    '      return a;',
-    '    };',
-  ];
-}
-
-function emitHandlerReader(): string[] {
-  return [
-    '    const rh = () => {',
-    '      const n = rv();',
-    '      if (n === 0) return void 0;',
-    '      const a = [];',
-    '      for (let i = 0; i < n; i++) {',
-    '        const e = [rv(), rv(), rv(), rv() - 1];',
-    '        const cn = rv();',
-    '        if (cn) e.push(cn - 1);',
-    '        a.push(e);',
-    '      }',
-    '      return a;',
-    '    };',
-  ];
-}
-
-function emitNodeReader(nodePool: boolean): string[] {
-  const lines = [
-    '    const rn = () => {',
-    '      const o = { c: rcode(), k: rc() };',
-    '      const b = rb(); if (b) o.b = b;',
-    '      const h = rh(); if (h) o.h = h;',
-    '      const f = src[p++];',
-    `      if (f & ${NODE_FLAG_ENGINE}) o.e = rv();`,
-    `      if (f & ${NODE_FLAG_PERMUTATION}) { const yn = rv(), y = []; for (let i = 0; i < yn; i++) y.push(rv()); o.y = y; }`,
-    `      if (f & ${NODE_FLAG_DIGEST}) o.d = rv();`,
-  ];
-  if (nodePool) lines.push(`      if (f & ${NODE_FLAG_SEALED}) o.l = 1;`);
-  lines.push('      return o;', '    };');
-  return lines;
-}
-
-/** Chaos edge table: per edge, a list of `[engine, ticket, prog]` hops. */
-function emitChaosReader(): string[] {
-  return [
-    '    const rq = () => {',
-    '      const ec = rv(), a = [];',
-    '      for (let i = 0; i < ec; i++) {',
-    '        const hc = rv(), e = [];',
-    '        for (let j = 0; j < hc; j++) {',
-    '          const en = src[p++], tk = rv(), pn = rv();',
-    '          const pg = new Uint8Array(pn);',
-    '          for (let b = 0; b < pn; b++) pg[b] = src[p++];',
-    '          e.push([en, tk, pg]);',
-    '        }',
-    '        a.push(e);',
-    '      }',
-    '      return a;',
-    '    };',
-  ];
-}
-
-/**
- * Function reader. Chaos adds the optional `x` edge table; everything else is
- * shared so the two modes cannot drift.
- */
-function emitFunctionReader(chaos: boolean): string[] {
-  const lines = [
-    '    const rf = () => {',
-    '      const s = rv(), pa = rv(), un = rv(), u = [];',
-    '      for (let i = 0; i < un; i++) u.push(rv());',
-    '      const fl = src[p++];',
-    '      const o = { s, p: pa };',
-    '      if (u.length) o.u = u;',
-    `      if (fl & ${FLAG_ENGINE}) o.e = rv();`,
-    `      if (fl & ${FLAG_NODES}) {`,
-    '        const nn = rv(), ns = [];',
-    '        for (let i = 0; i < nn; i++) ns.push(rn());',
-    '        o.n = ns; o.c = ns[0].c; o.k = ns[0].k;',
-    '        if (ns[0].b) o.b = ns[0].b;',
-    '        if (ns[0].h) o.h = ns[0].h;',
-    '      } else {',
-    '        o.c = rcode(); o.k = rc();',
-    '        const b = rb(); if (b) o.b = b;',
-    '        const h = rh(); if (h) o.h = h;',
-    '      }',
-    `      if (fl & ${FLAG_ASYNC}) o.a = 1;`,
-    `      if (fl & ${FLAG_ARROW}) o.w = 1;`,
-  ];
-  if (chaos) lines.push(`      if (fl & ${FLAG_CHAOS}) o.x = rq();`);
-  lines.push('      return o;', '    };');
-  return lines;
+function global(name: string): JsExpr {
+  return js.global(name);
 }

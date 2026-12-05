@@ -10,7 +10,7 @@ import type { PackedProgram } from '../../pack/index.js';
 import type { EngineMaps } from '../../isa/maps.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
-import { emitUnpackDecoder } from '../../runtime/codegen/unpack.js';
+import { unpackHelper } from '../../runtime/codegen/unpack.js';
 import {
   hasSynthesisTarget,
   type SynthesisOptions,
@@ -198,19 +198,6 @@ function handlerArray(handlers: NonNullable<VmFunction['handlers']>): JsExpr {
       return array(items);
     }),
   );
-}
-
-/** Raw codec helpers get a `$` namespace so the symbol arena cannot collide. */
-const rawName = (name: string): string => `_$${name.slice(1)}`;
-
-function namespaceRaw(lines: readonly string[]): string[] {
-  return lines.map((line) =>
-    line.replace(/(?<![\w$])_([A-Za-z][\w$]*)/g, (_match, ident: string) => `_$${ident}`),
-  );
-}
-
-function rawGlobal(name: string): JsExpr {
-  return { kind: 'global', name: rawName(name) };
 }
 
 interface EmittedHelperGroup {
@@ -555,32 +542,30 @@ export function emitRegisterRuntime(
     return id(sym);
   };
   const release = buildRelease(hooks, buildContext);
-  const rawPrelude: string[] =
-    options.packed !== undefined
-      ? namespaceRaw(
-          emitUnpackDecoder(
-            options.packed.compressed,
-            features.hasChaos,
-            features.hasNodePool,
-            options.stringBlinding,
-            perCall !== undefined,
-          ),
-        )
-      : [];
-  const rawHookSupport = hooks.flatMap(
+  const unpack =
+    options.packed === undefined
+      ? undefined
+      : buildContext.useHelper(
+          unpackHelper({
+            compressed: options.packed.compressed,
+            chaos: features.hasChaos,
+            nodePool: features.hasNodePool,
+            ...(options.stringBlinding === undefined
+              ? {}
+              : { stringBlinding: options.stringBlinding }),
+            ...(perCall === undefined ? {} : { perCall: true }),
+          }),
+        );
+  const rawPrelude: string[] = hooks.flatMap(
     (hook) => hook.emitRawRuntimeSupport?.(buildContext) ?? [],
   );
-  if (rawHookSupport.length > 0) {
-    rawPrelude.push(...namespaceRaw(rawHookSupport));
-  } else if (features.hasChaos) {
+  if (rawPrelude.length === 0 && features.hasChaos) {
     // Direct emitter callers that do not pass pipeline hooks keep the support.
     rawPrelude.push(
-      ...namespaceRaw(
-        emitChaosSupport(collectChaosEngineIds(program), {
-          seed,
-          ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
-        }),
-      ),
+      ...emitChaosSupport(collectChaosEngineIds(program), {
+        seed,
+        ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
+      }),
     );
   }
   const postPrelude: string[] = [];
@@ -1520,7 +1505,7 @@ export function emitRegisterRuntime(
       P,
       options.packed === undefined
         ? array(functionTable)
-        : call(rawGlobal('_u'), [lit(options.packed.payload), lit(options.packed.key)]),
+        : call(id(unpack as SymId), [lit(options.packed.payload), lit(options.packed.key)]),
     ),
     decl(D, lit(maxDepth)),
     ...(drCounters === undefined

@@ -42,7 +42,7 @@ export function emitChaosSupport(
   for (const plugin of plugins) {
     if (plugin.emitPrelude !== undefined) lines.push(...plugin.emitPrelude({ seed }));
   }
-  lines.push('  const _ch = (en, s, tk, sa, pg) => {');
+  lines.push('  const _$ch = (en, s, tk, sa, pg) => {');
   lines.push('    const z = Math.imul(((sa ^ 42405) | 1) >>> 0, 2654435761) >>> 0;');
   lines.push('    const s0 = (tk ^ z) >>> 0;');
   lines.push(

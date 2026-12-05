@@ -35,6 +35,8 @@ export interface NativeArmEnvironment {
     lhs: JsExpr,
     rhs: JsExpr,
   ) => JsExpr;
+  /** Exact 32-bit multiply; `_im` under the zero-intrinsic core, else `Math.imul`. */
+  readonly imul32: (lhs: JsExpr, rhs: JsExpr) => JsExpr;
   /** Core-owned release function for one frame; absent when no hook needs it. */
   readonly release?: SymId;
   /** Per-call LUT active (`V2-5c`); arms release it before popping a frame. */
@@ -171,7 +173,7 @@ function emitArithmetic(add: (opcode: number, body: readonly JsStmt[]) => void, 
   add(Op.ADD_I32, assignTarget(env.int32('ADD_I32', left, right)));
   add(Op.SUB_I32, assignTarget(env.int32('SUB_I32', left, right)));
   add(Op.MUL_I32, assignTarget(bin('|', bin('*', left, right), lit(0))));
-  add(Op.IMUL32, assignTarget(call(prop({ kind: 'global', name: 'Math' }, 'imul'), [left, right])));
+  add(Op.IMUL32, assignTarget(env.imul32(left, right)));
   add(Op.BIT_AND, simple('&'));
   add(Op.BIT_OR, simple('|'));
   add(Op.BIT_XOR, assignTarget(env.int32('BIT_XOR', left, right)));
@@ -1686,7 +1688,7 @@ function superopExpression(
     case Op.MUL_I32:
       return bin('|', bin('*', left, right), lit(0));
     case Op.IMUL32:
-      return call(prop({ kind: 'global', name: 'Math' }, 'imul'), [left, right]);
+      return env.imul32(left, right);
     case Op.BIT_AND:
       return bin('&', left, right);
     case Op.BIT_OR:

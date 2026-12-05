@@ -57,6 +57,21 @@ export function lowerCall(ctx: LowerContext, node: AstNode): number {
       throw new UnsupportedSyntaxError(node.type, startOf(node), 'optional chaining');
     }
     const receiverNode = asNode(callee.object);
+    const property = asNode(callee.property);
+    // Record an unshadowed `Math.imul(a, b)` so a profile with
+    // `zeroIntrinsicCore` can lower it to `IMUL32` without guessing whether
+    // `Math` was rebound (`V2-8d`).
+    const intrinsic =
+      callee.computed !== true &&
+      property?.type === 'Identifier' &&
+      property.name === 'imul' &&
+      receiverNode?.type === 'Identifier' &&
+      receiverNode.name === 'Math' &&
+      ctx.references.get(startOf(receiverNode))?.bindingId == null &&
+      !hasSpread &&
+      args.length === 2
+        ? ('math.imul' as const)
+        : undefined;
     if (receiverNode !== undefined && receiverNode.type === 'Super') {
       const key = ctx.memberKey(callee);
       if (hasSpread) {
@@ -102,6 +117,7 @@ export function lowerCall(ctx: LowerContext, node: AstNode): number {
       key,
       argCount: values.length,
       argStartSlot: argStart,
+      ...(intrinsic === undefined ? {} : { intrinsic }),
     });
     return dst;
   }

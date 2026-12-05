@@ -56,6 +56,7 @@ const IR_OP_META = {
   ADD_I32: { pure: true, int32Closed: true },
   SUB_I32: { pure: true, int32Closed: true },
   MUL_I32: { pure: true, int32Closed: true },
+  IMUL32: { pure: true, int32Closed: true },
   SUB_ANY: { pure: false, int32Closed: false },
   MUL_ANY: { pure: false, int32Closed: false },
   DIV_ANY: { pure: false, int32Closed: false },
@@ -156,6 +157,7 @@ export function readSlotsOf(op: IrOp): readonly number[] {
     case 'ADD_I32':
     case 'SUB_I32':
     case 'MUL_I32':
+    case 'IMUL32':
     case 'SUB_ANY':
     case 'MUL_ANY':
     case 'DIV_ANY':
@@ -248,6 +250,7 @@ export function writeSlotsOf(op: IrOp): readonly number[] {
     case 'ADD_I32':
     case 'SUB_I32':
     case 'MUL_I32':
+    case 'IMUL32':
     case 'SUB_ANY':
     case 'MUL_ANY':
     case 'DIV_ANY':

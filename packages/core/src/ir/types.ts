@@ -24,6 +24,7 @@ export type IrOp =
   | { op: 'ADD_I32'; dst: number; a: number; b: number }
   | { op: 'SUB_I32'; dst: number; a: number; b: number }
   | { op: 'MUL_I32'; dst: number; a: number; b: number }
+  | { op: 'IMUL32'; dst: number; a: number; b: number }
   | { op: 'SUB_ANY'; dst: number; a: number; b: number }
   | { op: 'MUL_ANY'; dst: number; a: number; b: number }
   | { op: 'DIV_ANY'; dst: number; a: number; b: number }
@@ -77,6 +78,8 @@ export type IrOp =
       key: number;
       argCount: number;
       argStartSlot: number;
+      /** Lowered unshadowed `Math.imul(a, b)` (`V2-8d`); profile decides the opcode. */
+      intrinsic?: 'math.imul';
     }
   | { op: 'NEW'; dst: number; ctor: number; argCount: number; argStartSlot: number }
   | { op: 'CALL_ARGS'; dst: number; callee: number; thisVal: number; args: number }

@@ -745,12 +745,14 @@ export const HELPER_IMUL32: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
       exports: { fn: im },
       stmts: [
         decl(im, fn([a, b], [
+          expr(assign(id(a), bin('|', id(a), lit(0)))),
+          expr(assign(id(b), bin('|', id(b), lit(0)))),
           decl(lo, bin('*', bin('&', id(a), lit(65535)), id(b))),
           decl(
             hi,
             bin(
               '<<',
-              bin('&', bin('*', bin('>>>', id(a), lit(16)), id(b)), lit(65535)),
+              bin('*', bin('>>>', id(a), lit(16)), bin('&', id(b), lit(65535))),
               lit(16),
             ),
           ),

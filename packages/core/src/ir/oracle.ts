@@ -434,6 +434,9 @@ function execOp(ctx: OracleContext, frame: Frame, op: IrOp): void {
     case 'MUL_I32':
       slots[op.dst] = ((slots[op.a] as number) * (slots[op.b] as number)) | 0;
       return;
+    case 'IMUL32':
+      slots[op.dst] = Math.imul(slots[op.a] as number, slots[op.b] as number);
+      return;
     case 'SUB_ANY':
       slots[op.dst] = subtractAny(slots[op.a], slots[op.b]);
       return;

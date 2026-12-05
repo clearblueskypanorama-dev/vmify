@@ -1,4 +1,5 @@
 import { emitRegisterRuntime } from '../arch/register/emitter.js';
+import { lowerIntrinsicCalls } from '../ir/intrinsics.js';
 import type { ModuleIR } from '../ir/types.js';
 import { buildEngineMaps } from '../isa/maps.js';
 import { remapProgramOpcodes } from '../isa/remap.js';
@@ -117,20 +118,21 @@ export function compilePresetModule(
     preset === 'fast'
       ? recipe.nodeCount
       : resolvePresetNodeCount(preset, options.nodeCount);
+  const lowered = profile.zeroIntrinsicCore ? lowerIntrinsicCalls(module) : module;
   const chaosPlans =
     options.chaosPlans ??
     buildChaosPlans(
       seed,
       profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
     );
-  const engineCount = resolveEngineCount(module, {
+  const engineCount = resolveEngineCount(lowered, {
     engines: profile.engines,
     thermal: profile.thermalPartition,
     maxEngines: profile.maxEngines,
     seed,
     nodeCount,
   });
-  const compiled = runRegisterPipeline(module, recipe, {
+  const compiled = runRegisterPipeline(lowered, recipe, {
     seed,
     nodeCount,
     engineCount,

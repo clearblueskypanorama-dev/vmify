@@ -420,7 +420,10 @@ export function emitRegisterRuntime(
   });
   const arena = session.arena;
   const buildContext = session.context;
-  const imulSym = features.hasRolling ? buildContext.useHelper(HELPER_IMUL32) : undefined;
+  const imulSym =
+    features.hasRolling || options.zeroIntrinsicCore === true
+      ? buildContext.useHelper(HELPER_IMUL32)
+      : undefined;
   const fresh = (): SymId => buildContext.freshSym();
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxDepth = options.maxCallDepth ?? 12000;
@@ -991,6 +994,10 @@ export function emitRegisterRuntime(
       },
       buildContext,
     ),
+    imul32: (lhs, rhs) =>
+      imulSym === undefined
+        ? call(prop(global('Math'), 'imul'), [lhs, rhs])
+        : call(id(imulSym), [lhs, rhs]),
     ...(release === undefined ? {} : { release: release.sym }),
     ...(perCall === undefined ? {} : { perCall: true }),
     ...(hops === undefined

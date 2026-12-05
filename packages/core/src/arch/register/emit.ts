@@ -66,6 +66,7 @@ export function emitRegisterOp(
     case 'ADD_I32':
     case 'SUB_I32':
     case 'MUL_I32':
+    case 'IMUL32':
     case 'ADD_ANY':
     case 'SUB_ANY':
     case 'MUL_ANY':

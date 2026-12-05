@@ -76,7 +76,7 @@ function int32Expression(op: number, x: JsExpr, y: JsExpr, env: NativeArmEnviron
     case Op.MUL_I32:
       return bin('|', bin('*', x, y), lit(0));
     case Op.IMUL32:
-      return call(prop({ kind: 'global', name: 'Math' }, 'imul'), [x, y]);
+      return env.imul32(x, y);
     case Op.BIT_AND:
       return bin('&', x, y);
     case Op.BIT_OR:

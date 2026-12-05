@@ -141,6 +141,7 @@ describe('ir/spec (V2-1)', () => {
         'ADD_I32',
         'SUB_I32',
         'MUL_I32',
+        'IMUL32',
         'BIT_AND',
         'BIT_OR',
         'BIT_XOR',

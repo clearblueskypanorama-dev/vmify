@@ -383,7 +383,13 @@ export function synthesizeFromIR(
     .map((target) => ({
       start: target.start,
       end: target.end,
-      replacement: buildStub(target, target.entryFnId, runtimeFnName, preserveMetadata),
+      replacement: buildStub(
+        target,
+        target.entryFnId,
+        runtimeFnName,
+        preserveMetadata,
+        profile.zeroIntrinsicCore,
+      ),
     }))
     .sort((a, b) => b.start - a.start);
 

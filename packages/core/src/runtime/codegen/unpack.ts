@@ -50,9 +50,11 @@ export interface UnpackOptions {
   readonly nodePool?: boolean;
   readonly stringBlinding?: StringBlindingMode;
   readonly perCall?: boolean;
+  /** Pure-JS byte/float decoding for the security core (`V2-8a`). */
+  readonly zeroIntrinsicCore?: boolean;
 }
 
-const { id, lit, bin, un, call, prop, index, array, object, assign, ret, throwStmt, ifStmt, whileStmt, forRange, forInf, newExpr } = js;
+const { id, lit, bin, un, cond, call, prop, index, array, object, assign, ret, throwStmt, ifStmt, whileStmt, forRange, forInf, newExpr } = js;
 
 const void0 = (): JsExpr => un('void', lit(0));
 
@@ -78,8 +80,23 @@ export function unpackHelper(
       const step = (sym: SymId): JsExpr => assign(id(sym), lit(1), '+=');
       const increment = (sym: SymId, amount: number): JsStmt =>
         set(id(sym), lit(amount), '+=');
+      const zero = options.zeroIntrinsicCore === true;
       const push = (target: SymId, value: JsExpr): JsStmt =>
-        js.exprStmt(call(prop(id(target), 'push'), [value]));
+        zero
+          ? set(index(id(target), prop(id(target), 'length')), value)
+          : js.exprStmt(call(prop(id(target), 'push'), [value]));
+      const copyInto = (target: SymId, source: JsExpr): JsStmt[] => {
+        const j = fresh('j');
+        return [
+          forRange(
+            j,
+            lit(0),
+            bin('<', id(j), prop(source, 'length')),
+            step(j),
+            [set(index(id(target), id(j)), index(source, id(j)))],
+          ),
+        ];
+      };
 
       const b64 = ctx.useHelper(HELPER_B64_DECODE);
       const xor = ctx.useHelper(HELPER_XOR_STREAM);
@@ -99,7 +116,16 @@ export function unpackHelper(
       const body: JsStmt[] = [
         decl(b, call(id(b64), [id(s)])),
         js.exprStmt(call(id(xor), [id(b), id(key), lit(1831565813)])),
-        decl(src, call(prop(global('Uint8Array'), 'from'), [id(b)]), 'let'),
+        ...(zero
+          ? [
+              decl(
+                src,
+                newExpr(global('Uint8Array'), [prop(id(b), 'length')]),
+                'let',
+              ),
+              ...copyInto(src, id(b)),
+            ]
+          : [decl(src, call(prop(global('Uint8Array'), 'from'), [id(b)]), 'let')]),
       ];
 
       if (options.compressed) body.push(...lzss());
@@ -206,7 +232,10 @@ export function unpackHelper(
               ],
             ),
           ]),
-          js.exprStmt(assign(id(src), call(prop(global('Uint8Array'), 'from'), [id(o)]))),
+          zero
+            ? set(id(src), newExpr(global('Uint8Array'), [prop(id(o), 'length')]))
+            : js.exprStmt(assign(id(src), call(prop(global('Uint8Array'), 'from'), [id(o)]))),
+          ...(zero ? copyInto(src, id(o)) : []),
         ];
       }
 
@@ -231,6 +260,22 @@ export function unpackHelper(
         const n = fresh('n');
         const a = fresh('a');
         const i = fresh('i');
+        if (zero) {
+          const fromCharCode = ctx.captureIntrinsic(['String', 'fromCharCode']);
+          const o = fresh('o');
+          return [
+            decl(n, call(id(readVarintSym))),
+            decl(o, lit(''), 'let'),
+            forRange(i, lit(0), bin('<', id(i), id(n)), step(i), [
+              js.assignStmt(
+                id(o),
+                call(id(fromCharCode), [call(id(readVarintSym))]),
+                '+=',
+              ),
+            ]),
+            ret(id(o)),
+          ];
+        }
         return [
           decl(n, call(id(readVarintSym))),
           decl(a, array([])),
@@ -291,16 +336,91 @@ export function unpackHelper(
 
       function readNumber(a: SymId): JsStmt[] {
         const d = fresh('d');
+        if (!zero) {
+          return [
+            decl(
+              d,
+              newExpr(global('DataView'), [
+                prop(id(src), 'buffer'),
+                bin('+', prop(id(src), 'byteOffset'), id(p)),
+                lit(8),
+              ]),
+            ),
+            push(a, call(prop(id(d), 'getFloat64'), [lit(0), lit(true)])),
+            increment(p, 8),
+          ];
+        }
+        const byte = (offset: number): JsExpr =>
+          index(id(src), bin('+', id(p), lit(offset)));
+        const lo = fresh('lo');
+        const hi = fresh('hi');
+        const sign = fresh('sgn');
+        const exp = fresh('exp');
+        const mant = fresh('man');
+        const v = fresh('num');
+        const word = (base: number): JsExpr =>
+          bin(
+            '>>>',
+            bin(
+              '|',
+              bin(
+                '|',
+                bin('|', byte(base), bin('<<', byte(base + 1), lit(8))),
+                bin('<<', byte(base + 2), lit(16)),
+              ),
+              bin('<<', byte(base + 3), lit(24)),
+            ),
+            lit(0),
+          );
+        const signed = (magnitude: JsExpr): JsExpr =>
+          cond(bin('===', id(sign), lit(1)), un('-', magnitude), magnitude);
         return [
+          decl(lo, word(0)),
+          decl(hi, word(4)),
+          decl(sign, bin('>>>', id(hi), lit(31))),
+          decl(exp, bin('&', bin('>>>', id(hi), lit(20)), lit(0x7ff))),
           decl(
-            d,
-            newExpr(global('DataView'), [
-              prop(id(src), 'buffer'),
-              bin('+', prop(id(src), 'byteOffset'), id(p)),
-              lit(8),
-            ]),
+            mant,
+            bin(
+              '+',
+              bin('*', bin('&', id(hi), lit(0xfffff)), lit(4294967296)),
+              id(lo),
+            ),
           ),
-          push(a, call(prop(id(d), 'getFloat64'), [lit(0), lit(true)])),
+          decl(v, lit(0), 'let'),
+          ifStmt(bin('===', id(exp), lit(0x7ff)), [
+            set(
+              id(v),
+              cond(
+                bin('===', id(mant), lit(0)),
+                signed(lit(Infinity)),
+                lit(NaN),
+              ),
+            ),
+          ], [
+            ifStmt(bin('===', id(exp), lit(0)), [
+              set(
+                id(v),
+                signed(bin('*', id(mant), bin('**', lit(2), lit(-1074)))),
+              ),
+            ], [
+              set(
+                id(v),
+                signed(
+                  bin(
+                    '*',
+                    bin(
+                      '+',
+                      lit(1),
+                      bin('/', id(mant), lit(4503599627370496)),
+                    ),
+                    bin('**', lit(2), bin('-', id(exp), lit(1023))),
+                  ),
+                ),
+              ),
+            ]),
+          ]),
+          push(a, id(v)),
           increment(p, 8),
         ];
       }

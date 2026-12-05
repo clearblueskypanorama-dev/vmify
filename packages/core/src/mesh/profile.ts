@@ -29,6 +29,13 @@ export interface MeshProfile {
   readonly pi: boolean;
   readonly integrity: boolean;
   readonly seal: boolean;
+  /**
+   * Replace hookable built-ins on the security core with primitive/bitwise
+   * equivalents and drop `map-queue` from the chaos pool (`V2-8a`).
+   */
+  readonly zeroIntrinsicCore: boolean;
+  /** Capture JS semantic intrinsics through `uncurryThis` (`V2-8a`). */
+  readonly captureIntrinsics: boolean;
   readonly isaPermutation: boolean;
   readonly keyBlinding: boolean;
   readonly keyBlindingMode: StringBlindingMode;
@@ -89,6 +96,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     pi: false,
     integrity: false,
     seal: false,
+    zeroIntrinsicCore: false,
+    captureIntrinsics: false,
     isaPermutation: false,
     keyBlinding: false,
     keyBlindingMode: 'utf16',
@@ -117,6 +126,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     pi: true,
     integrity: true,
     seal: true,
+    zeroIntrinsicCore: false,
+    captureIntrinsics: true,
     isaPermutation: true,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
@@ -145,6 +156,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     pi: true,
     integrity: true,
     seal: true,
+    zeroIntrinsicCore: true,
+    captureIntrinsics: true,
     isaPermutation: true,
     keyBlinding: true,
     keyBlindingMode: 'utf16',
@@ -175,6 +188,8 @@ const BOOLEAN_FIELDS = [
   'pi',
   'integrity',
   'seal',
+  'zeroIntrinsicCore',
+  'captureIntrinsics',
   'isaPermutation',
   'keyBlinding',
   'dynamicSuperops',
@@ -195,11 +210,22 @@ export function resolveMeshProfile(
     if (override !== undefined) {
       throw new RangeError('profile overrides are not supported with preset "fast"');
     }
-    return copyProfile(MESH_PROFILES.fast);
+    return applyZeroIntrinsicPolicy(copyProfile(MESH_PROFILES.fast));
   }
-  const profile = mergeProfile(MESH_PROFILES[preset], override);
+  const profile = applyZeroIntrinsicPolicy(mergeProfile(MESH_PROFILES[preset], override));
   validateProfile(profile, preset);
   return profile;
+}
+
+/**
+ * `zeroIntrinsicCore` replaces `Map`-based chaos queues with index/bitwise
+ * engines, so the pool drops `map-queue` (`V2-8a`).
+ */
+function applyZeroIntrinsicPolicy(profile: MeshProfile): MeshProfile {
+  if (!profile.zeroIntrinsicCore) return profile;
+  const engines = profile.chaos.engines.filter((name) => name !== 'map-queue');
+  if (engines.length === profile.chaos.engines.length) return profile;
+  return { ...profile, chaos: { ...profile.chaos, engines } };
 }
 
 function copyProfile(profile: MeshProfile): MeshProfile {
@@ -216,6 +242,8 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     pi: base.pi,
     integrity: base.integrity,
     seal: base.seal,
+    zeroIntrinsicCore: base.zeroIntrinsicCore,
+    captureIntrinsics: base.captureIntrinsics,
     isaPermutation: base.isaPermutation,
     keyBlinding: base.keyBlinding,
     keyBlindingMode: keyBlindingMode ?? base.keyBlindingMode,

@@ -70,11 +70,16 @@ function isPrimitive(value: JsExpr): JsExpr {
   );
 }
 
-export function buildTdzHelper(fresh: (hint?: string) => SymId): RuntimeHelperBuild {
+export function buildTdzHelper(
+  fresh: (hint?: string) => SymId,
+  zeroIntrinsicCore = false,
+): RuntimeHelperBuild {
   const T = fresh('T');
   return {
     symbols: { _T: T },
-    stmts: [decl(T, call(global('Symbol'), []))],
+    stmts: [
+      decl(T, zeroIntrinsicCore ? object([]) : call(global('Symbol'), [])),
+    ],
   };
 }
 
@@ -432,11 +437,16 @@ export function buildNumericHelpers(fresh: (hint?: string) => SymId): RuntimeHel
 export interface GlobalHelperDeps {
   /** Selective `env` bridge: writes to captured `const` throw like strict code. */
   readonly envBridge?: boolean;
+  /** Pair-array `env` bridge without `Object.defineProperties` (`V2-8a`). */
+  readonly zeroIntrinsicCore?: boolean;
+  /** Capture `hasOwnProperty` through `uncurryThis` (`V2-8a`). */
+  readonly captureIntrinsics?: boolean;
 }
 
 export function buildGlobalHelpers(
   fresh: (hint?: string) => SymId,
   deps: GlobalHelperDeps = {},
+  captureMethod?: (path: readonly [string, 'prototype', string]) => SymId,
 ): RuntimeHelperBuild {
   const has = fresh('has');
   const lg = fresh('lg');
@@ -446,42 +456,63 @@ export function buildGlobalHelpers(
   const n = fresh('n');
   const v = fresh('v');
   const st = fresh('st');
-  const hasEnv = (): JsExpr => bin('&&', prop(id(ctx), 'env'), call(prop(id(has), 'call'), [prop(id(ctx), 'env'), id(n)]));
+  const zero = deps.zeroIntrinsicCore === true;
+  const env = (): JsExpr => prop(id(ctx), 'env');
+  const hasEnv = (): JsExpr =>
+    bin(
+      '&&',
+      env(),
+      zero && deps.captureIntrinsics === true && captureMethod !== undefined
+        ? call(id(has), [env(), id(n)])
+        : call(prop(id(has), 'call'), [env(), id(n)]),
+    );
+  const envEntry = (): JsExpr => index(env(), id(n));
+  const envGetter = (): JsExpr => index(envEntry(), lit(0));
+  const envSetter = (): JsExpr => index(envEntry(), lit(1));
   const envWrite =
     deps.envBridge === true
       ? throwStmt(newExpr(global('TypeError'), [lit('Assignment to constant variable.')]))
       : null;
+  const readOnly =
+    envWrite ??
+    throwStmt(newExpr(global('TypeError'), [lit('Cannot assign to read only property')]));
 
   return {
     symbols: { _has: has, _lg: lg, _sg: sg, _tg: tg },
     stmts: [
-      decl(has, prop(prop(global('Object'), 'prototype'), 'hasOwnProperty')),
+      zero && deps.captureIntrinsics === true && captureMethod !== undefined
+        ? decl(has, id(captureMethod(['Object', 'prototype', 'hasOwnProperty'])))
+        : decl(has, prop(prop(global('Object'), 'prototype'), 'hasOwnProperty')),
       decl(lg, fn([ctx, n], [
-        ifStmt(hasEnv(), [ret(index(prop(id(ctx), 'env'), id(n)))]),
+        ifStmt(hasEnv(), [ret(zero ? call(envGetter(), []) : envEntry())]),
         ifStmt(un('!', bin('in', id(n), global('globalThis'))), [
           throwStmt(newExpr(global('ReferenceError'), [bin('+', id(n), lit(' is not defined'))])),
         ]),
         ret(index(global('globalThis'), id(n))),
       ])),
       decl(sg, fn([ctx, n, v, st], [
-        ifStmt(hasEnv(), [
-          ifStmt(
-            envWrite === null
-              ? bin(
-                  '&&',
-                  un('!', call(prop(global('Reflect'), 'set'), [prop(id(ctx), 'env'), id(n), id(v)])),
-                  id(st),
-                )
-              : un('!', call(prop(global('Reflect'), 'set'), [prop(id(ctx), 'env'), id(n), id(v)])),
-            [
-              envWrite ??
-                throwStmt(
-                  newExpr(global('TypeError'), [lit('Cannot assign to read only property')]),
-                ),
-            ],
-          ),
-          ret(),
-        ]),
+        ifStmt(hasEnv(), zero
+          ? [
+              ifStmt(bin('===', envSetter(), un('void', lit(0))), [
+                ifStmt(envWrite === null ? bin('&&', id(st), lit(true)) : lit(true), [readOnly]),
+                ret(),
+              ]),
+              expr(call(envSetter(), [id(v)])),
+              ret(),
+            ]
+          : [
+              ifStmt(
+                envWrite === null
+                  ? bin(
+                      '&&',
+                      un('!', call(prop(global('Reflect'), 'set'), [env(), id(n), id(v)])),
+                      id(st),
+                    )
+                  : un('!', call(prop(global('Reflect'), 'set'), [env(), id(n), id(v)])),
+                [readOnly],
+              ),
+              ret(),
+            ]),
         ifStmt(un('!', bin('in', id(n), global('globalThis'))), [
           ifStmt(id(st), [
             throwStmt(newExpr(global('ReferenceError'), [bin('+', id(n), lit(' is not defined'))])),
@@ -504,7 +535,9 @@ export function buildGlobalHelpers(
         ]),
       ])),
       decl(tg, fn([ctx, n], [
-        ifStmt(hasEnv(), [ret(un('typeof', index(prop(id(ctx), 'env'), id(n))))]),
+        ifStmt(hasEnv(), [
+          ret(zero ? un('typeof', call(envGetter(), [])) : un('typeof', envEntry())),
+        ]),
         ret(cond(
           bin('in', id(n), global('globalThis')),
           un('typeof', index(global('globalThis'), id(n))),
@@ -697,6 +730,38 @@ export const FNV_OFFSET_BASIS = 2166136261;
 export const FNV_PRIME = 16777619;
 
 /**
+ * 32-bit multiply without `Math.imul` (`V2-8a`). Splitting at 16 bits keeps
+ * every intermediate product below `2^53`, so the low 32 bits are exact.
+ */
+export const HELPER_IMUL32: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
+  id: 'imul32',
+  build(ctx) {
+    const a = ctx.freshSym('a');
+    const b = ctx.freshSym('b');
+    const lo = ctx.freshSym('lo');
+    const hi = ctx.freshSym('hi');
+    const im = ctx.freshSym('im');
+    return {
+      exports: { fn: im },
+      stmts: [
+        decl(im, fn([a, b], [
+          decl(lo, bin('*', bin('&', id(a), lit(65535)), id(b))),
+          decl(
+            hi,
+            bin(
+              '<<',
+              bin('&', bin('*', bin('>>>', id(a), lit(16)), id(b)), lit(65535)),
+              lit(16),
+            ),
+          ),
+          ret(bin('|', bin('+', id(lo), id(hi)), lit(0))),
+        ])),
+      ],
+    };
+  },
+};
+
+/**
  * Shared FNV-1a fold (`V2-7.3`). Integrity, node-pool and per-call helpers all
  * request this group, so the bundle carries exactly one `_mx` declaration.
  */
@@ -706,14 +771,18 @@ export const HELPER_FNV1A_MIX: RuntimeHelperGroupDef<{ readonly fn: SymId }> = {
     const h = ctx.freshSym('h');
     const v = ctx.freshSym('v');
     const mx = ctx.freshSym('mx');
+    const multiply = (left: JsExpr, right: JsExpr): JsExpr =>
+      ctx.zeroIntrinsicCore
+        ? call(id(ctx.useHelper(HELPER_IMUL32)), [left, right])
+        : call(prop(global('Math'), 'imul'), [left, right]);
     return {
       exports: { fn: mx },
       stmts: [
         decl(mx, fn([h, v], [
-          ret(bin('>>>', call(prop(global('Math'), 'imul'), [
+          ret(bin('>>>', multiply(
             bin('>>>', bin('^', id(h), bin('>>>', id(v), lit(0))), lit(0)),
             lit(FNV_PRIME),
-          ]), lit(0))),
+          ), lit(0))),
         ])),
       ],
     };
@@ -741,35 +810,66 @@ export const HELPER_B64_DECODE: RuntimeHelperGroupDef<{ readonly fn: SymId }> = 
     const c = ctx.freshSym('c');
     const d = ctx.freshSym('d');
     const decode = ctx.freshSym('b64');
-    const digit = cond(
-      bin('&&', bin('>=', id(c), lit(65)), bin('<=', id(c), lit(90))),
-      bin('-', id(c), lit(65)),
-      cond(
-        bin('&&', bin('>=', id(c), lit(97)), bin('<=', id(c), lit(122))),
-        bin('-', id(c), lit(71)),
-        cond(
-          bin('&&', bin('>=', id(c), lit(48)), bin('<=', id(c), lit(57))),
-          bin('+', id(c), lit(4)),
-          cond(bin('===', id(c), lit(43)), lit(62), lit(63)),
-        ),
-      ),
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const zero = ctx.zeroIntrinsicCore;
+    const map = zero ? ctx.freshSym('b64m') : undefined;
+    const alphabet = object(
+      [...letters].map((letter, value) => ({ key: letter, value: lit(value) })),
     );
+    const digit = zero
+      ? cond(
+          bin('===', index(id(s), id(i)), lit('=')),
+          lit(61),
+          cond(
+            bin('===', index(id(map!), index(id(s), id(i))), un('void', lit(0))),
+            lit(63),
+            index(id(map!), index(id(s), id(i))),
+          ),
+        )
+      : cond(
+          bin('&&', bin('>=', id(c), lit(65)), bin('<=', id(c), lit(90))),
+          bin('-', id(c), lit(65)),
+          cond(
+            bin('&&', bin('>=', id(c), lit(97)), bin('<=', id(c), lit(122))),
+            bin('-', id(c), lit(71)),
+            cond(
+              bin('&&', bin('>=', id(c), lit(48)), bin('<=', id(c), lit(57))),
+              bin('+', id(c), lit(4)),
+              cond(bin('===', id(c), lit(43)), lit(62), lit(63)),
+            ),
+          ),
+        );
     return {
       exports: { fn: decode },
       stmts: [
+        ...(zero ? [decl(map!, alphabet)] : []),
         decl(decode, fn([s], [
           decl(b, array([])),
           decl(v, lit(0), 'let'),
           decl(nb, lit(0), 'let'),
           forRange(i, lit(0), bin('<', id(i), prop(id(s), 'length')), increment(i), [
-            decl(c, call(prop(id(s), 'charCodeAt'), [id(i)])),
-            ifStmt(bin('===', id(c), lit(61)), [{ kind: 'break' }]),
+            ...(zero ? [] : [decl(c, call(prop(id(s), 'charCodeAt'), [id(i)]))]),
+            ifStmt(
+              bin(
+                '===',
+                zero ? index(id(s), id(i)) : id(c),
+                zero ? lit('=') : lit(61),
+              ),
+              [{ kind: 'break' }],
+            ),
             decl(d, digit),
             assignStmt(id(v), bin('&', bin('|', bin('<<', id(v), lit(6)), id(d)), lit(0xffffff))),
             assignStmt(id(nb), lit(6), '+='),
             ifStmt(bin('>=', id(nb), lit(8)), [
               assignStmt(id(nb), lit(8), '-='),
-              expr(call(prop(id(b), 'push'), [bin('&', bin('>>', id(v), id(nb)), lit(255))])),
+              zero
+                ? assignStmt(
+                    index(id(b), prop(id(b), 'length')),
+                    bin('&', bin('>>', id(v), id(nb)), lit(255)),
+                  )
+                : expr(call(prop(id(b), 'push'), [
+                    bin('&', bin('>>', id(v), id(nb)), lit(255)),
+                  ])),
             ]),
           ]),
           ret(id(b)),
@@ -1007,9 +1107,14 @@ const FIBER_RATIO_SCALE = 0x10000;
  * the symbol through the helper graph and drop it when unused.
  */
 export function buildFiberHelper(
-  fresh: (hint?: string) => SymId,
+  ctx: RuntimeBuildContext,
   policy: FiberPolicy,
 ): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const imul = (left: JsExpr, right: JsExpr): JsExpr =>
+    ctx.zeroIntrinsicCore
+      ? call(id(ctx.useHelper(HELPER_IMUL32)), [left, right])
+      : call(prop(global('Math'), 'imul'), [left, right]);
   const seed = deriveSubSeed(policy.seed >>> 0, 'fiber');
   const ratioQ = Math.min(
     FIBER_RATIO_SCALE,
@@ -1068,7 +1173,7 @@ export function buildFiberHelper(
     decl(k, prop(id(st), 'k'), 'let'),
     forRange(i, lit(0), bin('<', id(i), id(m)), increment(i), [
       assignOp('^=', id(k), bin('>>>', id(k), lit(15))),
-      assignOp('=', id(k), call(prop(global('Math'), 'imul'), [id(k), lit(0x2c1b3c6d)])),
+      assignOp('=', id(k), imul(id(k), lit(0x2c1b3c6d))),
       assignOp('^=', id(k), bin('>>>', id(k), lit(12))),
       assignOp('^=', index(slots(), slotIndex()), id(k)),
     ]),
@@ -1078,7 +1183,7 @@ export function buildFiberHelper(
       assignOp(
         '=',
         id(r),
-        bin('|', bin('+', call(prop(global('Math'), 'imul'), [id(r), lit(1664525)]), lit(1013904223)), lit(0)),
+        bin('|', bin('+', imul(id(r), lit(1664525)), lit(1013904223)), lit(0)),
       ),
       decl(j, bin('&', bin('>>>', id(r), lit(28)), lit(15))),
       assignOp(
@@ -1434,6 +1539,7 @@ export function buildNodePoolHelper(
   ctx: RuntimeBuildContext,
   options: NodePoolHelperOptions,
 ): RuntimeHelperBuild {
+  if (ctx.zeroIntrinsicCore) return buildFlatNodePoolHelper(ctx, options);
   const fresh = (hint?: string): SymId => ctx.freshSym(hint);
   const mx = ctx.useHelper(HELPER_FNV1A_MIX);
   const PM = fresh('PM');
@@ -1621,6 +1727,252 @@ export function buildNodePoolHelper(
       decl(nu, fn([nuId, nuK], nuBody)),
       decl(np, newExpr(id(PM), [])),
       decl(nv, fn([], nvBody, true)),
+      decl(na, fn([naId, naK], naBody)),
+      decl(nr, fn([nrId, nrK], nrBody)),
+      decl(ne, fn([neId, neK], neBody)),
+    ],
+  };
+}
+
+/**
+ * `zeroIntrinsicCore` node pool (`V2-8a`). A 4-slot LRU is a flat parallel
+ * array instead of `Map`, so patching `Map.prototype` cannot disable sealing.
+ */
+function buildFlatNodePoolHelper(
+  ctx: RuntimeBuildContext,
+  options: NodePoolHelperOptions,
+): RuntimeHelperBuild {
+  const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const mx = ctx.useHelper(HELPER_FNV1A_MIX);
+  const NM = options.maxResidentNodes;
+  const ks = fresh('ks');
+  const cs = fresh('cs');
+  const ps = fresh('ps');
+  const cnt = fresh('cnt');
+  const na = fresh('na');
+  const nr = fresh('nr');
+  const ne = fresh('ne');
+  const table = (idSym: SymId): JsExpr => index(id(options.P), id(idSym));
+  const A = (
+    op: '=' | '+=' | '-=' | '^=',
+    target: JsExpr,
+    value: JsExpr,
+  ): JsStmt => assignStmt(target, value, op);
+
+  const fi = fresh('fi');
+  const fiK = fresh('fk');
+  const fiO = fresh('fio');
+  const fiI = fresh('fii');
+  const find = decl(fi, fn([fiK], [
+    decl(fiO, un('-', lit(1)), 'let'),
+    forRange(fiI, lit(0), bin('<', id(fiI), id(cnt)), increment(fiI), [
+      ifStmt(bin('===', index(id(ks), id(fiI)), id(fiK)), [
+        A('=', id(fiO), id(fiI)),
+        js.breakStmt(),
+      ]),
+    ]),
+    ret(id(fiO)),
+  ], true));
+
+  const mv = fresh('mvs');
+  const mvI = fresh('mvi');
+  const mvJ = fresh('mvj');
+  const mvK = fresh('mvk');
+  const mvC = fresh('mvc');
+  const mvP = fresh('mvp');
+  const move = decl(mv, fn([mvI], [
+    decl(mvK, index(id(ks), id(mvI))),
+    decl(mvC, index(id(cs), id(mvI))),
+    decl(mvP, index(id(ps), id(mvI))),
+    forRange(mvJ, id(mvI), bin('<', bin('+', id(mvJ), lit(1)), id(cnt)), increment(mvJ), [
+      A('=', index(id(ks), id(mvJ)), index(id(ks), bin('+', id(mvJ), lit(1)))),
+      A('=', index(id(cs), id(mvJ)), index(id(cs), bin('+', id(mvJ), lit(1)))),
+      A('=', index(id(ps), id(mvJ)), index(id(ps), bin('+', id(mvJ), lit(1)))),
+    ]),
+    A('=', index(id(ks), bin('-', id(cnt), lit(1))), id(mvK)),
+    A('=', index(id(cs), bin('-', id(cnt), lit(1))), id(mvC)),
+    A('=', index(id(ps), bin('-', id(cnt), lit(1))), id(mvP)),
+  ], true));
+
+  const rm = fresh('rme');
+  const rmI = fresh('rmi');
+  const rmJ = fresh('rmj');
+  const remove = decl(rm, fn([rmI], [
+    forRange(rmJ, id(rmI), bin('<', bin('+', id(rmJ), lit(1)), id(cnt)), increment(rmJ), [
+      A('=', index(id(ks), id(rmJ)), index(id(ks), bin('+', id(rmJ), lit(1)))),
+      A('=', index(id(cs), id(rmJ)), index(id(cs), bin('+', id(rmJ), lit(1)))),
+      A('=', index(id(ps), id(rmJ)), index(id(ps), bin('+', id(rmJ), lit(1)))),
+    ]),
+    A('=', id(cnt), bin('-', id(cnt), lit(1))),
+  ], true));
+
+  const ins = fresh('ins');
+  const insK = fresh('ik');
+  const insC = fresh('ic');
+  const insP = fresh('ip');
+  const insert = decl(ins, fn([insK, insC, insP], [
+    A('=', index(id(ks), id(cnt)), id(insK)),
+    A('=', index(id(cs), id(cnt)), id(insC)),
+    A('=', index(id(ps), id(cnt)), id(insP)),
+    A('=', id(cnt), bin('+', id(cnt), lit(1))),
+  ], true));
+
+  const nv = fresh('nv');
+  const nvI = fresh('nvi');
+  const nvJ = fresh('nvj');
+  const nvV = fresh('nvv');
+  const evict = decl(nv, fn([], [
+    whileStmt(bin('>', id(cnt), lit(NM)), [
+      decl(nvV, un('-', lit(1)), 'let'),
+      forRange(nvI, lit(0), bin('<', id(nvI), id(cnt)), increment(nvI), [
+        ifStmt(bin('===', index(id(ps), id(nvI)), lit(0)), [
+          A('=', id(nvV), id(nvI)),
+          js.breakStmt(),
+        ]),
+      ]),
+      ifStmt(bin('===', id(nvV), un('-', lit(1))), [ret()]),
+      forRange(
+        nvJ,
+        lit(0),
+        bin('<', id(nvJ), prop(index(id(cs), id(nvV)), 'length')),
+        increment(nvJ),
+        [A('=', index(index(id(cs), id(nvV)), id(nvJ)), lit(0))],
+      ),
+      expr(call(id(rm), [id(nvV)])),
+    ]),
+  ], true));
+
+  const nu = fresh('nu');
+  const nuId = fresh('id');
+  const nuK = fresh('k');
+  const ns = fresh('ns');
+  const nd = fresh('nd');
+  const code = fresh('cd');
+  const copyI = fresh('ci');
+  const pd = fresh('pd');
+  const x = fresh('x');
+  const e = fresh('e');
+  const j = fresh('j');
+  const ed = fresh('ed');
+  const hp = fresh('hp');
+  const b = fresh('b');
+  const st = fresh('st');
+  const o = fresh('o');
+  const i = fresh('i');
+  const nuBody: JsStmt[] = [
+    decl(ns, prop(table(nuId), 'n')),
+    decl(nd, index(id(ns), id(nuK))),
+    decl(code, newExpr(global('Uint16Array'), [prop(prop(id(nd), 'c'), 'length')]), 'let'),
+    forRange(copyI, lit(0), bin('<', id(copyI), prop(prop(id(nd), 'c'), 'length')), increment(copyI), [
+      A('=', index(id(code), id(copyI)), index(prop(id(nd), 'c'), id(copyI))),
+    ]),
+    ifStmt(un('!', prop(id(nd), 'l')), [ret(id(code))]),
+    decl(pd, lit(FNV_OFFSET_BASIS), 'let'),
+    ifStmt(
+      bin('===', id(nuK), lit(0)),
+      [
+        decl(x, prop(table(nuId), 'x')),
+        ifStmt(bin('!==', id(x), un('void', lit(0))), [
+          A('=', id(pd), call(id(mx), [id(pd), prop(id(x), 'length')])),
+          forRange(e, lit(0), bin('<', id(e), prop(id(x), 'length')), increment(e), [
+            decl(ed, index(id(x), id(e))),
+            A('=', id(pd), call(id(mx), [id(pd), prop(id(ed), 'length')])),
+            forRange(j, lit(0), bin('<', id(j), prop(id(ed), 'length')), increment(j), [
+              decl(hp, index(id(ed), id(j))),
+              A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(0))])),
+              A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(1))])),
+              A('=', id(pd), call(id(mx), [id(pd), prop(index(id(hp), lit(2)), 'length')])),
+              forRange(b, lit(0), bin('<', id(b), prop(index(id(hp), lit(2)), 'length')), increment(b), [
+                A('=', id(pd), call(id(mx), [id(pd), index(index(id(hp), lit(2)), id(b))])),
+              ]),
+            ]),
+          ]),
+        ]),
+      ],
+      [A('=', id(pd), prop(index(id(ns), bin('-', id(nuK), lit(1))), 'd'))],
+    ),
+    decl(
+      st,
+      bin('||', call(id(mx), [call(id(mx), [id(pd), id(nuId)]), id(nuK)]), lit(1831565813)),
+      'let',
+    ),
+    decl(o, newExpr(global('Uint16Array'), [prop(prop(id(nd), 'c'), 'length')])),
+    forRange(i, lit(0), bin('<', id(i), prop(prop(id(nd), 'c'), 'length')), increment(i), [
+      A('^=', id(st), bin('<<', id(st), lit(13))),
+      A('^=', id(st), bin('>>>', id(st), lit(17))),
+      A('^=', id(st), bin('<<', id(st), lit(5))),
+      A('=', id(st), bin('>>>', id(st), lit(0))),
+      A('=', index(id(o), id(i)), bin('^', index(prop(id(nd), 'c'), id(i)), bin('&', id(st), lit(65535)))),
+    ]),
+    ret(id(o)),
+  ];
+
+  const naId = fresh('id');
+  const naK = fresh('k');
+  const naKey = fresh('key');
+  const naIdx = fresh('ix');
+  const naCode = fresh('cd');
+  const naBody: JsStmt[] = [
+    decl(naKey, bin('+', bin('*', id(naId), lit(65536)), id(naK))),
+    decl(naIdx, call(id(fi), [id(naKey)])),
+    ifStmt(bin('!==', id(naIdx), un('-', lit(1))), [
+      decl(naCode, index(id(cs), id(naIdx))),
+      A('=', index(id(ps), id(naIdx)), bin('+', index(id(ps), id(naIdx)), lit(1))),
+      expr(call(id(mv), [id(naIdx)])),
+      expr(call(id(nv), [])),
+      ret(id(naCode)),
+    ]),
+    decl(naCode, call(id(nu), [id(naId), id(naK)])),
+    expr(call(id(ins), [id(naKey), id(naCode), lit(1)])),
+    expr(call(id(nv), [])),
+    ret(id(naCode)),
+  ];
+
+  const nrId = fresh('id');
+  const nrK = fresh('k');
+  const nrKey = fresh('key');
+  const nrIdx = fresh('ix');
+  const nrBody: JsStmt[] = [
+    decl(nrKey, bin('+', bin('*', id(nrId), lit(65536)), id(nrK))),
+    decl(nrIdx, call(id(fi), [id(nrKey)])),
+    ifStmt(bin('===', id(nrIdx), un('-', lit(1))), [ret()]),
+    ifStmt(bin('>', index(id(ps), id(nrIdx)), lit(0)), [
+      A('=', index(id(ps), id(nrIdx)), bin('-', index(id(ps), id(nrIdx)), lit(1))),
+    ]),
+    expr(call(id(nv), [])),
+  ];
+
+  const neId = fresh('id');
+  const neK = fresh('k');
+  const neKey = fresh('key');
+  const neIdx = fresh('ix');
+  const neCode = fresh('cd');
+  const neBody: JsStmt[] = [
+    decl(neKey, bin('+', bin('*', id(neId), lit(65536)), id(neK))),
+    decl(neIdx, call(id(fi), [id(neKey)])),
+    ifStmt(bin('!==', id(neIdx), un('-', lit(1))), [
+      decl(neCode, index(id(cs), id(neIdx))),
+      expr(call(id(mv), [id(neIdx)])),
+      ret(id(neCode)),
+    ]),
+    decl(neCode, call(id(nu), [id(neId), id(neK)])),
+    expr(call(id(ins), [id(neKey), id(neCode), lit(1)])),
+    ret(id(neCode)),
+  ];
+
+  return {
+    symbols: { _na: na, _nr: nr, _ne: ne },
+    stmts: [
+      decl(ks, array([])),
+      decl(cs, array([])),
+      decl(ps, array([])),
+      decl(cnt, lit(0), 'let'),
+      find,
+      move,
+      remove,
+      insert,
+      evict,
+      decl(nu, fn([nuId, nuK], nuBody)),
       decl(na, fn([naId, naK], naBody)),
       decl(nr, fn([nrId, nrK], nrBody)),
       decl(ne, fn([neId, neK], neBody)),

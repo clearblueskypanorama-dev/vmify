@@ -25,7 +25,7 @@ export interface StubTarget {
 const STUB_REST_NAME = STUB_LOCAL_RESERVED[0];
 const STUB_SETTER_VALUE = STUB_LOCAL_RESERVED[1];
 
-const { id, global, lit, prop, object, call, ret } = js;
+const { id, global, lit, prop, object, array, call, ret } = js;
 const assign = js.assignStmt;
 const fn = (
   params: readonly SymId[],
@@ -66,11 +66,24 @@ function buildEnv(
   target: StubTarget,
   taken: Set<string>,
   arena: SymbolArena,
+  zeroIntrinsic: boolean,
 ): JsExpr | undefined {
   if (target.capturedOuter.length === 0) return undefined;
   const valueName = pickFreshIdentifier(STUB_SETTER_VALUE, taken);
   taken.add(valueName);
   const value = arena.reserve(valueName);
+  if (zeroIntrinsic) {
+    const pairs = target.capturedOuter.map(({ name, assignable }) => ({
+      key: name,
+      value: array([
+        fn([], [ret(global(name))], true),
+        ...(assignable
+          ? [fn([value], [assign(global(name), id(value))], true)]
+          : []),
+      ]),
+    }));
+    return object(pairs);
+  }
   const entries = target.capturedOuter.map(({ name, assignable }) => ({
     key: name,
     value: object([
@@ -93,6 +106,7 @@ export function buildStub(
   entryFnId: number,
   runtimeFnName: string,
   preserveMetadata: boolean,
+  zeroIntrinsic = false,
 ): string {
   const arena = createSymbolArena(0);
   const taken = new Set<string>([
@@ -106,7 +120,7 @@ export function buildStub(
       : undefined;
   if (restName !== undefined) taken.add(restName);
   const rest = restName === undefined ? undefined : arena.reserve(restName);
-  const env = buildEnv(target, taken, arena);
+  const env = buildEnv(target, taken, arena, zeroIntrinsic);
   const args: JsExpr = rest === undefined ? global('arguments') : id(rest);
   const callExpr = call(global(runtimeFnName), [
     lit(entryFnId),

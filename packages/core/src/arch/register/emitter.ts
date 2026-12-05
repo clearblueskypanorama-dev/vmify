@@ -98,6 +98,10 @@ export interface RegisterEmitOptions {
   readonly chaosPlans?: ReadonlyMap<number, unknown>;
   /** LRU resident-node cap for sealed mesh nodes. */
   readonly maxResidentNodes?: number;
+  /** Replace hookable built-ins on the security core (`V2-8a`). */
+  readonly zeroIntrinsicCore?: boolean;
+  /** Capture JS semantic intrinsics through `uncurryThis` (`V2-8a`). */
+  readonly captureIntrinsics?: boolean;
   /** Integrity mismatch response (`passive` by default). */
   readonly tamper?: TamperPolicy;
   /** Seeded MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`V2-5a`). */
@@ -363,7 +367,10 @@ export function emitRegisterRuntime(
 
   const seed = options.seed ?? 0;
   const hooks = options.hooks ?? [];
-  const session = createRuntimeBuildSession({ seed: deriveSubSeed(seed, 'js-ast') });
+  const session = createRuntimeBuildSession({
+    seed: deriveSubSeed(seed, 'js-ast'),
+    zeroIntrinsicCore: options.zeroIntrinsicCore === true,
+  });
   const arena = session.arena;
   const buildContext = session.context;
   const fresh = (): SymId => buildContext.freshSym();
@@ -416,7 +423,9 @@ export function emitRegisterRuntime(
             (ctx) => buildBlindHelper(ctx, blinded.mode, perCall !== undefined),
           ),
         ]),
-    helperGroupFrom('tdz', 'runtime', ['_T'], withFresh(buildTdzHelper)),
+    helperGroupFrom('tdz', 'runtime', ['_T'], withFresh((buildFresh) =>
+      buildTdzHelper(buildFresh, options.zeroIntrinsicCore === true),
+    )),
     helperGroupFrom(
       'closure',
       'runtime',
@@ -429,9 +438,16 @@ export function emitRegisterRuntime(
       'global',
       'runtime',
       ['_has', '_lg', '_sg', '_tg'],
-      withFresh((buildFresh) =>
-        buildGlobalHelpers(buildFresh, { envBridge: options.envBridge === true }),
-      ),
+      (ctx) =>
+        buildGlobalHelpers(
+          (hint) => ctx.freshSym(hint),
+          {
+            envBridge: options.envBridge === true,
+            zeroIntrinsicCore: options.zeroIntrinsicCore === true,
+            captureIntrinsics: options.captureIntrinsics === true,
+          },
+          (path) => ctx.captureMethod(path),
+        ),
     ),
     helperGroupFrom(
       'handler',
@@ -444,9 +460,9 @@ export function emitRegisterRuntime(
     ...(fiber === undefined
       ? []
       : [
-          helperGroupFrom('fiber', 'runtime', ['_fs'], withFresh((buildFresh) =>
-            buildFiberHelper(buildFresh, fiber),
-          )),
+          helperGroupFrom('fiber', 'runtime', ['_fs'], (ctx) =>
+            buildFiberHelper(ctx, fiber),
+          ),
         ]),
     ...(synthesis === undefined
       ? []
@@ -548,6 +564,7 @@ export function emitRegisterRuntime(
       : buildContext.useHelper(
           unpackHelper({
             compressed: options.packed.compressed,
+            zeroIntrinsicCore: options.zeroIntrinsicCore === true,
             chaos: features.hasChaos,
             nodePool: features.hasNodePool,
             ...(options.stringBlinding === undefined

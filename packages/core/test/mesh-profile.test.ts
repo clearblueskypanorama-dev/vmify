@@ -34,6 +34,15 @@ describe('MeshProfile defaults (M3.0)', () => {
     expect(MESH_PROFILES.balanced.chaos.boundaryEntanglement).toBe(false);
   });
 
+  it('enables the 0-intrinsic core only for hardened (V2-8a)', () => {
+    expect(MESH_PROFILES.fast.zeroIntrinsicCore).toBe(false);
+    expect(MESH_PROFILES.balanced.zeroIntrinsicCore).toBe(false);
+    expect(MESH_PROFILES.hardened.zeroIntrinsicCore).toBe(true);
+    expect(MESH_PROFILES.balanced.captureIntrinsics).toBe(true);
+    expect(resolveMeshProfile('hardened').chaos.engines).not.toContain('map-queue');
+    expect(resolveMeshProfile('balanced').chaos.engines).toContain('map-queue');
+  });
+
   it('merges nested chaos fields without dropping sibling defaults', () => {
     const profile = resolveMeshProfile('hardened', {
       pi: false,
@@ -44,7 +53,6 @@ describe('MeshProfile defaults (M3.0)', () => {
     expect(profile.chaos.maxHops).toBe(1);
     expect(profile.chaos.engines).toEqual([
       'braid',
-      'map-queue',
       'gen-ping-pong',
       'combinator-spine',
       'invertible-dag',

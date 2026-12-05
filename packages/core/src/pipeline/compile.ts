@@ -167,6 +167,8 @@ export function emitPresetProgram(
     runtimeFnName: options.runtimeFnName ?? '__vmify_run',
     maxCallDepth: options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH,
     seed,
+    ...(profile.zeroIntrinsicCore ? { zeroIntrinsicCore: true } : {}),
+    ...(profile.captureIntrinsics ? { captureIntrinsics: true } : {}),
     ...(options.envBridge === true ? { envBridge: true } : {}),
     ...(options.hooks === undefined || options.hooks.length === 0
       ? {}

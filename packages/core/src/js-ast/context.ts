@@ -50,9 +50,13 @@ export type EmitInt32Binary = (
 ) => JsExpr;
 
 export interface RuntimeBuildContext {
+  /** Avoid post-load-hookable built-ins in the security core (`V2-8a`). */
+  readonly zeroIntrinsicCore: boolean;
   freshSym(hint?: string): SymId;
   /** Capture a global path once at the top of the IIFE. */
   captureIntrinsic(path: readonly [string, ...string[]]): SymId;
+  /** Capture a prototype method through `uncurryThis` once (`V2-8a`). */
+  captureMethod(path: readonly [string, 'prototype', string]): SymId;
   /** Build a registered helper group and its dependencies exactly once. */
   useHelperGroup<TExports extends Record<string, SymId>>(
     def: RuntimeHelperGroupDef<TExports>,
@@ -74,6 +78,12 @@ export interface RuntimeBuildSession {
 
 export interface RuntimeBuildOptions {
   readonly seed?: number;
+  /**
+   * Replace built-in calls on the security core with primitive/bitwise
+   * equivalents (`V2-8a`). Fast and balanced leave this off so their output
+   * stays byte-identical.
+   */
+  readonly zeroIntrinsicCore?: boolean;
   readonly wrapReadConst?: (next: ReadConst) => ReadConst;
   readonly wrapInt32Binary?: (next: EmitInt32Binary) => EmitInt32Binary;
 }
@@ -100,8 +110,11 @@ const defaultInt32Binary: EmitInt32Binary = (op, lhs, rhs) => {
 
 export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): RuntimeBuildSession {
   const arena = createSymbolArena(options.seed ?? 0);
+  const zeroIntrinsicCore = options.zeroIntrinsicCore === true;
   const stages: Record<HelperStage, JsStmt[]> = { 'pre-table': [], runtime: [] };
   const intrinsics = new Map<string, SymId>();
+  const methods = new Map<string, SymId>();
+  let uncurrySym: SymId | undefined;
   const pending = new Map<string, RuntimeHelperGroupDef>();
   const built = new Map<
     string,
@@ -118,8 +131,52 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
   }
 
   const context: RuntimeBuildContext = {
+    zeroIntrinsicCore,
     freshSym(hint?: string): SymId {
       return arena.fresh(hint);
+    },
+    captureMethod(path): SymId {
+      const key = path.join('.');
+      const existing = methods.get(key);
+      if (existing !== undefined) return existing;
+      if (uncurrySym === undefined) {
+        const fnCall = context.captureIntrinsic(['Function', 'prototype', 'call']);
+        const fnBind = context.captureIntrinsic(['Function', 'prototype', 'bind']);
+        // `Function.prototype.bind.bind(Function.prototype.call)`: the
+        // standard `uncurryThis` that keeps the receiver explicit.
+        uncurrySym = arena.fresh('uc');
+        stages[currentStage].push({
+          kind: 'decl',
+          declKind: 'const',
+          bindings: [
+            {
+              sym: uncurrySym,
+              init: {
+                kind: 'call',
+                callee: { kind: 'raw_prop', obj: { kind: 'id', sym: fnBind }, prop: 'bind' },
+                args: [{ kind: 'id', sym: fnCall }],
+              },
+            },
+          ],
+        });
+      }
+      let expr: JsExpr = { kind: 'global', name: path[0] };
+      for (const part of path.slice(1)) {
+        expr = { kind: 'raw_prop', obj: expr, prop: part };
+      }
+      const sym = arena.fresh(path[2]);
+      stages[currentStage].push({
+        kind: 'decl',
+        declKind: 'const',
+        bindings: [
+          {
+            sym,
+            init: { kind: 'call', callee: { kind: 'id', sym: uncurrySym }, args: [expr] },
+          },
+        ],
+      });
+      methods.set(key, sym);
+      return sym;
     },
     captureIntrinsic(path): SymId {
       const key = path.join('.');

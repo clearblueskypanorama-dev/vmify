@@ -50,6 +50,8 @@ export interface RegisterPipelineChaos {
   readonly boundaryEntanglement?: boolean;
   /** Emit the 2-lane key output for Rolling Fetch (`V2-8c`). */
   readonly rollingFetch?: boolean;
+  /** Encode eligible hot-node slots at chaos boundaries (`V2-8d`). */
+  readonly hotLoopDomainEncode?: boolean;
 }
 
 export interface RegisterPipelineOptions {

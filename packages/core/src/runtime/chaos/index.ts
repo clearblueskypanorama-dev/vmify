@@ -1,5 +1,5 @@
 import { copySlotFile } from '../slots.js';
-import type { ChaosEngineId, HijackedEdgeOp, SlotFile } from '../types.js';
+import type { ChaosEngineId, EdgeTailOp, SlotFile } from '../types.js';
 import {
   combinatorSpineHash,
   encodeCombinatorSpine,
@@ -452,7 +452,7 @@ export function synthesizeChaosHopOrder(
   salt: number,
   seed: number,
   plan?: unknown,
-  hijackedOps?: readonly HijackedEdgeOp[],
+  hijackedOps?: readonly EdgeTailOp[],
 ): ChaosSynthesis {
   let prog: Uint8Array;
   if (engine === 0) {
@@ -483,7 +483,7 @@ export function synthesizeChaosHop(
   salt: number,
   seed: number,
   plan?: unknown,
-  hijackedOps?: readonly HijackedEdgeOp[],
+  hijackedOps?: readonly EdgeTailOp[],
 ): ChaosSynthesis {
   return synthesizeChaosHopOrder(
     engine,

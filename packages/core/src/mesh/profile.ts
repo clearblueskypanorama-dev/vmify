@@ -80,6 +80,8 @@ export interface MeshProfile {
   readonly entangledCanopy: boolean;
   /** Mask cold-node opcodes with the chaos-derived root key (`V2-8c`). */
   readonly rollingFetch: boolean;
+  /** Encode eligible hot-node Int32 slots at chaos boundaries (`V2-8d`). */
+  readonly hotLoopDomainEncode: boolean;
   /** Lv.2 `new Function` handler synthesis (`M4.5`, opt-in, CSP excluded). */
   readonly runtimeSynthesis: boolean;
   /** Permit an async hop before the first `await` (`M4.5`, opt-in). */
@@ -154,6 +156,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     constRecord: false,
     entangledCanopy: false,
     rollingFetch: false,
+    hotLoopDomainEncode: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -193,6 +196,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     constRecord: false,
     entangledCanopy: false,
     rollingFetch: false,
+    hotLoopDomainEncode: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -232,6 +236,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     constRecord: true,
     entangledCanopy: true,
     rollingFetch: true,
+    hotLoopDomainEncode: true,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'degrade',
@@ -260,6 +265,7 @@ const BOOLEAN_FIELDS = [
   'constRecord',
   'entangledCanopy',
   'rollingFetch',
+  'hotLoopDomainEncode',
   'runtimeSynthesis',
   'allowPreludeHop',
 ] as const;
@@ -327,6 +333,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     constRecord: base.constRecord,
     entangledCanopy: base.entangledCanopy,
     rollingFetch: base.rollingFetch,
+    hotLoopDomainEncode: base.hotLoopDomainEncode,
     runtimeSynthesis: base.runtimeSynthesis,
     allowPreludeHop: base.allowPreludeHop,
     tamperResponse: base.tamperResponse,
@@ -440,6 +447,16 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     }
     if (!profile.constRecord) {
       throw new RangeError('profile.rollingFetch: true requires profile.constRecord: true');
+    }
+  }
+  if (profile.hotLoopDomainEncode) {
+    if (preset !== 'hardened') {
+      throw new RangeError('profile.hotLoopDomainEncode: true requires preset "hardened"');
+    }
+    if (!profile.chaos.enabled || !profile.chaos.boundaryEntanglement) {
+      throw new RangeError(
+        'profile.hotLoopDomainEncode: true requires profile.chaos.boundaryEntanglement: true',
+      );
     }
   }
   if (

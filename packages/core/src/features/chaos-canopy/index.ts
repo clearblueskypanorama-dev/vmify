@@ -1,4 +1,5 @@
-import type { MeshFunctionGraph, RegionNode } from '../../graph/types.js';
+import type { MeshFunctionGraph, MeshEdge, RegionNode } from '../../graph/types.js';
+import { planDomainEncoding, type DomainNodePlan } from '../../graph/loop-domain.js';
 import {
   applyChaosPatches,
   chooseChaosSequence,
@@ -6,10 +7,17 @@ import {
   resolveChaosSequence,
   type EntangleCandidate,
 } from '../../mesh/chaos.js';
+import { decodeCodecKey, encodeCodecKey } from '../../mesh/edge-codec.js';
 import { chaosEngineFor } from '../../runtime/chaos/registry.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
 import { HELPER_IMUL32 } from '../../codec/runtime-helpers.js';
-import type { ChaosEngineId, HijackedEdgeOp, VmNodeCode } from '../../runtime/types.js';
+import type {
+  ChaosEngineId,
+  EdgeTailOp,
+  HijackedEdgeOp,
+  VmNodeCode,
+} from '../../runtime/types.js';
+import type { ConstantValue } from '../../ir/types.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';
 
 /**
@@ -51,6 +59,8 @@ export interface ChaosCanopyOptions {
   readonly boundaryEntanglement?: boolean;
   /** Emit the 2-lane chaos key output (`V2-8c`). */
   readonly rollingFetch?: boolean;
+  /** Encode eligible hot-node slots at the chaos boundaries (`V2-8d`). */
+  readonly hotLoopDomainEncode?: boolean;
 }
 
 const HIJACK_OPS: ReadonlySet<string> = new Set(['ADD_I32', 'SUB_I32', 'BIT_XOR']);
@@ -65,6 +75,7 @@ function inTryRange(node: RegionNode, blockId: number): boolean {
 interface GraphCandidate {
   readonly candidate: EntangleCandidate;
   readonly edgeKey: string;
+  readonly targetNode: number;
 }
 
 function candidateForBlock(
@@ -105,6 +116,7 @@ function candidateForBlock(
       ops: selected.map((entry) => entry.op),
     },
     edgeKey: `${String(fn.fnId)}:${String(node.id)}:g${String(blockId)}`,
+    targetNode,
   };
 }
 
@@ -114,28 +126,141 @@ function stripLayout(node: VmNodeCode): VmNodeCode {
   return rest;
 }
 
+interface FunctionDomainPlan {
+  readonly nodes: ReadonlyMap<number, DomainNodePlan>;
+  readonly addedConstants: readonly ConstantValue[];
+}
+
+function chaosEdgeKey(fn: MeshFunctionGraph, edge: MeshEdge): string | undefined {
+  const global = fn.nodes[edge.fromNode]?.sourceBlockIds[edge.fromLocalBlock];
+  return global === undefined
+    ? undefined
+    : `${String(fn.fnId)}:${String(edge.fromNode)}:g${String(global)}`;
+}
+
+function edgeTargetGlobalBlock(
+  fn: MeshFunctionGraph,
+  edge: MeshEdge,
+): number | undefined {
+  return fn.nodes[edge.toNode]?.sourceBlockIds[edge.toLocalBlock];
+}
+
+function planFunctionDomains(
+  fn: MeshFunctionGraph,
+  options: ChaosCanopyOptions,
+  constants: readonly ConstantValue[],
+  forcedEdgeEngines: Map<string, readonly ChaosEngineId[]>,
+): FunctionDomainPlan | null {
+  const sequence = resolveChaosSequence([4], fn.localCount, options.engines, options.plans);
+  if (sequence === null) return null;
+  let workingConstants = constants;
+  const addedConstants: ConstantValue[] = [];
+  const nodes = new Map<number, DomainNodePlan>();
+  for (const node of fn.nodes) {
+    if (!node.isHot || node.id === 0 || node.exceptions.length > 0) continue;
+    const plan = planDomainEncoding(fn, node, { seed: options.seed, constants: workingConstants });
+    if (plan === null) continue;
+    let edgeMissing = false;
+    const forcedKeys: string[] = [];
+    for (const edge of fn.edges) {
+      if (edge.toNode === node.id) {
+        const targetBlock = edgeTargetGlobalBlock(fn, edge);
+        if (targetBlock === undefined) {
+          edgeMissing = true;
+          break;
+        }
+        if (!plan.encodeByBlock.has(targetBlock)) continue;
+        const key = chaosEdgeKey(fn, edge);
+        if (key === undefined) {
+          edgeMissing = true;
+          break;
+        }
+        forcedKeys.push(key);
+      }
+      if (edge.fromNode === node.id) {
+        const targetBlock = edgeTargetGlobalBlock(fn, edge);
+        if (targetBlock === undefined) {
+          edgeMissing = true;
+          break;
+        }
+        const key = `${String(edge.toNode)}:${String(targetBlock)}`;
+        if (!plan.decodeByEdge.has(key)) continue;
+        const edgeKey = chaosEdgeKey(fn, edge);
+        if (edgeKey === undefined) {
+          edgeMissing = true;
+          break;
+        }
+        forcedKeys.push(edgeKey);
+      }
+    }
+    if (edgeMissing) continue;
+    for (const key of forcedKeys) forcedEdgeEngines.set(key, sequence);
+    nodes.set(node.id, plan);
+    if (plan.addedConstants.length > 0) {
+      addedConstants.push(...plan.addedConstants);
+      workingConstants = [...workingConstants, ...plan.addedConstants];
+    }
+  }
+  return nodes.size === 0 ? null : { nodes, addedConstants };
+}
+
 export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<ChaosCanopyOptions> {
   const candidatesByFunction = new Map<number, ReadonlyMap<number, EntangleCandidate>>();
   const forcedEdgeEngines = new Map<string, readonly ChaosEngineId[]>();
+  const codecsByFunction = new Map<
+    number,
+    {
+      readonly encode: ReadonlyMap<string, readonly EdgeTailOp[]>;
+      readonly decode: ReadonlyMap<string, readonly EdgeTailOp[]>;
+    }
+  >();
 
   return {
     id: 'chaos-canopy',
     transformGraph(graph) {
       candidatesByFunction.clear();
       forcedEdgeEngines.clear();
+      codecsByFunction.clear();
       if (options.boundaryEntanglement !== true) return graph;
 
+      let workingConstants = graph.constants;
       const functions = graph.functions.map((fn) => {
         if (fn.nodes.length <= 1) return fn;
+        const domain =
+          options.hotLoopDomainEncode === true
+            ? planFunctionDomains(fn, options, workingConstants, forcedEdgeEngines)
+            : null;
+        if (domain !== null) workingConstants = [...workingConstants, ...domain.addedConstants];
+        const encodedNodes = new Set(domain === null ? [] : domain.nodes.keys());
+        const encodeCodecs = new Map<string, readonly EdgeTailOp[]>();
+        const decodeCodecs = new Map<string, readonly EdgeTailOp[]>();
+        if (domain !== null) {
+          for (const [nodeId, plan] of domain.nodes) {
+            for (const [block, ops] of plan.encodeByBlock) {
+              encodeCodecs.set(encodeCodecKey(fn.fnId, nodeId, block), ops);
+            }
+            for (const [key, ops] of plan.decodeByEdge) {
+              const [targetNode, targetBlock] = key.split(':').map(Number);
+              decodeCodecs.set(
+                decodeCodecKey(fn.fnId, nodeId, targetNode!, targetBlock!),
+                ops,
+              );
+            }
+          }
+          codecsByFunction.set(fn.fnId, { encode: encodeCodecs, decode: decodeCodecs });
+        }
+
         const candidates = new Map<number, EntangleCandidate>();
-        let changed = false;
+        let changed = domain !== null;
 
         const nodes = fn.nodes.map((node) => {
-          if (node.blocks.length === 0) return node;
+          const current = domain?.nodes.get(node.id)?.node ?? node;
+          if (current.blocks.length === 0) return current;
           let nodeChanged = false;
-          const blocks = node.blocks.map((block, local) => {
-            const found = candidateForBlock(fn, node, local);
+          const blocks = current.blocks.map((block, local) => {
+            const found = candidateForBlock(fn, current, local);
             if (found === null) return block;
+            if (encodedNodes.has(fn.nodes[found.targetNode]?.id ?? -1)) return block;
             const sequence = chooseChaosSequence(
               options.seed,
               found.edgeKey,
@@ -166,17 +291,17 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
               ops: block.ops.filter((_op, index) => !found.candidate.opIndices.includes(index)),
             };
           });
-          if (!nodeChanged) return node;
+          if (!nodeChanged) return current;
           changed = true;
-          return { ...node, blocks };
+          return { ...current, blocks };
         });
 
         if (!changed) return fn;
-        candidatesByFunction.set(fn.fnId, candidates);
+        if (candidates.size > 0) candidatesByFunction.set(fn.fnId, candidates);
         return { ...fn, nodes };
       });
 
-      return { ...graph, functions };
+      return { ...graph, constants: workingConstants, functions };
     },
     createRuntimeHooks(_options, artifact) {
       const program = artifact.program;
@@ -186,7 +311,8 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
       return {
         emitRawRuntimeSupport: (ctx) => {
           const withKey = options.rollingFetch === true;
-          const imul = withKey ? ctx.symbolName(ctx.useHelper(HELPER_IMUL32)) : undefined;
+          const needsImul = withKey || options.hotLoopDomainEncode === true;
+          const imul = needsImul ? ctx.symbolName(ctx.useHelper(HELPER_IMUL32)) : undefined;
           return emitChaosSupport(engines, {
             seed: options.seed,
             ...(options.plans === undefined ? {} : { plans: options.plans }),
@@ -206,6 +332,7 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
         const graphFn = ctx.module.functions[fnId];
         const blockIds = graphFn?.nodes.map((node) => node.sourceBlockIds);
         const candidates = candidatesByFunction.get(fnId);
+        const codecs = codecsByFunction.get(fnId);
         const plan = planChaosEdges(fn.nodes, {
           seed: options.seed,
           functionId: fnId,
@@ -221,11 +348,12 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
             ? {}
             : { forcedEngines: options.forcedEngines }),
           ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
+          ...(codecs === undefined ? {} : { codecOps: codecs }),
           ...(forcedEdgeEngines.size === 0 ? {} : { forcedEdgeEngines }),
           attachHijacks: true,
         });
         if (plan === null) {
-          if (candidates !== undefined) failedFunctions.add(fnId);
+          if (candidates !== undefined || codecs !== undefined) failedFunctions.add(fnId);
           return fn;
         }
         for (const assignment of plan.assignments) {

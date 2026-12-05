@@ -1,7 +1,7 @@
 import { invertTFunction, tFunction } from '../../isa/tfunction.js';
 import { createSeededPrng } from '../../mutation/prng.js';
 import { copySlotFile } from '../slots.js';
-import type { HijackedEdgeOp, SlotFile } from '../types.js';
+import type { EdgeTailOp, SlotFile } from '../types.js';
 import type { ChaosRunResult } from './index.js';
 import {
   encodeSpineProgram,
@@ -32,10 +32,12 @@ const HEADER_BYTES = 8;
 const STEP_OFFSET = 2 + HEADER_BYTES;
 const MASK_ROTATION = 13;
 
-const HIJACK_TAGS: Readonly<Record<HijackedEdgeOp['op'], number>> = {
+const HIJACK_TAGS: Readonly<Record<EdgeTailOp['op'], number>> = {
   ADD_I32: 0,
   SUB_I32: 1,
   BIT_XOR: 2,
+  AFFINE32: 3,
+  XOR_MASK: 4,
 };
 
 export type UnaryAtom =
@@ -294,23 +296,49 @@ export function runInvertibleDag(
         (prog[pc + 5]! << 24)) >>>
       0;
     pc += 6;
-    for (let index = 0; index < hijackCount && pc + 7 <= prog.length; index++) {
+    for (let index = 0; index < hijackCount && pc < prog.length; index++) {
       const tag = prog[pc++]!;
-      const dst = prog[pc]! | (prog[pc + 1]! << 8);
-      pc += 2;
-      const a = prog[pc]! | (prog[pc + 1]! << 8);
-      pc += 2;
-      const b = prog[pc]! | (prog[pc + 1]! << 8);
-      pc += 2;
-      if (dst >= out.length) continue;
-      const left = out[a] as number;
-      const right = out[b] as number;
-      let value: number;
-      if (tag === 0) value = (left + right) | 0;
-      else if (tag === 1) value = (left - right) | 0;
-      else if (tag === 2) value = left ^ right;
-      else continue;
-      out[dst] = (value ^ mask ^ expectedMask) | 0;
+      if (tag < 3) {
+        if (pc + 6 > prog.length) break;
+        const dst = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const a = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const b = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        if (dst >= out.length) continue;
+        const left = out[a] as number;
+        const right = out[b] as number;
+        let value: number;
+        if (tag === 0) value = (left + right) | 0;
+        else if (tag === 1) value = (left - right) | 0;
+        else value = left ^ right;
+        out[dst] = (value ^ mask ^ expectedMask) | 0;
+      } else if (tag === 3) {
+        if (pc + 12 > prog.length) break;
+        const dst = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const src = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const odd = (prog[pc]! | (prog[pc + 1]! << 8) | (prog[pc + 2]! << 16) | (prog[pc + 3]! << 24)) | 0;
+        pc += 4;
+        const add = (prog[pc]! | (prog[pc + 1]! << 8) | (prog[pc + 2]! << 16) | (prog[pc + 3]! << 24)) | 0;
+        pc += 4;
+        if (dst >= out.length) continue;
+        out[dst] = (Math.imul(out[src] as number, odd) + add ^ mask ^ expectedMask) | 0;
+      } else if (tag === 4) {
+        if (pc + 8 > prog.length) break;
+        const dst = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const src = prog[pc]! | (prog[pc + 1]! << 8);
+        pc += 2;
+        const key = (prog[pc]! | (prog[pc + 1]! << 8) | (prog[pc + 2]! << 16) | (prog[pc + 3]! << 24)) | 0;
+        pc += 4;
+        if (dst >= out.length) continue;
+        out[dst] = ((out[src] as number) ^ key ^ mask ^ expectedMask) | 0;
+      } else {
+        break;
+      }
     }
   }
   return { slots: out, out32: (hash ^ mask ^ s0) >>> 0 };
@@ -346,7 +374,7 @@ export function encodeInvertibleDag(
   order: readonly number[],
   seed: number,
   plan: unknown,
-  hijackedOps?: readonly HijackedEdgeOp[],
+  hijackedOps?: readonly EdgeTailOp[],
 ): Uint8Array {
   const dag = asDagPlan(plan);
   const steps = encodeSpineSteps(slotCount, order, seed ^ 0x5bf03635);
@@ -366,7 +394,13 @@ export function encodeInvertibleDag(
   if (hijackedOps === undefined || hijackedOps.length === 0) return prog;
 
   const expectedMask = maskOf(dag, a0, b0);
-  const tail = new Uint8Array(6 + hijackedOps.length * 7);
+  const tailBytes = hijackedOps.reduce(
+    (total, op) =>
+      total +
+      (op.op === 'AFFINE32' ? 13 : op.op === 'XOR_MASK' ? 9 : 7),
+    6,
+  );
+  const tail = new Uint8Array(tailBytes);
   tail[0] = hijackedOps.length & 255;
   tail[1] = (hijackedOps.length >>> 8) & 255;
   tail[2] = expectedMask & 255;
@@ -374,11 +408,27 @@ export function encodeInvertibleDag(
   tail[4] = (expectedMask >>> 16) & 255;
   tail[5] = (expectedMask >>> 24) & 255;
   let pc = 6;
+  const write16 = (value: number): void => {
+    tail[pc++] = value & 255;
+    tail[pc++] = (value >>> 8) & 255;
+  };
+  const write32 = (value: number): void => {
+    tail[pc++] = value & 255;
+    tail[pc++] = (value >>> 8) & 255;
+    tail[pc++] = (value >>> 16) & 255;
+    tail[pc++] = (value >>> 24) & 255;
+  };
   for (const op of hijackedOps) {
     tail[pc++] = HIJACK_TAGS[op.op];
-    for (const slot of [op.dst, op.a, op.b]) {
-      tail[pc++] = slot & 255;
-      tail[pc++] = (slot >>> 8) & 255;
+    write16(op.dst);
+    write16(op.a);
+    if (op.op === 'AFFINE32') {
+      write32(op.odd);
+      write32(op.add);
+    } else if (op.op === 'XOR_MASK') {
+      write32(op.mask);
+    } else {
+      write16(op.b);
     }
   }
   const combined = new Uint8Array(prog.length + tail.length);

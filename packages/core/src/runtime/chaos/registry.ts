@@ -1,7 +1,7 @@
 import type {
   ChaosEngineId,
   ChaosEngineName,
-  HijackedEdgeOp,
+  EdgeTailOp,
   SlotFile,
 } from '../types.js';
 import {
@@ -51,7 +51,7 @@ export interface ChaosSynthesisInput {
   readonly salt: number;
   /** Build-time plan (`InvertibleDag`); `undefined` for static engines. */
   readonly plan?: unknown;
-  readonly hijackedOps?: readonly HijackedEdgeOp[];
+  readonly hijackedOps?: readonly EdgeTailOp[];
 }
 
 export type ChaosSynthesisResult = ChaosSynthesis;

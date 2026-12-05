@@ -47,6 +47,11 @@ export interface LivenessAnalysis {
   readonly uses: ReadonlyMap<number, readonly DataflowSite[]>;
   /** Abstract slot facts at block entry (after the fixpoint). */
   readonly entries: ReadonlyMap<number, ReadonlyMap<number, SlotFact>>;
+  /** Facts before each op (`opIndex`) and before the terminator (`-1`). */
+  readonly before: ReadonlyMap<
+    number,
+    ReadonlyMap<number, ReadonlyMap<number, SlotFact>>
+  >;
   /** Slots whose definitions all produce a statically known Int32. */
   readonly int32Slots: ReadonlySet<number>;
   /** Slots whose definitions all produce the same Int32 constant. */
@@ -244,6 +249,7 @@ export function analyzeLiveness(
       defs: new Map(),
       uses: new Map(),
       entries: new Map(),
+      before: new Map(),
       int32Slots: new Set(),
       constants: new Map(),
     };
@@ -361,16 +367,51 @@ export function analyzeLiveness(
       if (!reachable.has(next)) queue.push(next);
     }
   }
+  const exits = new Map<number, Map<number, SlotFact>>();
+  for (const block of blocks) {
+    exits.set(block.id, roots.has(block.id) ? new Map() : top());
+  }
+  const sameFacts = (
+    a: ReadonlyMap<number, SlotFact>,
+    b: ReadonlyMap<number, SlotFact>,
+  ): boolean => {
+    if (a.size !== b.size) return false;
+    for (const [slot, fact] of a) {
+      const other = b.get(slot);
+      if (other === undefined) return false;
+      if (fact.int32 !== other.int32 || fact.constant !== other.constant) return false;
+    }
+    return true;
+  };
   let factChanged = true;
   while (factChanged) {
     factChanged = false;
     for (const block of blocks) {
       if (!reachable.has(block.id)) continue;
-      const state = new Map(entries.get(block.id)!);
+      const predList = [
+        ...new Set(
+          (predecessors.get(block.id) ?? []).filter((pred) => reachable.has(pred)),
+        ),
+      ];
+      let entry: Map<number, SlotFact>;
+      if (roots.has(block.id) || predList.length === 0) {
+        entry = new Map();
+      } else {
+        entry = top();
+        for (const pred of predList) {
+          meetInto(entry, exits.get(pred) ?? new Map());
+        }
+      }
+      if (!sameFacts(entry, entries.get(block.id)!)) {
+        entries.set(block.id, entry);
+        factChanged = true;
+      }
+      const state = new Map(entry);
       for (const op of block.ops) applyOp(op, state, moduleConstants);
       for (const slot of writeTerminatorSlots(block.terminator)) state.delete(slot);
-      for (const next of successors.get(block.id) ?? []) {
-        if (meetInto(entries.get(next)!, state)) factChanged = true;
+      if (!sameFacts(state, exits.get(block.id)!)) {
+        exits.set(block.id, state);
+        factChanged = true;
       }
     }
   }
@@ -378,10 +419,13 @@ export function analyzeLiveness(
   // Replay reachable blocks from their final entry states and aggregate the
   // facts of every definition site.
   const defFacts = new Map<number, SlotFact[]>();
+  const before = new Map<number, Map<number, ReadonlyMap<number, SlotFact>>>();
   for (const block of blocks) {
     if (!reachable.has(block.id)) continue;
     const state = new Map(entries.get(block.id)!);
-    for (const op of block.ops) {
+    const blockBefore = new Map<number, ReadonlyMap<number, SlotFact>>();
+    block.ops.forEach((op, opIndex) => {
+      blockBefore.set(opIndex, new Map(state));
       const fact = resultFact(op, state, moduleConstants);
       for (const slot of writeSlotsOf(op)) {
         const list = defFacts.get(slot);
@@ -389,7 +433,9 @@ export function analyzeLiveness(
         else list.push(fact ?? { int32: false });
       }
       applyOp(op, state, moduleConstants);
-    }
+    });
+    blockBefore.set(-1, new Map(state));
+    before.set(block.id, blockBefore);
   }
   const int32Slots = new Set<number>();
   const constants = new Map<number, number>();
@@ -412,6 +458,7 @@ export function analyzeLiveness(
     defs,
     uses,
     entries,
+    before,
     int32Slots,
     constants,
   };

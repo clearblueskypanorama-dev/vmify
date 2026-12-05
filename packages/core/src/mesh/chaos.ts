@@ -4,7 +4,8 @@ import { createSeededPrng } from '../mutation/prng.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import { layoutOrder } from '../runtime/chaos/index.js';
 import { chaosEngineFor, nextChaosEngine } from '../runtime/chaos/registry.js';
-import type { ChaosEngineId, HijackedEdgeOp, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
+import type { ChaosEngineId, EdgeTailOp, HijackedEdgeOp, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
+import { decodeCodecKey, encodeCodecKey } from './edge-codec.js';
 import { makePermutation } from './permute.js';
 
 /**
@@ -41,7 +42,7 @@ export interface ChaosEdgeAssignment {
   readonly targetNode: number;
   readonly engines: readonly ChaosEngineId[];
   readonly removeOps?: readonly ChaosRemovedOp[];
-  readonly hijackedOps?: readonly HijackedEdgeOp[];
+  readonly hijackedOps?: readonly EdgeTailOp[];
 }
 
 export interface ChaosPlannerOptions {
@@ -67,6 +68,11 @@ export interface ChaosPlannerOptions {
   readonly plans?: ReadonlyMap<number, unknown>;
   /** Fused handler table (`M3.3a`), needed to scan physical code sizes. */
   readonly superops?: readonly DynamicSuperopSpec[];
+  /** Domain codecs keyed by `edge-codec` keys (`V2-8d`). */
+  readonly codecOps?: {
+    readonly encode: ReadonlyMap<string, readonly EdgeTailOp[]>;
+    readonly decode: ReadonlyMap<string, readonly EdgeTailOp[]>;
+  };
   readonly budgetBytes?: number;
 }
 
@@ -92,6 +98,7 @@ interface ChaosSite {
   readonly edgeKey: string;
   readonly targetNode: number;
   readonly targetPc: number;
+  readonly targetGlobalBlockId: number;
 }
 
 function blockAt(node: VmNodeCode, pc: number): number {
@@ -101,6 +108,15 @@ function blockAt(node: VmNodeCode, pc: number): number {
     blockId = block.id;
   }
   return blockId;
+}
+
+function blockIndexAt(node: VmNodeCode, pc: number): number {
+  let index = 0;
+  for (let i = 0; i < node.blocks.length; i++) {
+    if (node.blocks[i]!.offset > pc) break;
+    index = i;
+  }
+  return index;
 }
 
 function collectSites(
@@ -121,14 +137,22 @@ function collectSites(
       if (op === Op.MESH_JUMP) {
         const blockId = blockAt(node, pc);
         const globalBlockId = blockIds?.[nodeIndex]?.[blockId] ?? -1;
+        const targetNode = code[pc + 1]!;
+        const targetPc = code[pc + 2]!;
+        const target = nodes[targetNode];
+        const targetGlobalBlockId =
+          target === undefined || blockIds === undefined
+            ? -1
+            : (blockIds[targetNode]?.[blockIndexAt(target, targetPc)] ?? -1);
         sites.push({
           node: nodeIndex,
           pc,
           blockId,
           globalBlockId,
           edgeKey: `${String(functionId)}:${String(nodeIndex)}:${globalBlockId >= 0 ? `g${String(globalBlockId)}` : `l${String(blockId)}`}`,
-          targetNode: code[pc + 1]!,
-          targetPc: code[pc + 2]!,
+          targetNode,
+          targetPc,
+          targetGlobalBlockId,
         });
       }
       pc += instructionSize(op, superops);
@@ -243,16 +267,24 @@ function engineSequence(options: ChaosPlannerOptions, edgeKey: string): ChaosEng
 }
 
 function resolveHijackOps(
-  ops: readonly HijackedEdgeOp[],
+  ops: readonly EdgeTailOp[],
   layout: readonly number[] | undefined,
-): HijackedEdgeOp[] {
+): EdgeTailOp[] {
   if (layout === undefined) return ops.map((op) => ({ ...op }));
-  return ops.map((op) => ({
-    op: op.op,
-    dst: layout[op.dst] ?? op.dst,
-    a: layout[op.a] ?? op.a,
-    b: layout[op.b] ?? op.b,
-  }));
+  return ops.map((op) => {
+    if (op.op === 'AFFINE32') {
+      return { ...op, dst: layout[op.dst] ?? op.dst, a: layout[op.a] ?? op.a };
+    }
+    if (op.op === 'XOR_MASK') {
+      return { ...op, dst: layout[op.dst] ?? op.dst, a: layout[op.a] ?? op.a };
+    }
+    return {
+      op: op.op,
+      dst: layout[op.dst] ?? op.dst,
+      a: layout[op.a] ?? op.a,
+      b: layout[op.b] ?? op.b,
+    };
+  });
 }
 
 function buildPlan(
@@ -270,8 +302,6 @@ function buildPlan(
 
   for (let edgeId = 0; edgeId < sites.length; edgeId++) {
     const site = sites[edgeId]!;
-    const engines = engineSequence(options, site.edgeKey);
-    if (engines === null || engines.length === 0) return null;
     const salt16 = deriveSubSeed(
       options.seed,
       `chaos-salt:${String(options.functionId)}:${String(edgeId)}`,
@@ -284,10 +314,42 @@ function buildPlan(
 
     const candidate =
       site.globalBlockId >= 0 ? options.hijackCandidates?.get(site.globalBlockId) : undefined;
-    const hijackedOps =
+    const encodeCodecs =
+      site.targetGlobalBlockId >= 0
+        ? (options.codecOps?.encode.get(
+            encodeCodecKey(options.functionId, site.targetNode, site.targetGlobalBlockId),
+          ) ?? [])
+        : [];
+    const decodeCodecs =
+      site.targetGlobalBlockId >= 0
+        ? (options.codecOps?.decode.get(
+            decodeCodecKey(
+              options.functionId,
+              site.node,
+              site.targetNode,
+              site.targetGlobalBlockId,
+            ),
+          ) ?? [])
+        : [];
+    const codecs = resolveHijackOps(
+      [...decodeCodecs, ...encodeCodecs],
+      options.layouts[site.targetNode],
+    );
+    const candidateOps =
       candidate === undefined
-        ? undefined
+        ? []
         : resolveHijackOps(candidate.ops, options.layouts[site.targetNode]);
+    const tailOps =
+      candidateOps.length === 0 && codecs.length === 0
+        ? undefined
+        : [...candidateOps, ...codecs];
+    if (tailOps !== undefined && options.attachHijacks !== true) return null;
+    // Codec edges must end on the DAG engine; a compiler-inserted bridge block
+    // has a different site key, so override here instead of relying on the
+    // graph-stage `forcedEdgeEngines` map.
+    const engines =
+      codecs.length > 0 ? [4 as ChaosEngineId] : engineSequence(options, site.edgeKey);
+    if (engines === null || engines.length === 0) return null;
 
     for (let hop = 0; hop < engines.length; hop++) {
       const last = hop === engines.length - 1;
@@ -320,7 +382,7 @@ function buildPlan(
         options.attachHijacks === true &&
         last &&
         plugin.capabilities.supportsEntanglement &&
-        hijackedOps !== undefined;
+        tailOps !== undefined;
       const synthesized = plugin.synthesize({
         seed: deriveSubSeed(
           options.seed,
@@ -333,7 +395,7 @@ function buildPlan(
         ...(options.plans?.get(engine) === undefined
           ? {}
           : { plan: options.plans.get(engine) }),
-        ...(attached ? { hijackedOps } : {}),
+        ...(attached && tailOps !== undefined ? { hijackedOps: tailOps } : {}),
       });
       if (synthesized === null) return null;
       hops.push({ engine, ticket: synthesized.ticket, prog: synthesized.prog });
@@ -346,17 +408,18 @@ function buildPlan(
 
     const lastEngine = resolvedEngines[resolvedEngines.length - 1];
     const entangles =
-      candidate !== undefined &&
-      hijackedOps !== undefined &&
+      tailOps !== undefined &&
       lastEngine !== undefined &&
       (chaosEngineFor(lastEngine)?.capabilities.supportsEntanglement ?? false);
-    const removeOps = entangles
-      ? candidate.opIndices.map((opIndex, index) => ({
-          blockId: site.globalBlockId,
-          opIndex,
-          op: candidate.ops[index]!.op,
-        }))
-      : undefined;
+    if (tailOps !== undefined && !entangles) return null;
+    const removeOps =
+      candidate !== undefined && entangles
+        ? candidate.opIndices.map((opIndex, index) => ({
+            blockId: site.globalBlockId,
+            opIndex,
+            op: candidate.ops[index]!.op,
+          }))
+        : undefined;
 
     edges.push({ hops, targetRoute: targetOut32 });
     patches.push({ node: site.node, pc: site.pc, edgeId, salt16 });
@@ -368,7 +431,7 @@ function buildPlan(
       targetNode: site.targetNode,
       engines: resolvedEngines,
       ...(removeOps === undefined ? {} : { removeOps }),
-      ...(entangles && hijackedOps !== undefined ? { hijackedOps } : {}),
+      ...(entangles && tailOps !== undefined ? { hijackedOps: tailOps } : {}),
     });
   }
 

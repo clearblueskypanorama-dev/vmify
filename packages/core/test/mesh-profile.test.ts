@@ -198,6 +198,21 @@ describe('MeshProfile validation (M3.0)', () => {
     );
   });
 
+  it('enables hot-loop domain encoding only for hardened chaos boundaries', () => {
+    expect(MESH_PROFILES.fast.hotLoopDomainEncode).toBe(false);
+    expect(MESH_PROFILES.balanced.hotLoopDomainEncode).toBe(false);
+    expect(MESH_PROFILES.hardened.hotLoopDomainEncode).toBe(true);
+    expect(() => resolveMeshProfile('balanced', { hotLoopDomainEncode: true })).toThrow(
+      /hotLoopDomainEncode: true requires preset "hardened"/,
+    );
+    expect(() =>
+      resolveMeshProfile('hardened', {
+        hotLoopDomainEncode: true,
+        chaos: { boundaryEntanglement: false },
+      }),
+    ).toThrow(/hotLoopDomainEncode: true requires profile\.chaos\.boundaryEntanglement/);
+  });
+
   it('enables dynamic superops for balanced and hardened but not fast', () => {
     expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);

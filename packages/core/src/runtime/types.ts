@@ -34,6 +34,26 @@ export interface HijackedEdgeOp {
   readonly b: number;
 }
 
+/** Affine slot codec carried by a chaos edge tail (`V2-8d`). */
+export interface AffineEdgeOp {
+  readonly op: 'AFFINE32';
+  readonly dst: number;
+  readonly a: number;
+  readonly odd: number;
+  readonly add: number;
+}
+
+/** XOR-mask slot codec carried by a chaos edge tail (`V2-8d`). */
+export interface XorMaskEdgeOp {
+  readonly op: 'XOR_MASK';
+  readonly dst: number;
+  readonly a: number;
+  readonly mask: number;
+}
+
+/** Every op the `invertible-dag` edge tail can execute. */
+export type EdgeTailOp = HijackedEdgeOp | AffineEdgeOp | XorMaskEdgeOp;
+
 /** One physical engine pass inside a chaos edge. */
 export interface VmChaosHop {
   readonly engine: ChaosEngineId;

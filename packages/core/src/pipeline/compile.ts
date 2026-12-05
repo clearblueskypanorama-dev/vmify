@@ -154,6 +154,7 @@ export function compilePresetModule(
             budgetBytes: profile.chaos.budgetBytes,
             boundaryEntanglement: profile.chaos.boundaryEntanglement,
             rollingFetch: profile.rollingFetch && profile.entangledCanopy,
+            hotLoopDomainEncode: profile.hotLoopDomainEncode,
             plans: chaosPlans,
           },
         }

@@ -22,6 +22,8 @@ export interface PresetProgram {
   readonly profile: MeshProfile;
   readonly chaosPlans: ReadonlyMap<number, unknown>;
   readonly recipe: pipeline.PipelineRecipe;
+  readonly hotEngines?: readonly number[];
+  readonly engineCount?: number;
 }
 
 export interface PresetProgramOptions {
@@ -84,6 +86,8 @@ export function compilePresetProgram(
     profile: compiled.profile,
     chaosPlans: compiled.chaosPlans,
     recipe: compiled.recipe,
+    hotEngines: compiled.hotEngines,
+    engineCount: compiled.engineCount,
   };
 }
 

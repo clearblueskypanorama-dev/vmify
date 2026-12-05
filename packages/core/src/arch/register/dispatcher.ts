@@ -1,5 +1,6 @@
 import { js } from '../../js-ast/builders.js';
 import type { JsExpr, JsStmt, SymId } from '../../js-ast/nodes.js';
+import { deriveSubSeed } from '../../mutation/seed.js';
 
 /**
  * Engine dispatcher topologies (`V2-8a`).
@@ -274,4 +275,50 @@ export function buildDispatcher(options: DispatcherOptions): DispatchResult {
 
 export function coldDispatcherPool(seed: number): readonly DispatcherTopology[] {
   return ['binary-if-tree', 'two-level-switch', 'next-table-hybrid'];
+}
+
+export interface DispatcherTopologyOptions {
+  readonly polymorphic: boolean;
+  /** Engines that own a hot node (`V2-8b-3b`); they keep the flat switch. */
+  readonly hotEngines?: ReadonlySet<number>;
+  readonly seed: number;
+}
+
+/**
+ * Picks the dispatch shape for one engine. The topology is engine-count
+ * agnostic: callers pass the engines the program actually uses.
+ */
+export function selectDispatcherTopology(
+  engine: number | undefined,
+  options: DispatcherTopologyOptions,
+): DispatcherTopology {
+  if (!options.polymorphic) return 'flat-switch';
+  if (engine === 0) return 'flat-switch';
+  if (engine !== undefined && options.hotEngines?.has(engine) === true) {
+    return 'flat-switch';
+  }
+  const key = engine === undefined ? 'single' : String(engine);
+  const pool = coldDispatcherPool(options.seed);
+  return pool[deriveSubSeed(options.seed, `dispatch:${key}`) % pool.length]!;
+}
+
+export interface DispatchSlicePlan {
+  /** Sorted engine ids that need a node-slice function. */
+  readonly engines: readonly number[];
+  /** True when the program is split into `_d<engine>` functions. */
+  readonly sliced: boolean;
+}
+
+/**
+ * Decides whether to emit one dispatcher loop per engine. The plan is derived
+ * from the program's engine set instead of a fixed engine count.
+ */
+export function planDispatchSlices(
+  engineIds: Iterable<number>,
+  nodeSlices: boolean,
+): DispatchSlicePlan {
+  const engines = [...new Set(engineIds)]
+    .filter((engine) => Number.isInteger(engine) && engine >= 0)
+    .sort((left, right) => left - right);
+  return { engines, sliced: nodeSlices && engines.length > 1 };
 }

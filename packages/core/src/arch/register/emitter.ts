@@ -13,7 +13,8 @@ import type { EngineMaps } from '../../isa/maps.js';
 import { definitionOf } from '../../isa/spec.js';
 import {
   buildDispatcher,
-  coldDispatcherPool,
+  planDispatchSlices,
+  selectDispatcherTopology,
   type DispatcherTopology,
 } from './dispatcher.js';
 import type { ProgramAnalysis } from '../../runtime/analysis.js';
@@ -113,6 +114,10 @@ export interface RegisterEmitOptions {
   readonly captureIntrinsics?: boolean;
   /** Per-engine dispatcher shape (`V2-8a`). */
   readonly dispatcherTopology?: 'flat' | 'polymorphic';
+  /** Split the dispatcher into one node-slice loop per engine (`V2-8b-3b`). */
+  readonly nodeSlices?: boolean;
+  /** Engines that own a hot node; they keep the flat switch (`V2-8b-3b`). */
+  readonly hotEngines?: readonly number[];
   /** Integrity mismatch response (`passive` by default). */
   readonly tamper?: TamperPolicy;
   /** Seeded MBA variants for `ADD_I32`/`SUB_I32`/`BIT_XOR` (`V2-5a`). */
@@ -754,6 +759,16 @@ export function emitRegisterRuntime(
     ret(id(mfFrame)),
   ];
 
+  const engineSets = features.hasEngines
+    ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
+    : undefined;
+  const hotEngineSet: ReadonlySet<number> = new Set(options.hotEngines ?? []);
+  const slicePlan = planDispatchSlices(
+    engineSets?.keys() ?? [],
+    options.nodeSlices === true,
+  );
+  const sliced = slicePlan.sliced;
+
   // `_dr` is the threaded dispatcher.
   const drCtx = fresh();
   const drEx = fresh();
@@ -768,6 +783,7 @@ export function emitRegisterRuntime(
   const drPc = fresh();
   const drFiberLeft = fiber === undefined ? undefined : fresh();
   const drCounters = options.counters === true ? fresh() : undefined;
+  const drSliceResult = sliced ? fresh() : undefined;
   const drError = fresh();
   const drBid = fresh();
   const drHandler = fresh();
@@ -878,6 +894,7 @@ export function emitRegisterRuntime(
     ...(fiber === undefined
       ? {}
       : { fiber: { budget: fiber.budget, left: drFiberLeft! } }),
+    ...(sliced ? { splitDispatch: true } : {}),
     nodeBeforeSwitch,
     nodeAfterSwitch,
   };
@@ -900,9 +917,6 @@ export function emitRegisterRuntime(
   const armBodies = new Map<number, readonly JsStmt[]>(
     arms.map(([opcode, body]): [number, readonly JsStmt[]] => [opcode, rewrite(body, opcode)]),
   );
-  const engineSets = features.hasEngines
-    ? (options.analysis?.engineOpcodes ?? fallbackEngineSets(program, used))
-    : undefined;
   const makeCases = (
     logical: ReadonlySet<number>,
     engine?: number,
@@ -956,13 +970,12 @@ export function emitRegisterRuntime(
     newExpr(global('RangeError'), [bin('+', lit('Bad op '), index(id(drCode), id(drPc)))]),
   );
   const polymorphic = options.dispatcherTopology === 'polymorphic';
-  const coldPool = coldDispatcherPool(seed);
-  const topologyFor = (engine: number | undefined): DispatcherTopology => {
-    if (!polymorphic) return 'flat-switch';
-    if (engine === 0) return 'flat-switch';
-    const key = engine === undefined ? 'single' : String(engine);
-    return coldPool[deriveSubSeed(seed, `dispatch:${key}`) % coldPool.length]!;
-  };
+  const topologyFor = (engine: number | undefined): DispatcherTopology =>
+    selectDispatcherTopology(engine, {
+      polymorphic,
+      hotEngines: hotEngineSet,
+      seed,
+    });
   const dispatchHoisted: JsStmt[] = [];
   const buildDispatch = (
     logical: ReadonlySet<number>,
@@ -985,31 +998,32 @@ export function emitRegisterRuntime(
     dispatchHoisted.push(...built.hoisted);
     return built.statement;
   };
-  const switchStmt: JsStmt =
-    engineSets === undefined
-      ? buildDispatch(used, undefined, index(id(drCode), id(drPc)))
-      : {
-          kind: 'switch',
-          disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
-          cases: [...engineSets.keys()].sort((left, right) => left - right).map((engine) => ({
-            tests: [lit(engine)],
-            body: [
-              buildDispatch(
-                engineSets.get(engine) ?? used,
-                engine,
-                index(id(drCode), id(drPc)),
-              ),
-              breakStmt,
-            ],
-          })),
-          defaultBody: [
-            throwStmt(
-              newExpr(global('RangeError'), [
-                bin('+', lit('Bad engine '), prop(id(drFrame), 'en')),
-              ]),
-            ),
-          ],
-        };
+  const badEngine = throwStmt(
+    newExpr(global('RangeError'), [
+      bin('+', lit('Bad engine '), prop(id(drFrame), 'en')),
+    ]),
+  );
+  const switchStmt: JsStmt | undefined =
+    sliced
+      ? undefined
+      : engineSets === undefined
+        ? buildDispatch(used, undefined, index(id(drCode), id(drPc)))
+        : {
+            kind: 'switch',
+            disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
+            cases: [...engineSets.keys()].sort((left, right) => left - right).map((engine) => ({
+              tests: [lit(engine)],
+              body: [
+                buildDispatch(
+                  engineSets.get(engine) ?? used,
+                  engine,
+                  index(id(drCode), id(drPc)),
+                ),
+                breakStmt,
+              ],
+            })),
+            defaultBody: [badEngine],
+          };
 
   const enterBody: JsStmt[] = [
     ifStmt(bin('>=', prop(id(drFs), 'length'), id(D)), [
@@ -1152,6 +1166,129 @@ export function emitRegisterRuntime(
     expr(assign(id(drPc), cond(bin('>', prop(id(drCaller), 'pc'), lit(0)), bin('-', prop(id(drCaller), 'pc'), lit(1)), lit(0)))),
   ];
 
+  const pendingThrow: JsStmt[] = [
+    ifStmt(bin('!==', id(drPt), un('void', lit(0))), [
+      decl(drThrown, prop(id(drPt), 'v')),
+      expr(assign(id(drPt), un('void', lit(0)))),
+      throwStmt(id(drThrown)),
+    ]),
+  ];
+  const countInstruction: JsStmt[] =
+    drCounters === undefined
+      ? []
+      : [
+          expr(
+            assign(
+              index(id(drCounters), index(id(drCode), id(drPc))),
+              bin(
+                '+',
+                index(id(drCounters), index(id(drCode), id(drPc))),
+                lit(1),
+              ),
+            ),
+          ),
+        ];
+  const sliceDecls: JsStmt[] = [];
+  const sliceCases: {
+    tests: readonly JsExpr[];
+    body: readonly JsStmt[];
+  }[] = [];
+  if (sliced && engineSets !== undefined && drSliceResult !== undefined) {
+    for (const engine of slicePlan.engines) {
+      const slice = fresh();
+      sliceDecls.push(
+        decl(
+          slice,
+          fn([], [
+            forInf([
+              ifStmt(
+                bin(
+                  '!==',
+                  bin('|', prop(id(drFrame), 'en'), lit(0)),
+                  lit(engine),
+                ),
+                [ret(lit(1))],
+              ),
+              ...(drFiberLeft === undefined
+                ? []
+                : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+              ...countInstruction,
+              buildDispatch(
+                engineSets.get(engine) ?? used,
+                engine,
+                index(id(drCode), id(drPc)),
+              ),
+            ]),
+          ]),
+        ),
+      );
+      sliceCases.push({
+        tests: [lit(engine)],
+        body: [
+          expr(assign(id(drSliceResult), call(id(slice), []))),
+          breakStmt,
+        ],
+      });
+    }
+  }
+  const legacyLoop: JsStmt | undefined =
+    switchStmt === undefined
+      ? undefined
+      : forInf([
+          tryStmt(
+            [
+              ...pendingThrow,
+              forInf([...(drFiberLeft === undefined
+                ? []
+                : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+              ...countInstruction,
+              switchStmt]),
+            ],
+            drError,
+            [forInf(handlerSearch)],
+          ),
+        ]);
+  const slicedLoop: JsStmt =
+    drSliceResult === undefined
+      ? (legacyLoop as JsStmt)
+      : forInf([
+          tryStmt(
+            [
+              ...pendingThrow,
+              {
+                kind: 'switch',
+                disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
+                cases: sliceCases,
+                defaultBody: [badEngine],
+              },
+              ...(drFiberLeft === undefined
+                ? [ifStmt(bin('!==', id(drSliceResult), lit(1)), [ret(id(drSliceResult))])]
+                : [
+                    ifStmt(
+                      bin('===', id(drSliceResult), lit(2)),
+                      [
+                        expr(assign(
+                          id(drFiberLeft),
+                          call(helper('_fs'), [
+                            id(drEx),
+                            bin('-', lit(fiber!.budget), id(drFiberLeft)),
+                          ]),
+                        )),
+                      ],
+                      [
+                        ifStmt(
+                          bin('!==', id(drSliceResult), lit(1)),
+                          [ret(id(drSliceResult))],
+                        ),
+                      ],
+                    ),
+                  ]),
+            ],
+            drError,
+            [forInf(handlerSearch)],
+          ),
+        ]);
+
   const drBody: JsStmt[] = [
     decl(drFs, prop(id(drEx), 'fs')),
     decl(drEnter, fn(
@@ -1168,39 +1305,10 @@ export function emitRegisterRuntime(
       ? []
       : [decl(drFiberLeft, lit(fiber!.budget), 'let')]),
     ...dispatchHoisted,
-    forInf([
-      tryStmt(
-        [
-          ifStmt(bin('!==', id(drPt), un('void', lit(0))), [
-            decl(drThrown, prop(id(drPt), 'v')),
-            expr(assign(id(drPt), un('void', lit(0)))),
-            throwStmt(id(drThrown)),
-          ]),
-          forInf([
-            ...(drFiberLeft === undefined
-              ? []
-              : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
-            ...(drCounters === undefined
-              ? []
-              : [
-                  expr(
-                    assign(
-                      index(id(drCounters), index(id(drCode), id(drPc))),
-                      bin(
-                        '+',
-                        index(id(drCounters), index(id(drCode), id(drPc))),
-                        lit(1),
-                      ),
-                    ),
-                  ),
-                ]),
-            switchStmt,
-          ]),
-        ],
-        drError,
-        [forInf(handlerSearch)],
-      ),
-    ]),
+    ...(drSliceResult === undefined
+      ? []
+      : [decl(drSliceResult, undefined, 'let'), ...sliceDecls]),
+    sliced ? slicedLoop : (legacyLoop as JsStmt),
   ];
 
   // Async resume plumbing.

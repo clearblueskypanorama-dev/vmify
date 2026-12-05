@@ -67,6 +67,8 @@ export interface RegisterPipelineOptions {
   readonly roleBlindMixing?: boolean;
   /** Thermal mixed partition with seeded multi-hot engines (`V2-8b-3a`). */
   readonly thermalPartition?: boolean;
+  /** Engine pool size for the thermal partition (`V2-8b-3b`). */
+  readonly engineCount?: number;
   /** Per-plugin options keyed by `FeaturePlugin.id`. */
   readonly pluginOptions?: Readonly<Record<string, unknown>>;
 }
@@ -76,6 +78,8 @@ export interface RegisterPipelineResult {
   readonly graph: MeshModuleGraph;
   readonly hooks: readonly RuntimeHooks[];
   readonly chaosAssignments?: readonly ChaosAssignmentRecord[];
+  /** Engines that own at least one hot node (`V2-8b-3b`). */
+  readonly hotEngines: readonly number[];
 }
 
 function builtinPlugins(recipe: PipelineRecipe): PipelinePlugin[] {
@@ -113,6 +117,7 @@ export function runRegisterPipeline(
     nodeCount,
     ...(options.roleBlindMixing === true ? { roleBlindMixing: true } : {}),
     ...(options.thermalPartition === true ? { thermalPartition: true } : {}),
+    ...(options.engineCount === undefined ? {} : { engineCount: options.engineCount }),
   });
   const userPlugins: PipelinePlugin[] = [...(options.plugins ?? []), ...builtinPlugins(recipe)];
   const builtinChaos =
@@ -192,6 +197,11 @@ export function runRegisterPipeline(
 
   const hooks = collectRuntimeHooks(chosenOrder, pluginOptions, chosenArtifact);
   const chaosAssignments = assignmentsOf(chosenArtifact);
+  const hotEngines = options.thermalPartition === true
+    ? [...new Set(chosenGraph.functions.flatMap((fn) =>
+        fn.nodes.filter((node) => node.isHot).map((node) => node.engineVariant),
+      ))].sort((left, right) => left - right)
+    : [];
   return {
     compilation: {
       ...compilation,
@@ -199,6 +209,7 @@ export function runRegisterPipeline(
     },
     graph: chosenGraph,
     hooks,
+    hotEngines,
     ...(chaosAssignments === undefined ? {} : { chaosAssignments }),
   };
 }

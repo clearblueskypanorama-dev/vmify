@@ -44,5 +44,7 @@ export interface MeshPartitionOptions {
    * seeded multi-hot engines and capped camouflage spillover.
    */
   thermal?: boolean;
+  /** Engine pool size for thermal node assignment (`V2-8b-3b`); defaults to 4. */
+  engineCount?: number;
   readonly seed?: number;
 }

@@ -146,7 +146,8 @@ function planThermalFunction(
 ): MeshFunctionPlan {
   const seed = options.seed ?? 0;
   const limit = Math.max(1, Math.floor(options.nodeCount ?? 4));
-  const engineOrder = [0, 1, 2, 3];
+  const engineCount = Math.max(1, Math.floor(options.engineCount ?? 4));
+  const engineOrder = Array.from({ length: engineCount }, (_, engine) => engine);
   shuffleInPlace(
     engineOrder,
     createSeededPrng(deriveSubSeed(seed, `thermal:engines:${String(fn.id)}`)),

@@ -28,6 +28,8 @@ export interface BuildEngineMapsOptions {
   readonly operandPermutation?: boolean;
   /** Key operand permutation by merge signature instead of opcode (`V2-5a`). */
   readonly mergedHandlers?: boolean;
+  /** Engine pool size (`V2-8b-3b`); defaults to the four archetype ids. */
+  readonly engineCount?: number;
 }
 
 const IDENTITY_OPERANDS: readonly number[] = [];
@@ -45,7 +47,14 @@ export function buildEngineMaps(
     options.operandPermutation === true
       ? buildOperandPermutation(seed, options.mergedHandlers === true)
       : IDENTITY_OPERAND_PERM;
-  return ISA_ENGINE_IDS.map((engine) => ({ ...buildEngineMap(seed, engine), operandPerm }));
+  const engineCount = Math.max(
+    1,
+    Math.floor(options.engineCount ?? ISA_ENGINE_IDS.length),
+  );
+  return Array.from(
+    { length: engineCount },
+    (_, engine) => ({ ...buildEngineMap(seed, engine), operandPerm }),
+  );
 }
 
 function buildEngineMap(seed: number, engine: number): EngineMaps {

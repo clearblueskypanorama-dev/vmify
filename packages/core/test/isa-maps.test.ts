@@ -24,6 +24,20 @@ describe('ISA engine maps (M3.1a)', () => {
     expect(first[0]!.enc).not.toEqual(first[1]!.enc);
     expect(first[0]!.enc).not.toEqual(other[0]!.enc);
   });
+
+  it('sizes the pool from engineCount and keeps shared operand tables', () => {
+    const maps = buildEngineMaps(0x5eed, {
+      engineCount: 6,
+      operandPermutation: true,
+    });
+    expect(maps).toHaveLength(6);
+    for (const map of maps) {
+      expect(map.enc).toHaveLength(ISA_TABLE_SIZE);
+      expect(map.operandPerm).toBe(maps[0]!.operandPerm);
+    }
+    expect(maps[4]!.enc).not.toEqual(maps[0]!.enc);
+    expect(buildEngineMaps(1, { engineCount: 1 })).toHaveLength(1);
+  });
 });
 
 describe('operand permutation (V2-8b-1)', () => {

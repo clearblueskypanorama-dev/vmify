@@ -26,6 +26,11 @@ export type TamperResponse = TamperPolicy;
 
 export interface MeshProfile {
   readonly engines: boolean;
+  /**
+   * Upper bound for the adaptive engine pool (`V2-8b-3b`). `fast` fixes 1,
+   * `balanced` fixes 4, `hardened` defaults to 6 and accepts 1..16.
+   */
+  readonly maxEngines: number;
   readonly pi: boolean;
   readonly integrity: boolean;
   readonly seal: boolean;
@@ -85,6 +90,9 @@ export const DEFAULT_FIBER_SLICE_BUDGET = 128;
 /** Decoy step share caps from `ADR-0004` / `ADR-0008` `D32`. */
 export const HARDENED_DECOY_RATIO = 0.35;
 export const BALANCED_DECOY_RATIO = 0.15;
+/** Adaptive engine pool bounds (`V2-8b-3b`). */
+export const DEFAULT_MAX_ENGINES = 6;
+export const MAX_ENGINE_COUNT = 16;
 
 const BALANCED_ENGINES: readonly ChaosEngineName[] = [
   'braid',
@@ -103,6 +111,7 @@ const HARDENED_ENGINES: readonly ChaosEngineName[] = [
 export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
   fast: {
     engines: false,
+    maxEngines: 1,
     pi: false,
     integrity: false,
     seal: false,
@@ -138,6 +147,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
   },
   balanced: {
     engines: true,
+    maxEngines: 4,
     pi: true,
     integrity: true,
     seal: true,
@@ -173,6 +183,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
   },
   hardened: {
     engines: true,
+    maxEngines: DEFAULT_MAX_ENGINES,
     pi: true,
     integrity: true,
     seal: true,
@@ -268,6 +279,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     -readonly [K in Exclude<keyof MeshProfile, 'chaos'>]: MeshProfile[K];
   } = {
     engines: base.engines,
+    maxEngines: rest.maxEngines ?? base.maxEngines,
     pi: base.pi,
     integrity: base.integrity,
     seal: base.seal,
@@ -328,6 +340,20 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
       throw new RangeError(`profile.${field} must be a boolean`);
     }
   }
+  if (
+    !Number.isInteger(profile.maxEngines) ||
+    profile.maxEngines < 1 ||
+    profile.maxEngines > MAX_ENGINE_COUNT
+  ) {
+    throw new RangeError(
+      `profile.maxEngines must be an integer in 1..${String(MAX_ENGINE_COUNT)}`,
+    );
+  }
+  if (preset !== 'hardened' && profile.maxEngines !== MESH_PROFILES[preset].maxEngines) {
+    throw new RangeError(
+      `profile.maxEngines is fixed at ${String(MESH_PROFILES[preset].maxEngines)} for preset "${preset}"`,
+    );
+  }
   if (profile.seal && !profile.integrity) {
     throw new RangeError('profile.seal: true requires profile.integrity: true');
   }
@@ -341,6 +367,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     throw new RangeError(
       'profile.operandPermutation: true requires profile.isaPermutation: true',
     );
+  }
+  if (!profile.engines && profile.maxEngines !== 1) {
+    throw new RangeError('profile.maxEngines must be 1 when profile.engines is false');
   }
   if (profile.coldSuperops && !profile.dynamicSuperops) {
     throw new RangeError('profile.coldSuperops: true requires profile.dynamicSuperops: true');

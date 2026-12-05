@@ -48,6 +48,11 @@ export interface NativeArmEnvironment {
     readonly budget: number;
     readonly left: SymId;
   };
+  /**
+   * Engine-sliced dispatcher (`V2-8b-3b`). Fiber handoff returns to `_dr`
+   * instead of running `_fs` inside the arm.
+   */
+  readonly splitDispatch?: boolean;
   readonly nodeBeforeSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
   readonly nodeAfterSwitch?: (fromNode: JsExpr, toNode: JsExpr) => readonly JsStmt[];
 }
@@ -80,6 +85,13 @@ const decl = (
   declKind: 'const' | 'let' = 'const',
 ): JsStmt => (declKind === 'let' ? js.letDecl(sym, init) : js.constDecl(sym, init));
 const breakStmt: JsStmt = js.breakStmt();
+/**
+ * Arm-level restart. In the sliced dispatcher (`V2-8b-3b`) the arm runs inside
+ * `_d<engine>`'s loop, so a restart is a `continue`; the loop head then checks
+ * whether the frame moved to another engine.
+ */
+const armBreak = (env: NativeArmEnvironment): JsStmt =>
+  env.splitDispatch === true ? js.continueStmt() : breakStmt;
 const increment = js.inc;
 
 class ArmBuilder {
@@ -264,20 +276,23 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
   const fiberSlice = (node: JsExpr, targetPc: JsExpr): readonly JsStmt[] => {
     if (env.fiber === undefined) return [];
     const frame = id(env.f);
-    const slice = expr(assign(
-      id(env.fiber.left),
-      call(env.helper('_fs'), [
-        id(env.ex),
-        bin('-', lit(env.fiber.budget), id(env.fiber.left)),
-      ]),
-    ));
+    const action: JsStmt[] =
+      env.splitDispatch === true
+        ? [ret(lit(2))]
+        : [expr(assign(
+            id(env.fiber.left),
+            call(env.helper('_fs'), [
+              id(env.ex),
+              bin('-', lit(env.fiber.budget), id(env.fiber.left)),
+            ]),
+          ))];
     const due = bin(
       '&&',
       un('!', prop(prop(frame, 'fn'), 'a')),
       bin('<=', id(env.fiber.left), lit(0)),
     );
     if (!env.features.hasHandlers) {
-      return [ifStmt(due, [slice])];
+      return [ifStmt(due, action)];
     }
     const bid = env.fresh();
     return [
@@ -293,7 +308,7 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
               un('void', lit(0)),
             ),
           ),
-          [slice],
+          action,
         ),
       ]),
     ];
@@ -589,7 +604,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
           b.call('_sa', [id(env.ctx), id(fid), id(ca), array([]), un('void', lit(0)), un('void', lit(0))]),
         )),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     b.push(expr(assign(prop(id(env.f), 'pc'), bin('+', id(env.pc), lit(5)))));
@@ -635,7 +650,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
         )),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     body.push(
@@ -646,7 +661,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
       )),
       ...reloadSlots(env),
       expr(assign(id(env.pc), lit(0))),
-      breakStmt,
+      armBreak(env),
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(fn), ' is not a function')));
@@ -680,7 +695,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
         )),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     body.push(
@@ -691,7 +706,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
       )),
       ...reloadSlots(env),
       expr(assign(id(env.pc), lit(0))),
-      breakStmt,
+      armBreak(env),
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(fn), ' is not a function')));
@@ -740,7 +755,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
           b.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
         )),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(6)))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     body.push(
@@ -751,7 +766,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
       )),
       ...reloadSlots(env),
       expr(assign(id(env.pc), lit(0))),
-      breakStmt,
+      armBreak(env),
     );
     b.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     b.push(functionCheck(id(fn), stringPlus(id(ky), ' is not a function')));
@@ -843,7 +858,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
           [
             expr(assign(index(id(env.s), id(d)), id(ins))),
             expr(assign(id(env.pc), bin('+', id(env.pc), lit(advance)))),
-            breakStmt,
+            armBreak(env),
           ],
         ),
         decl(om, b.call('_gm', [prop(id(ow), 'ctor')])),
@@ -863,7 +878,7 @@ function emitCalls(add: (opcode: number, body: readonly JsStmt[]) => void, env: 
         )),
         ...reloadSlots(env),
         expr(assign(id(env.pc), lit(0))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     b.push(functionCheck(id(ct), stringPlus(id(ct), ' is not a constructor')));
@@ -1013,7 +1028,7 @@ function emitClassAdd(
           builder.call('_sa', [id(env.ctx), prop(id(m), 'id'), id(ca), prop(id(m), 'cells'), id(bt), prop(id(m), 'hm')]),
         )),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(5)))),
-        breakStmt,
+        armBreak(env),
       ]));
     }
     body.push(
@@ -1024,7 +1039,7 @@ function emitClassAdd(
       )),
       ...reloadSlots(env),
       expr(assign(id(env.pc), lit(0))),
-      breakStmt,
+      armBreak(env),
     );
     builder.push(ifStmt(bin('!==', id(m), un('void', lit(0))), body));
     builder.push(ifStmt(bin('!==', un('typeof', id(fn)), lit('function')), [
@@ -1072,7 +1087,7 @@ function emitClassAdd(
       [
         expr(assign(index(id(env.s), id(d)), id(env.tv))),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(4)))),
-        breakStmt,
+        armBreak(env),
       ],
     ));
     builder.declare(tm, builder.call('_gm', [prop(id(t), 'ctor')]));
@@ -1127,7 +1142,7 @@ function emitClassAdd(
       [
         expr(assign(index(id(env.s), id(d)), id(env.tv))),
         expr(assign(id(env.pc), bin('+', id(env.pc), lit(3)))),
-        breakStmt,
+        armBreak(env),
       ],
     ));
     builder.declare(tm, builder.call('_gm', [prop(id(t), 'ctor')]));

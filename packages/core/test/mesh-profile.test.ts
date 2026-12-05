@@ -137,6 +137,22 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/thermalPartition: true requires profile.engines/);
   });
 
+  it('bounds the adaptive engine pool per preset (V2-8b-3b)', () => {
+    expect(MESH_PROFILES.fast.maxEngines).toBe(1);
+    expect(MESH_PROFILES.balanced.maxEngines).toBe(4);
+    expect(MESH_PROFILES.hardened.maxEngines).toBe(6);
+    expect(resolveMeshProfile('hardened', { maxEngines: 16 }).maxEngines).toBe(16);
+    expect(() => resolveMeshProfile('hardened', { maxEngines: 17 })).toThrow(
+      /maxEngines must be an integer in 1\.\.16/,
+    );
+    expect(() => resolveMeshProfile('hardened', { maxEngines: 0 })).toThrow(
+      /maxEngines must be an integer in 1\.\.16/,
+    );
+    expect(() => resolveMeshProfile('balanced', { maxEngines: 6 })).toThrow(
+      /maxEngines is fixed at 4/,
+    );
+  });
+
   it('enables cold semantic superops only for hardened', () => {
     expect(MESH_PROFILES.fast.coldSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.coldSuperops).toBe(false);

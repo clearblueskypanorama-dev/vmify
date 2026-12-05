@@ -21,6 +21,8 @@ export interface GraphOptions {
   readonly roleBlindMixing?: boolean;
   /** Thermal mixed partition with seeded multi-hot engines (`V2-8b-3a`). */
   readonly thermalPartition?: boolean;
+  /** Engine pool size for thermal node assignment (`V2-8b-3b`). */
+  readonly engineCount?: number;
 }
 
 function fixedSlotsOf(fn: FunctionIR): Set<number> {
@@ -51,8 +53,10 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
       ? { thermal: true, seed }
       : { archetypes: true }),
     ...(options.nodeCount === undefined ? {} : { nodeCount: options.nodeCount }),
+    ...(options.engineCount === undefined ? {} : { engineCount: options.engineCount }),
   });
   const fixedSlots = fixedSlotsOf(fn);
+  const engineCount = Math.max(1, Math.floor(options.engineCount ?? 4));
   const localByBlock = new Map<number, { node: number; local: number }>();
   const nodes: RegionNode[] = [];
   for (let nodeId = 0; nodeId < plan.nodeCount; nodeId++) {
@@ -65,9 +69,9 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
     const archetypeEngine = plan.nodeArchetypes?.[nodeId] ?? 0;
     const engineVariant =
       plan.nodeEngines?.[nodeId] ??
-      (options.roleBlindMixing === true && !isHot
-        ? 1 + (deriveSubSeed(seed, `role:${String(fn.id)}:${String(nodeId)}`) % 3)
-        : archetypeEngine);
+      (options.roleBlindMixing === true && !isHot && engineCount > 1
+        ? 1 + (deriveSubSeed(seed, `role:${String(fn.id)}:${String(nodeId)}`) % (engineCount - 1))
+        : archetypeEngine % engineCount);
     nodes.push({
       id: nodeId,
       archetype: archetypeName(archetypeEngine),
@@ -130,6 +134,52 @@ function partitionFunction(fn: FunctionIR, options: GraphOptions): MeshFunctionG
   };
 }
 
+/**
+ * `CALL_DIRECT` affinity (`V2-8b-3b`).
+ *
+ * A function entry node that is called from a hot node prefers the caller's
+ * engine so the callee runs inside the same `_d<engine>` slice. Hot entry
+ * nodes keep their dedicated engine to preserve multi-hot separation.
+ */
+function applyCallAffinity(
+  module: ModuleIR,
+  functions: readonly MeshFunctionGraph[],
+  engineCount: number,
+): readonly MeshFunctionGraph[] {
+  if (engineCount <= 1) return functions;
+  const indexById = new Map<number, number>();
+  module.functions.forEach((fn, index) => indexById.set(fn.id, index));
+  const pinned = new Set<string>();
+  const updates = new Map<string, number>();
+  for (let index = 0; index < functions.length; index++) {
+    const graph = functions[index]!;
+    for (const node of graph.nodes) {
+      if (!node.isHot) continue;
+      for (const block of node.blocks) {
+        for (const op of block.ops) {
+          if (op.op !== 'CALL_DIRECT') continue;
+          const targetIndex = indexById.get(op.fnId);
+          if (targetIndex === undefined || targetIndex === index) continue;
+          const entry = functions[targetIndex]!.nodes[0];
+          if (entry === undefined || entry.isHot) continue;
+          const key = `${String(functions[targetIndex]!.fnId)}:${String(entry.id)}`;
+          if (pinned.has(key)) continue;
+          pinned.add(key);
+          updates.set(key, node.engineVariant);
+        }
+      }
+    }
+  }
+  if (updates.size === 0) return functions;
+  return functions.map((graph) => ({
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const engine = updates.get(`${String(graph.fnId)}:${String(node.id)}`);
+      return engine === undefined ? node : { ...node, engineVariant: engine };
+    }),
+  }));
+}
+
 /** Partitions every function and records the pre-assembly routing graph. */
 export function partitionModule(module: ModuleIR, options: GraphOptions = {}): MeshModuleGraph {
   const issues = validateIrModule(module);
@@ -143,9 +193,14 @@ export function partitionModule(module: ModuleIR, options: GraphOptions = {}): M
       `IR validation failed: ${first.code} in function ${String(first.fnId)} ${where} (${first.message})`,
     );
   }
+  const functions = module.functions.map((fn) => partitionFunction(fn, options));
+  const engineCount = Math.max(1, Math.floor(options.engineCount ?? 4));
   return {
     constants: module.constants,
-    functions: module.functions.map((fn) => partitionFunction(fn, options)),
+    functions:
+      options.thermalPartition === true
+        ? applyCallAffinity(module, functions, engineCount)
+        : functions,
     entries: module.entries ?? [{ key: 'entry', fnId: 0 }],
     metadata: new Map<string, unknown>([
       ['sourceType', module.sourceType],

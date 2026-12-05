@@ -3,6 +3,7 @@ import type { ModuleIR } from '../ir/types.js';
 import { buildEngineMaps } from '../isa/maps.js';
 import { remapProgramOpcodes } from '../isa/remap.js';
 import { resolveMeshProfile, type MeshProfile } from '../mesh/profile.js';
+import { resolveEngineCount } from '../mesh/engines.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import {
   DEFAULT_MAX_CALL_DEPTH,
@@ -59,6 +60,10 @@ export interface CompiledPresetModule {
   readonly chaosPlans: ReadonlyMap<number, unknown>;
   readonly recipe: PipelineRecipe;
   readonly hooks: readonly RuntimeHooks[];
+  /** Engines that own a hot node (`V2-8b-3b`); empty for frozen presets. */
+  readonly hotEngines?: readonly number[];
+  /** Engine pool size actually used (`V2-8b-3b`). */
+  readonly engineCount?: number;
 }
 
 export interface CompiledPresetBundle extends CompiledPresetModule {
@@ -113,9 +118,17 @@ export function compilePresetModule(
       seed,
       profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
     );
+  const engineCount = resolveEngineCount(module, {
+    engines: profile.engines,
+    thermal: profile.thermalPartition,
+    maxEngines: profile.maxEngines,
+    seed,
+    nodeCount,
+  });
   const compiled = runRegisterPipeline(module, recipe, {
     seed,
     nodeCount,
+    engineCount,
     slotPermutation: recipe.slotPermutation && profile.pi,
     engines: recipe.engines && profile.engines,
     roleBlindMixing: profile.roleBlindMixing,
@@ -144,6 +157,8 @@ export function compilePresetModule(
     chaosPlans,
     recipe,
     hooks: compiled.hooks,
+    hotEngines: compiled.hotEngines,
+    engineCount,
   };
 }
 
@@ -158,12 +173,14 @@ export function emitPresetProgram(
   const analysis = profile.isaPermutation ? analyzeProgram(program) : undefined;
   const maps = profile.isaPermutation
     ? buildEngineMaps(seed, {
+        engineCount: compiled.engineCount ?? profile.maxEngines,
         operandPermutation: profile.operandPermutation,
         mergedHandlers: profile.mergedHandlers,
       })
     : undefined;
   const physical = maps === undefined ? program : remapProgramOpcodes(program, maps);
   const sealed = profile.seal ? sealProgramNodes(physical) : physical;
+  const hotEngines = compiled.hotEngines ?? [];
   const packed =
     packaging === 'packed'
       ? packProgram(sealed, {
@@ -180,6 +197,9 @@ export function emitPresetProgram(
     ...(profile.dispatcherTopology === 'polymorphic'
       ? { dispatcherTopology: 'polymorphic' as const }
       : {}),
+    ...(hotEngines.length === 0
+      ? {}
+      : { nodeSlices: true, hotEngines }),
     ...(options.envBridge === true ? { envBridge: true } : {}),
     ...(options.hooks === undefined || options.hooks.length === 0
       ? {}

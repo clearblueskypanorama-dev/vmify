@@ -1,11 +1,8 @@
 import { deriveSubSeed } from '../../mutation/seed.js';
 import { createSeededPrng } from '../../mutation/prng.js';
-import { base64Encode } from '../../pack/base64.js';
 import {
   buildBlindedStringTable,
   createStringPalette,
-  maskedPaletteStringBytes,
-  maskedStringBytes,
   type StringBlindingMode,
 } from '../../pack/blind.js';
 import type { PackedProgram } from '../../pack/index.js';
@@ -39,7 +36,6 @@ import type {
 import { collectUsedOpcodes } from '../../runtime/used.js';
 import {
   buildArgsHelpers,
-  buildBlindHelper,
   buildClassHelpers,
   buildClosureHelpers,
   buildConstRecordHelper,
@@ -74,10 +70,11 @@ import {
   buildFrameEnter,
 } from '../../pipeline/lifecycle.js';
 import {
+  composeConstEmit,
   composeInt32Binary,
   composeReadConst,
 } from '../../pipeline/runner.js';
-import type { RuntimeHooks } from '../../pipeline/types.js';
+import type { ConstEmitter, RuntimeHooks } from '../../pipeline/types.js';
 import { buildNativeArmMap, buildNativeSuperopArms, type NativeArmEnvironment } from './arms.js';
 import { wrapInt32Mba, type Int32Op, type MbaOptions } from './mba.js';
 import { buildMergedArm, selectMergeGroups } from './merge.js';
@@ -300,8 +297,6 @@ function fallbackEngineSets(
   return sets;
 }
 
-type ConstEmitter = (value: unknown) => JsExpr;
-
 function nodeExpr(
   node: VmNodeCode,
   emitConst: ConstEmitter,
@@ -447,6 +442,15 @@ export function emitRegisterRuntime(
   if (perCall !== undefined && options.stringBlinding === undefined) {
     throw new RangeError('emitRegisterRuntime requires stringBlinding for perCall');
   }
+  const perCallPalette =
+    perCall === undefined
+      ? undefined
+      : options.palette ??
+        (options.packed === undefined &&
+        options.zeroIntrinsicCore === true &&
+        options.stringBlinding !== undefined
+          ? createStringPalette(buildBlindedStringTable(program, seed).keys()).chars
+          : undefined);
   const omitDigest = options.tamper === 'degrade';
   const recordConst = options.palette !== undefined;
   const overlayRecords = recordConst && perCall === undefined;
@@ -467,20 +471,6 @@ export function emitRegisterRuntime(
   const sr = fresh();
   const ra = fresh();
   const sa = fresh();
-  const blinded =
-    options.packed === undefined && options.stringBlinding !== undefined
-      ? (() => {
-          const table = buildBlindedStringTable(program, seed);
-          return {
-            table,
-            mode: options.stringBlinding!,
-            palette:
-              options.zeroIntrinsicCore === true
-                ? createStringPalette(table.keys())
-                : undefined,
-          };
-        })()
-      : undefined;
 
   const keyChainGroup =
     features.hasRolling || omitDigest
@@ -504,23 +494,6 @@ export function emitRegisterRuntime(
     : undefined;
 
   const helperGroups: EmittedHelperGroup[] = [
-    ...(blinded === undefined || blinded.table.size === 0
-      ? []
-      : [
-          helperGroupFrom(
-            'blind',
-            'pre-table',
-            ['_bs'],
-            (ctx) =>
-              buildBlindHelper(
-                ctx,
-                blinded.mode,
-                perCall !== undefined,
-                blinded.palette?.chars,
-                recordConst,
-              ),
-          ),
-        ]),
     helperGroupFrom('tdz', 'runtime', ['_T'], withFresh((buildFresh) =>
       buildTdzHelper(buildFresh, options.zeroIntrinsicCore === true),
     )),
@@ -587,7 +560,7 @@ export function emitRegisterRuntime(
             'runtime',
             ['_EK', '_PS', '_EP', '_km', '_rv', '_ck', '_xl'],
             (ctx) =>
-              buildPerCallHelper(ctx, perCall, options.palette ?? blinded?.palette?.chars),
+              buildPerCallHelper(ctx, perCall, perCallPalette),
           ),
         ]),
     ...(keyChainGroup === undefined ? [] : [keyChainGroup]),
@@ -646,8 +619,8 @@ export function emitRegisterRuntime(
       exportOwner.set(name, group.def);
     }
   }
-  const blindGroup = helperGroups.find((group) => group.def.id === 'blind');
-  if (blindGroup !== undefined) buildContext.useHelperGroup(blindGroup.def);
+  const runtimeStart = { literal: options.packed === undefined };
+  for (const hook of hooks) hook.onRuntimeStart?.(buildContext, runtimeStart);
   // Helpers are built on first reference, so unused groups never reach the
   // bundle and their symbols never shift the arena.
   const helper = (name: string): JsExpr => {
@@ -915,22 +888,7 @@ export function emitRegisterRuntime(
   const enterCc = fresh();
   const enterFrame = fresh();
 
-  const emitConst: ConstEmitter = (value) => {
-    if (blinded !== undefined && typeof value === 'string') {
-      const entry = blinded.table.get(value);
-      if (entry !== undefined) {
-        const masked =
-          blinded.palette === undefined
-            ? maskedStringBytes(value, entry.maskSeed, blinded.mode)
-            : maskedPaletteStringBytes(value, entry.maskSeed, blinded.palette);
-        return call(helper('_bs'), [
-          lit(base64Encode(masked)),
-          lit(entry.maskSeed),
-        ]);
-      }
-    }
-    return constExpr(value);
-  };
+  const emitConst = composeConstEmit(hooks, constExpr);
   const functionTable = options.packed === undefined
     ? program.functions.map((entry) => functionExpr(entry, emitConst, omitDigest))
     : [];

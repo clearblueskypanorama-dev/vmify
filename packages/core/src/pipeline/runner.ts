@@ -4,6 +4,7 @@ import type { EmitInt32Binary, ReadConst, RuntimeBuildContext } from '../js-ast/
 import type {
   BundleArtifact,
   CompileContext,
+  ConstEmitter,
   FeaturePlugin,
   RuntimeHooks,
 } from './types.js';
@@ -175,6 +176,21 @@ export function runPipeline(
     artifact: transformedArtifact,
     hooks: collectRuntimeHooks(order, options, transformedArtifact),
   };
+}
+
+/**
+ * Composes literal constant emitters. Each hook receives the previous chain, so
+ * hooks listed later sit outermost (`V2-8f`).
+ */
+export function composeConstEmit(
+  hooks: readonly RuntimeHooks[],
+  base: ConstEmitter,
+): ConstEmitter {
+  let current = base;
+  for (const hook of hooks) {
+    if (hook.wrapConstEmit !== undefined) current = hook.wrapConstEmit(current);
+  }
+  return current;
 }
 
 /**

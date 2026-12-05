@@ -22,6 +22,7 @@ export interface PresetProgram {
   readonly profile: MeshProfile;
   readonly chaosPlans: ReadonlyMap<number, unknown>;
   readonly recipe: pipeline.PipelineRecipe;
+  readonly hooks?: readonly pipeline.RuntimeHooks[];
   readonly hotEngines?: readonly number[];
   readonly engineCount?: number;
 }
@@ -86,6 +87,7 @@ export function compilePresetProgram(
     profile: compiled.profile,
     chaosPlans: compiled.chaosPlans,
     recipe: compiled.recipe,
+    hooks: compiled.hooks,
     hotEngines: compiled.hotEngines,
     engineCount: compiled.engineCount,
   };
@@ -96,13 +98,11 @@ export function emitPresetBundle(
   seed: number,
   options: PresetBundleOptions = {},
 ): string {
-  return pipeline.emitPresetProgram(
-    { ...built, hooks: [] },
-    {
-      seed,
-      ...(options.runtimeFnName === undefined ? {} : { runtimeFnName: options.runtimeFnName }),
-      ...(options.packaging === undefined ? {} : { packaging: options.packaging }),
-      ...(options.counters === true ? { counters: true } : {}),
-    },
-  );
+  return pipeline.emitPresetProgram(built, {
+    seed,
+    ...(options.runtimeFnName === undefined ? {} : { runtimeFnName: options.runtimeFnName }),
+    ...(options.packaging === undefined ? {} : { packaging: options.packaging }),
+    ...(options.counters === true ? { counters: true } : {}),
+    ...(built.hooks === undefined || built.hooks.length === 0 ? {} : { hooks: built.hooks }),
+  });
 }

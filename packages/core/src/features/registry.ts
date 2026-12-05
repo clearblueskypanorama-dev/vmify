@@ -24,7 +24,15 @@ export function builtinFeaturePlugins(
 ): readonly PipelinePlugin[] {
   const plugins: PipelinePlugin[] = [];
   if (profile.keyBlinding) {
-    plugins.push(keyBlindingPlugin({ mode: profile.keyBlindingMode, seed }));
+    plugins.push(
+      keyBlindingPlugin({
+        mode: profile.keyBlindingMode,
+        seed,
+        perCall: profile.perCallDecode,
+        recordConst: profile.constRecord,
+        zeroIntrinsicCore: profile.zeroIntrinsicCore,
+      }),
+    );
   }
   if (profile.perCallDecode) {
     plugins.push(perCallLutPlugin({ mode: profile.keyBlindingMode, seed }));

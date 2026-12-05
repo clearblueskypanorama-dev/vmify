@@ -1,8 +1,10 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { lowerProgram } from '../src/ir/lower.js';
 import { deriveSubSeed } from '../src/mutation/seed.js';
+import type { BundleArtifact } from '../src/pipeline/types.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import { runRegisterPipeline } from '../src/pipeline/register.js';
 import { sealProgramNodes } from '../src/runtime/pool.js';
@@ -63,12 +65,27 @@ function compile(code: string, nodeCount = 1): VmProgram {
 }
 
 function emit(program: VmProgram, mergedHandlers: boolean): EmittedRunner {
+  const options = {
+    mode: POLICY.mode,
+    seed: 1,
+    perCall: true,
+    recordConst: false,
+    zeroIntrinsicCore: false,
+  };
+  const artifact: BundleArtifact = {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  };
+  const keyBlinding = keyBlindingPlugin(options).createRuntimeHooks!(options, artifact);
   const code = emitRegisterRuntime(program, {
     runtimeFnName: '__v2_hotfix_run',
     seed: 1,
     stringBlinding: POLICY.mode,
     perCall: POLICY,
     mergedHandlers,
+    hooks: [keyBlinding],
   });
   const factory = new Function(`${code}\nreturn __v2_hotfix_run;`) as () => EmittedRunner;
   return factory();

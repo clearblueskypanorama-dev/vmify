@@ -31,6 +31,12 @@ export interface NodeSwitchSymbols {
 /** Emits one constant from the literal function table (`V2-8f`). */
 export type ConstEmitter = (value: unknown) => JsExpr;
 
+/** Emitter shape passed to runtime-start hooks (`V2-8f`). */
+export interface RuntimeStartInfo {
+  /** True when the emitter builds a literal function table (no packed payload). */
+  readonly literal: boolean;
+}
+
 /** Symbols available while the frame factory resolves a new frame (`V2-8f`). */
 export interface FrameInitSymbols {
   readonly fn: SymId;
@@ -126,6 +132,8 @@ export interface RuntimeHooks {
   ) => JsExpr;
   /** Wrap literal constant emission before the function table is built (`V2-8f`). */
   wrapConstEmit?(next: ConstEmitter): ConstEmitter;
+  /** Register helpers before the frame factory and function table are built (`V2-8f`). */
+  onRuntimeStart?(ctx: RuntimeBuildContext, info: RuntimeStartInfo): void;
   /** Validate a freshly resolved function entry before its frame is built (`V2-8f`). */
   onFrameValidate?(syms: FrameInitSymbols, ctx: RuntimeBuildContext): readonly JsStmt[];
   /** Resolve the initial node code for a sealed node pool (`V2-8f`). */

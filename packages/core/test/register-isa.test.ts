@@ -2,6 +2,7 @@ import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
 import { validateRegisterProgram } from '../src/arch/register/validator.js';
+import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { analyzeProgram } from '../src/runtime/analysis.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
@@ -9,6 +10,7 @@ import { lowerProgram } from '../src/ir/lower.js';
 import { runOracle } from '../src/ir/oracle.js';
 import type { ModuleIR } from '../src/ir/types.js';
 import { packProgram } from '../src/pack/index.js';
+import type { BundleArtifact } from '../src/pipeline/types.js';
 import { dynamicSuperopsPlugin, runRegisterPipeline } from '../src/pipeline/register.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 
@@ -160,12 +162,27 @@ describe('register ISA permutation and packed codec (V2-4c)', () => {
 
   it('decodes literal key-blinded strings without exposing plaintext', async () => {
     const { module, physical, analysis, maps } = compile(CORPUS[2]!.code);
+    const options = {
+      mode: 'wtf8' as const,
+      seed: SEED,
+      perCall: false,
+      recordConst: false,
+      zeroIntrinsicCore: false,
+    };
+    const artifact: BundleArtifact = {
+      nodes: [],
+      superops: physical.superops ?? [],
+      metadata: new Map(),
+      program: physical,
+    };
+    const keyBlinding = keyBlindingPlugin(options).createRuntimeHooks!(options, artifact);
     const source = emitRegisterRuntime(physical, {
       runtimeFnName: '__run',
       analysis,
       maps,
       seed: SEED,
       stringBlinding: 'wtf8',
+      hooks: [keyBlinding],
     });
     expect(source).not.toContain('vmify-secret-');
 

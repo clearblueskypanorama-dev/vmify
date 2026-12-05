@@ -1,6 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import { emitRegisterRuntime } from '../src/arch/register/emitter.js';
+import { keyBlindingPlugin } from '../src/features/key-blinding/index.js';
 import { buildEngineMaps } from '../src/isa/maps.js';
 import { remapProgramOpcodes } from '../src/isa/remap.js';
 import { lowerProgram } from '../src/ir/lower.js';
@@ -9,6 +10,7 @@ import { deriveSubSeed } from '../src/mutation/seed.js';
 import { buildBlindedStringTable, createStringPalette } from '../src/pack/blind.js';
 import { packProgram, unpackProgram } from '../src/pack/index.js';
 import { compilePresetModule } from '../src/pipeline/compile.js';
+import type { BundleArtifact } from '../src/pipeline/types.js';
 import { analyzeProgram } from '../src/runtime/analysis.js';
 import { computeNodeKeys } from '../src/runtime/integrity.js';
 import { applyPoisoning } from '../src/runtime/poisoning.js';
@@ -61,6 +63,20 @@ function emit(
   palette: string,
   tamper: 'degrade' | 'passive' | 'trap',
 ): string {
+  const options = {
+    mode: 'utf16' as const,
+    seed: SEED,
+    perCall: false,
+    recordConst: true,
+    zeroIntrinsicCore: true,
+  };
+  const artifact: BundleArtifact = {
+    nodes: [],
+    superops: program.superops ?? [],
+    metadata: new Map(),
+    program,
+  };
+  const keyBlinding = keyBlindingPlugin(options).createRuntimeHooks!(options, artifact);
   return emitRegisterRuntime(program, {
     runtimeFnName: '__run',
     seed: SEED,
@@ -72,6 +88,7 @@ function emit(
     stringBlinding: 'utf16',
     palette,
     maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES,
+    hooks: [keyBlinding],
     ...(profile.handlerMba ? { handlerMba: true } : {}),
     ...(profile.mergedHandlers ? { mergedHandlers: true } : {}),
     tamper,

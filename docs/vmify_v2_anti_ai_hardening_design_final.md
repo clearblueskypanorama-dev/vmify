@@ -1,7 +1,7 @@
 # vmify v2 Anti-AI Hardening 설계 정본 (Final)
 
 * **작성일**: 2026-12-05
-* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1` 완료 상태 (HEAD `342541e`)
+* **기준 코드베이스**: `vmify` v2, `V2-8b-3b` 완료 + `V2-8c c-1`·`c-2` 완료 상태 (HEAD `54cd912`)
 * **문서 성격**: `docs/vmify_v2_anti_ai_hardening_architecture_handoff*.md`와 `docs/vmify_v2_stabilization_v2_8_architecture_handoff.md`에서 논의된 내용 중 **최종 확정된 설계만** 모은 단일 정본. 충돌하는 과거 문구는 이 문서를 우선한다.
 * **범위**: `V2-8a` 완료 기록, `V2-8b`~`V2-8g`, `V2-9` 예약. 구현 상태는 각 절의 **Status**로 구분한다.
 
@@ -18,7 +18,7 @@
 | `V2-8b-2` | 콜드 의미론적 슈퍼오퍼 `136..143` | 완료 `8a1ea2f` |
 | `V2-8b-3a` | 온도 기반 파티셔닝 + 다중 핫 엔진 + 카모플라주 스필오버 | 완료 `e7409ed` |
 | `V2-8b-3b` | `_d0.._d{N-1}` 노드 슬라이스 디스패처 + 적응형 엔진 풀 | 완료 `677754a` |
-| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | 설계 확정, c-1 완료 |
+| `V2-8c` | 비분리형 카오스 2-레인 + Rolling Fetch + Silent Poisoning | c-1·c-2 완료 |
 | `V2-8d` | 도메인 인코딩 핫 루프 (Load-Bearing Canopy) | 설계 확정, 미구현 |
 | `V2-8e` | 2계층 상태 가역형 파이버 디코이 | 설계 확정, 미구현 |
 | `V2-8f` | `features/*` 수직 플러그인화 | 예약 |
@@ -325,8 +325,8 @@ f.dk     = (H_full_live ^ fn.rk) >>> 0
 
 * `mf`는 `f.dk = (H_full_live ^ fn.rk) >>> 0`로 초기화한다.
 * 무변조 시 `f.dk = R_0`이므로 node 0 fetch 마스크와 `CHAOS_JUMP` 복귀 타깃이 일치한다.
-* `CHAOS_JUMP` outKey32는 타깃 node의 `R_k`로 수렴한다.
-* hot 노드는 평문 opcode를 유지하고 `f.dk`는 다음 `CHAOS_JUMP`의 `s0` 입력으로만 쓴다.
+* `CHAOS_JUMP` outKey32는 타깃 node의 `R_k`로 수렴한다. c-2 구현은 `outKey32 = outRoute32 ^ kt`, `kt = R_target ^ targetRoute`를 사용하고, 중간 hop은 `key = 0`으로 고정한다.
+* hot 노드는 평문 opcode를 유지하고 `f.dk`는 다음 `CHAOS_JUMP`의 `s0` 입력으로만 쓴다. c-2는 그래프의 `isHot` 노드를 롤링에서 제외한다.
 * cold 노드는 `fetchMask(dk, pc)`로 opcode 워드를 디코드한다.
 
 ```text
@@ -792,14 +792,20 @@ const _im = (a, b) => {
 - [x] `runtime/codec/unpack.ts` packed palette/constRecord, `pack/serialize.ts` tag 10, `mesh/profile.ts` `constRecord` 게이트
 - [x] `pack`/`wire-vector`/`chaos-wire`/`mesh-profile`/`zero-intrinsic`/size-gate 검증, fast/balanced literal 동결
 
-**c-2/c-3 (남음)**
+**c-2 (완료)**
 
-- [ ] `mesh/chaos.ts` 2-레인 `(outRoute32, outKey32)`
-- [ ] `isa/remap.ts` rolling mask
-- [ ] `runtime/pool.ts` `K` 캐시/`H` 공유 모듈
-- [ ] `arch/register/emitter.ts` `fn.rk`/`fn.eh`/`dk_0`/`perCall` 결합
-- [ ] `isa/validate.ts` rolling 불변식
-- [ ] `silent-poison.test.ts`, `entangled-canopy.test.ts`, anti-hook
+- [x] `mesh/chaos.ts` 2-레인 `(outRoute32, outKey32)`, 마지막 hop `key = R_target ^ targetRoute`
+- [x] `isa/remap.ts` Rolling Fetch 마스크, `mesh/rolling.ts` 적격성·`rootKey`·`validateRollingProgram`
+- [x] `arch/register/emitter.ts` `fn.rk`/`f.dk`/`r` 프레임 상태와 마스크 디스패치
+- [x] `pack/serialize.ts`/`unpack.ts` `FLAG_ROOT_KEY`·`NODE_FLAG_ROLLING`·hop key, frozen 프리셋은 lean 경로 유지
+- [x] `runtime/codec/chaos.ts` 2-레인 `_$ch`, `_im`·수동 슬롯 복사(하드닝 경로)
+- [x] `entangled-canopy.test.ts`, `chaos-engine` 키 레인, `pack`/`mesh-profile`/`zero-intrinsic`/bench 게이트
+
+**c-3 (남음)**
+
+- [ ] `mesh/chaos.ts` 외 `runtime/pool.ts` `K` 캐시/`H` 공유 모듈
+- [ ] `arch/register/emitter.ts` `fn.rk`를 `R_0 ^ H_full`로 교체, `fn.eh`/`degrade` 기본
+- [ ] `isa/validate.ts`/`silent-poison.test.ts`/anti-hook 최종
 
 ### d
 

@@ -52,6 +52,8 @@ export interface UnpackOptions {
   readonly perCall?: boolean;
   /** Pure-JS byte/float decoding for the security core (`V2-8a`). */
   readonly zeroIntrinsicCore?: boolean;
+  /** Capture `BigInt`/`RegExp` once at boot (`V2-8a` Tier B). */
+  readonly captureIntrinsics?: boolean;
 }
 
 const { id, lit, bin, un, cond, call, prop, index, array, object, assign, ret, throwStmt, ifStmt, whileStmt, forRange, forInf, newExpr } = js;
@@ -100,6 +102,14 @@ export function unpackHelper(
 
       const b64 = ctx.useHelper(HELPER_B64_DECODE);
       const xor = ctx.useHelper(HELPER_XOR_STREAM);
+      const bigintRef: JsExpr =
+        zero && options.captureIntrinsics === true
+          ? { kind: 'id', sym: ctx.captureIntrinsic(['BigInt']) }
+          : global('BigInt');
+      const regexpRef: JsExpr =
+        zero && options.captureIntrinsics === true
+          ? { kind: 'id', sym: ctx.captureIntrinsic(['RegExp']) }
+          : global('RegExp');
       const stringDecode =
         options.stringBlinding === undefined
           ? undefined
@@ -312,10 +322,10 @@ export function unpackHelper(
             stmts: perCall ? readBlindedPerCall(a, rvSym) : readBlinded(a, rvSym, decode),
           });
         }
-        entries.push({ tag: TAG_BIGINT, stmts: [push(a, call(global('BigInt'), [call(id(rsSym))]))] });
+        entries.push({ tag: TAG_BIGINT, stmts: [push(a, call(bigintRef, [call(id(rsSym))]))] });
 
         let chain: JsStmt[] = [
-          push(a, newExpr(global('RegExp'), [call(id(rsSym)), call(id(rsSym))])),
+          push(a, newExpr(regexpRef, [call(id(rsSym)), call(id(rsSym))])),
         ];
         for (let index = entries.length - 1; index >= 0; index--) {
           const entry = entries[index]!;

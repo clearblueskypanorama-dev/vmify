@@ -1318,17 +1318,22 @@ export function buildBlindHelper(
   ctx: RuntimeBuildContext,
   mode: StringBlindingMode,
   perCall = false,
+  palette?: string,
 ): RuntimeHelperBuild {
   const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const usePalette = ctx.zeroIntrinsicCore && palette !== undefined;
   const bs = fresh('bs');
   const s = fresh('s');
   const ms = fresh('ms');
   const b = fresh('b');
   const decodeBase64 = ctx.useHelper(HELPER_B64_DECODE);
   const xorStream = ctx.useHelper(HELPER_XOR_STREAM);
-  const decodeString = ctx.useHelper(
-    mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
-  );
+  const decodeString = usePalette
+    ? undefined
+    : ctx.useHelper(mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE);
+  const text = fresh('o');
+  const at = fresh('i');
+  const A = usePalette ? fresh('A') : undefined;
   const body: JsStmt[] = [
     decl(b, call(id(decodeBase64), [id(s)])),
   ];
@@ -1341,10 +1346,36 @@ export function buildBlindHelper(
     ])));
   } else {
     body.push(expr(call(id(xorStream), [id(b), id(ms), lit(0x6d2b79f5)])));
-    body.push(ret(call(id(decodeString), [id(b)])));
+    if (usePalette) {
+      body.push(
+        decl(text, lit(''), 'let'),
+        forRange(
+          at,
+          lit(0),
+          bin('<', bin('+', id(at), lit(1)), prop(id(b), 'length')),
+          assign(id(at), lit(2), '+='),
+          [
+            assignStmt(
+              id(text),
+              index(id(A!), bin('|', index(id(b), id(at)), bin('<<', index(id(b), bin('+', id(at), lit(1))), lit(8)))),
+              '+=',
+            ),
+          ],
+        ),
+        ret(id(text)),
+      );
+    } else {
+      body.push(ret(call(id(decodeString!), [id(b)])));
+    }
   }
 
-  return { symbols: { _bs: bs }, stmts: [decl(bs, fn([s, ms], body))] };
+  return {
+    symbols: { _bs: bs },
+    stmts: [
+      ...(usePalette ? [decl(A!, lit(palette!))] : []),
+      decl(bs, fn([s, ms], body)),
+    ],
+  };
 }
 
 /**
@@ -1355,8 +1386,10 @@ export function buildBlindHelper(
 export function buildPerCallHelper(
   ctx: RuntimeBuildContext,
   policy: PerCallPolicy,
+  palette?: string,
 ): RuntimeHelperBuild {
   const fresh = (hint?: string): SymId => ctx.freshSym(hint);
+  const usePalette = ctx.zeroIntrinsicCore && palette !== undefined;
   const mx = ctx.useHelper(HELPER_FNV1A_MIX);
   const EK = fresh('EK');
   const PS = fresh('PS');
@@ -1386,13 +1419,34 @@ export function buildPerCallHelper(
   const bytes = fresh('rb');
   const rvV = fresh('r');
   const xorStream = ctx.useHelper(HELPER_XOR_STREAM);
-  const decodeString = ctx.useHelper(
-    policy.mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
-  );
+  const decodeString = usePalette
+    ? undefined
+    : ctx.useHelper(policy.mode === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE);
+  const PL = usePalette ? fresh('A') : undefined;
+  const text = usePalette ? fresh('o') : undefined;
+  const at = usePalette ? fresh('i') : undefined;
   const rvBody: JsStmt[] = [
     decl(bytes, newExpr(global('Uint8Array'), [prop(id(rvV), 'b')])),
     expr(call(id(xorStream), [id(bytes), prop(id(rvV), 'm'), lit(0x6d2b79f5)])),
-    ret(call(id(decodeString), [id(bytes)])),
+    ...(usePalette
+      ? [
+          decl(text!, lit(''), 'let'),
+          forRange(
+            at!,
+            lit(0),
+            bin('<', bin('+', id(at!), lit(1)), prop(id(bytes), 'length')),
+            assign(id(at!), lit(2), '+='),
+            [
+              assignStmt(
+                id(text!),
+                index(id(PL!), bin('|', index(id(bytes), id(at!)), bin('<<', index(id(bytes), bin('+', id(at!), lit(1))), lit(8)))),
+                '+=',
+              ),
+            ],
+          ),
+          ret(id(text!)),
+        ]
+      : [ret(call(id(decodeString!), [id(bytes)]))]),
   ];
 
   const ckF = fresh('f');
@@ -1501,6 +1555,7 @@ export function buildPerCallHelper(
       _xl: xl,
     },
     stmts: [
+      ...(usePalette ? [decl(PL!, lit(palette!))] : []),
       decl(EK, lit(policy.epochKey >>> 0)),
       decl(PS, object([
         { key: 'calls', value: lit(0) },

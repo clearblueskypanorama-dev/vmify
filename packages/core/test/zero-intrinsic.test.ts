@@ -52,6 +52,29 @@ describe('0-intrinsic security core (V2-8a)', () => {
         expect(runFull(out.code)).toBe(value);
       }
     }
+    const unicode = 'Ű\uD800x';
+    const out = obfuscate(
+      `globalThis.__zero_intrinsic_out = ${JSON.stringify(unicode)};`,
+      { preset: 'hardened', mode: 'full', seed: 5, packaging: 'literal' },
+    );
+    expect(runFull(out.code)).toBe(unicode);
+  });
+
+  it('restores palette strings without String.fromCharCode', () => {
+    const out = obfuscate(
+      `globalThis.__zero_intrinsic_out = "Error" + " Ű";`,
+      { preset: 'hardened', mode: 'full', seed: 5, packaging: 'literal' },
+    );
+    expect(out.code).not.toContain('fromCharCode');
+    const original = String.fromCharCode;
+    try {
+      String.fromCharCode = (() => {
+        throw new Error('fromCharCode hooked');
+      }) as typeof String.fromCharCode;
+      expect(runFull(out.code)).toBe('Error Ű');
+    } finally {
+      String.fromCharCode = original;
+    }
   });
 
   it('drops hookable built-ins from the hardened security core', () => {
@@ -61,11 +84,32 @@ describe('0-intrinsic security core (V2-8a)', () => {
         { preset: 'hardened', mode: 'full', seed: 5, packaging },
       );
       expect(out.code).not.toContain('charCodeAt');
+      if (packaging === 'literal') expect(out.code).not.toContain('fromCharCode');
       expect(out.code).not.toContain('DataView');
       expect(out.code).not.toContain('getFloat64');
       expect(out.code).not.toContain('Object.defineProperties');
       expect(out.code).not.toMatch(/\bMap\b/);
     }
+  });
+
+  it('decodes per-call strings through the palette', () => {
+    const out = obfuscate(
+      `
+      let text = "";
+      const parts = ["ab", "cd", "ef"];
+      for (let i = 0; i < parts.length; i++) text += parts[i];
+      globalThis.__zero_intrinsic_out = text;
+      `,
+      {
+        preset: 'hardened',
+        mode: 'full',
+        seed: 5,
+        packaging: 'literal',
+        profile: { perCallDecode: true },
+      },
+    );
+    expect(out.code).not.toContain('fromCharCode');
+    expect(runFull(out.code)).toBe('abcdef');
   });
 
   it('keeps the pair-array env bridge live in hardened selective output', async () => {

@@ -47,6 +47,51 @@ export function maskedStringBytes(
   return xorStream(encodeStringBytes(value, mode), maskSeed);
 }
 
+/**
+ * UTF-16 code-unit palette (`V2-8a`). Blinded constants are stored as indices
+ * into one string literal, so the security core restores text with `A[idx]`
+ * instead of calling `String.fromCharCode`.
+ */
+export interface StringPalette {
+  readonly chars: string;
+  encode(value: string): Uint8Array;
+}
+
+export function createStringPalette(values: Iterable<string>): StringPalette {
+  const units = new Set<number>();
+  for (const value of values) {
+    for (let index = 0; index < value.length; index++) units.add(value.charCodeAt(index));
+  }
+  const sorted = [...units].sort((left, right) => left - right);
+  const lookup = new Map<number, number>();
+  let chars = '';
+  for (let index = 0; index < sorted.length; index++) {
+    const unit = sorted[index]!;
+    lookup.set(unit, index);
+    chars += String.fromCharCode(unit);
+  }
+  return {
+    chars,
+    encode(value: string): Uint8Array {
+      const bytes = new Uint8Array(value.length * 2);
+      for (let position = 0; position < value.length; position++) {
+        const index = lookup.get(value.charCodeAt(position))!;
+        bytes[position * 2] = index & 0xff;
+        bytes[position * 2 + 1] = index >>> 8;
+      }
+      return bytes;
+    },
+  };
+}
+
+export function maskedPaletteStringBytes(
+  value: string,
+  maskSeed: number,
+  palette: StringPalette,
+): Uint8Array {
+  return xorStream(palette.encode(value), maskSeed);
+}
+
 export function encodeStringBytes(value: string, mode: StringBlindingMode): Uint8Array {
   if (mode === 'utf16') {
     const bytes = new Uint8Array(value.length * 2);

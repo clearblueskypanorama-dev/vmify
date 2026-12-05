@@ -3,6 +3,8 @@ import { createSeededPrng } from '../../mutation/prng.js';
 import { base64Encode } from '../../pack/base64.js';
 import {
   buildBlindedStringTable,
+  createStringPalette,
+  maskedPaletteStringBytes,
   maskedStringBytes,
   type StringBlindingMode,
 } from '../../pack/blind.js';
@@ -406,10 +408,17 @@ export function emitRegisterRuntime(
   const sa = fresh();
   const blinded =
     options.packed === undefined && options.stringBlinding !== undefined
-      ? {
-          table: buildBlindedStringTable(program, seed),
-          mode: options.stringBlinding,
-        }
+      ? (() => {
+          const table = buildBlindedStringTable(program, seed);
+          return {
+            table,
+            mode: options.stringBlinding!,
+            palette:
+              options.zeroIntrinsicCore === true
+                ? createStringPalette(table.keys())
+                : undefined,
+          };
+        })()
       : undefined;
 
   const helperGroups: EmittedHelperGroup[] = [
@@ -420,7 +429,13 @@ export function emitRegisterRuntime(
             'blind',
             'pre-table',
             ['_bs'],
-            (ctx) => buildBlindHelper(ctx, blinded.mode, perCall !== undefined),
+            (ctx) =>
+              buildBlindHelper(
+                ctx,
+                blinded.mode,
+                perCall !== undefined,
+                blinded.palette?.chars,
+              ),
           ),
         ]),
     helperGroupFrom('tdz', 'runtime', ['_T'], withFresh((buildFresh) =>
@@ -488,7 +503,8 @@ export function emitRegisterRuntime(
             'per-call',
             'runtime',
             ['_EK', '_PS', '_EP', '_km', '_rv', '_ck', '_xl'],
-            (ctx) => buildPerCallHelper(ctx, perCall),
+            (ctx) =>
+              buildPerCallHelper(ctx, perCall, blinded?.palette?.chars),
           ),
         ]),
     ...(features.hasNodePool
@@ -565,6 +581,7 @@ export function emitRegisterRuntime(
           unpackHelper({
             compressed: options.packed.compressed,
             zeroIntrinsicCore: options.zeroIntrinsicCore === true,
+            captureIntrinsics: options.captureIntrinsics === true,
             chaos: features.hasChaos,
             nodePool: features.hasNodePool,
             ...(options.stringBlinding === undefined
@@ -765,8 +782,12 @@ export function emitRegisterRuntime(
     if (blinded !== undefined && typeof value === 'string') {
       const entry = blinded.table.get(value);
       if (entry !== undefined) {
+        const masked =
+          blinded.palette === undefined
+            ? maskedStringBytes(value, entry.maskSeed, blinded.mode)
+            : maskedPaletteStringBytes(value, entry.maskSeed, blinded.palette);
         return call(helper('_bs'), [
-          lit(base64Encode(maskedStringBytes(value, entry.maskSeed, blinded.mode))),
+          lit(base64Encode(masked)),
           lit(entry.maskSeed),
         ]);
       }
@@ -1183,6 +1204,19 @@ export function emitRegisterRuntime(
     perCall !== undefined ||
     features.hasNodePool ||
     hops !== undefined;
+  const captureSemantic =
+    options.zeroIntrinsicCore === true && options.captureIntrinsics === true;
+  const queueMicrotaskSym = captureSemantic
+    ? buildContext.captureIntrinsic(['queueMicrotask'])
+    : undefined;
+  const promiseRef: JsExpr =
+    captureSemantic && features.hasAsync
+      ? { kind: 'id', sym: buildContext.captureIntrinsic(['Promise']) }
+      : global('Promise');
+  const microtaskRef: JsExpr = queueMicrotaskSym === undefined
+    ? global('queueMicrotask')
+    : id(queueMicrotaskSym);
+
   const srBody: JsStmt[] = [];  if (hops !== undefined) {
     const srH = fresh();
     srBody.push(ifStmt(prop(id(srR), 'hk'), [
@@ -1197,16 +1231,16 @@ export function emitRegisterRuntime(
         bin(
           '&&',
           bin('===', prop(id(srR), 'mc'), lit(0)),
-          bin('===', un('typeof', global('queueMicrotask')), lit('function')),
+          bin('===', un('typeof', microtaskRef), lit('function')),
         ),
-        [expr(call(global('queueMicrotask'), [id(srH)]))],
-        [expr(call(prop(call(prop(global('Promise'), 'resolve'), []), 'then'), [id(srH)]))],
+        [expr(call(microtaskRef, [id(srH)]))],
+        [expr(call(prop(call(prop(promiseRef, 'resolve'), []), 'then'), [id(srH)]))],
       ),
       ret(),
     ]));
   }
   srBody.push(
-    expr(call(prop(call(prop(global('Promise'), 'resolve'), [prop(id(srR), 'pr')]), 'then'), [
+    expr(call(prop(call(prop(promiseRef, 'resolve'), [prop(id(srR), 'pr')]), 'then'), [
       fn([raV], [ret(call(id(ra), [id(srCtx), id(srR), lit(true), id(raV)]))], true),
       fn([raE], [ret(call(id(ra), [id(srCtx), id(srR), lit(false), id(raE)]))], true),
     ])),

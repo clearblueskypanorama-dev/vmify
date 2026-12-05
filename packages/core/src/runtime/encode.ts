@@ -400,7 +400,8 @@ export class Assembler {
     return this;
   }
 
-  private constantIndex(value: unknown): number {
+  /** Interns a constant-pool value; fused handlers reuse the same pool. */
+  constantIndex(value: unknown): number {
     const existing = this.consts.findIndex((entry) => Object.is(entry, value));
     if (existing >= 0) return existing;
     if (this.consts.length > MAX_WORD) {

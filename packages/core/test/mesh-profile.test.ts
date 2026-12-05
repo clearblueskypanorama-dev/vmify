@@ -128,6 +128,18 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/operandPermutation: true requires profile.isaPermutation/);
   });
 
+  it('enables cold semantic superops only for hardened', () => {
+    expect(MESH_PROFILES.fast.coldSuperops).toBe(false);
+    expect(MESH_PROFILES.balanced.coldSuperops).toBe(false);
+    expect(MESH_PROFILES.hardened.coldSuperops).toBe(true);
+    expect(() =>
+      resolveMeshProfile('balanced', { coldSuperops: true, dynamicSuperops: false }),
+    ).toThrow(/coldSuperops: true requires profile.dynamicSuperops/);
+    expect(
+      resolveMeshProfile('balanced', { coldSuperops: true }).coldSuperops,
+    ).toBe(true);
+  });
+
   it('enables dynamic superops for balanced and hardened but not fast', () => {
     expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);

@@ -1693,6 +1693,7 @@ function buildSuperopArm(
   spec: DynamicSuperopSpec,
   env: NativeArmEnvironment,
 ): readonly JsStmt[] {
+  if (spec.template !== undefined) return buildColdSuperopArm(spec, env);
   const b = new ArmBuilder(env);
   const temps = new Map<number, SymId>();
   const word = (arg: DynamicSuperopArg): JsExpr => {
@@ -1728,6 +1729,52 @@ function buildSuperopArm(
       b.assign(index(id(env.s), word(entry.dst)), value);
     }
   }
+  b.advance(1 + spec.operands.length);
+  return b.build();
+}
+
+/** Emits one cold semantic arm (`V2-8b-2`); `'C'` operands read the pool. */
+function buildColdSuperopArm(
+  spec: DynamicSuperopSpec,
+  env: NativeArmEnvironment,
+): readonly JsStmt[] {
+  const b = new ArmBuilder(env);
+  const word = (at: number): JsExpr =>
+    index(id(env.c), bin('+', id(env.pc), lit(1 + at)));
+  const slot = (at: number): JsExpr => index(id(env.s), word(at));
+  const constant = (at: number): JsExpr => env.readConst(word(at));
+  const checkNull = (value: SymId): void => {
+    b.push(ifStmt(bin('==', id(value), lit(null)), [
+      throwStmt(newExpr({ kind: 'global', name: 'TypeError' }, [
+        bin('+', lit('Cannot read properties of '), call({ kind: 'global', name: 'String' }, [
+          id(value),
+        ])),
+      ])),
+    ]));
+  };
+
+  switch (spec.template) {
+    case 'load-global-prop': {
+      const obj = b.local();
+      b.declare(obj, call(env.helper('_lg'), [id(env.ctx), constant(1)]));
+      checkNull(obj);
+      b.assign(slot(0), index(id(obj), constant(2)));
+      break;
+    }
+    case 'get-prop-const': {
+      const obj = b.local();
+      b.declare(obj, slot(1));
+      checkNull(obj);
+      b.assign(slot(0), index(id(obj), constant(2)));
+      break;
+    }
+    case 'const-add-i32':
+      b.assign(slot(0), env.int32('ADD_I32', slot(1), constant(2)));
+      break;
+    default:
+      throw new RangeError(`unsupported cold superop template ${String(spec.template)}`);
+  }
+
   b.advance(1 + spec.operands.length);
   return b.build();
 }

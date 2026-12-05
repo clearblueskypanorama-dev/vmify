@@ -47,6 +47,8 @@ export interface MeshProfile {
   readonly keyBlindingMode: StringBlindingMode;
   readonly chaos: MeshChaosProfile;
   readonly dynamicSuperops: boolean;
+  /** Cold semantic superop templates (`V2-8b-2`); requires `dynamicSuperops`. */
+  readonly coldSuperops: boolean;
   readonly handlerMba: boolean;
   readonly mergedHandlers: boolean;
   /** Post-`await` mesh-boundary handoff for async calls (`M4.2`). */
@@ -118,6 +120,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
     dynamicSuperops: false,
+    coldSuperops: false,
     handlerMba: false,
     mergedHandlers: false,
     asyncMeshHopping: false,
@@ -151,6 +154,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
     dynamicSuperops: true,
+    coldSuperops: false,
     handlerMba: false,
     mergedHandlers: false,
     asyncMeshHopping: false,
@@ -184,6 +188,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
       budgetBytes: DEFAULT_CHAOS_BUDGET_BYTES,
     },
     dynamicSuperops: true,
+    coldSuperops: true,
     handlerMba: true,
     mergedHandlers: true,
     asyncMeshHopping: true,
@@ -210,6 +215,7 @@ const BOOLEAN_FIELDS = [
   'operandPermutation',
   'keyBlinding',
   'dynamicSuperops',
+  'coldSuperops',
   'handlerMba',
   'mergedHandlers',
   'asyncMeshHopping',
@@ -268,6 +274,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     keyBlinding: base.keyBlinding,
     keyBlindingMode: keyBlindingMode ?? base.keyBlindingMode,
     dynamicSuperops: base.dynamicSuperops,
+    coldSuperops: base.coldSuperops,
     handlerMba: base.handlerMba,
     mergedHandlers: base.mergedHandlers,
     asyncMeshHopping: base.asyncMeshHopping,
@@ -324,6 +331,9 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     throw new RangeError(
       'profile.operandPermutation: true requires profile.isaPermutation: true',
     );
+  }
+  if (profile.coldSuperops && !profile.dynamicSuperops) {
+    throw new RangeError('profile.coldSuperops: true requires profile.dynamicSuperops: true');
   }
   if (profile.keyBlindingMode !== 'utf16' && profile.keyBlindingMode !== 'wtf8') {
     throw new RangeError('profile.keyBlindingMode must be "utf16" or "wtf8"');

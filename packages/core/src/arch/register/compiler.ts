@@ -18,12 +18,14 @@ import type {
 import { usedOpcodesOfCode } from '../../runtime/used.js';
 import {
   UnsupportedIrError,
+  constantToValue,
   emitRegisterMeshTerminator,
   emitRegisterOp,
 } from './emit.js';
 import {
   buildRegisterPeepholePlan,
   countBlockReads,
+  type ColdFusion,
   type MatchedSpan,
   type PeepholeScope,
   type RegisterPeepholePlan,
@@ -45,6 +47,8 @@ import {
 export interface RegisterCompileOptions {
   readonly fuse?: boolean;
   readonly dynamicSuperops?: boolean;
+  /** Fold cold semantic templates (`V2-8b-2`). */
+  readonly coldSuperops?: boolean;
   /** Apply each node's graph `slotLayout` and record it as `π_k` (`V2-4b`). */
   readonly slotPermutation?: boolean;
   /** Record archetype engine ids for per-engine ISA dispatch (`V2-4c`). */
@@ -295,6 +299,61 @@ function emitSpan(
     case 'dynamic':
       assembler.dynamicSuperop(fusion.spec.id, fusion.words);
       return;
+    case 'cold': {
+      const words = coldWords(assembler, module, fusion);
+      if (words !== null) {
+        assembler.dynamicSuperop(fusion.id, words);
+        return;
+      }
+      // The global name is not a string, so the fused handler cannot reproduce
+      // `LOAD_GLOBAL`; emit the original window instead.
+      for (let offset = 0; offset < span.length; offset++) {
+        emitRegisterOp(
+          assembler,
+          module,
+          fn.fnId,
+          block.id,
+          fn.strict,
+          block.ops[span.start + offset]!,
+        );
+      }
+      return;
+    }
+  }
+}
+
+/** Resolves cold fusion words; `null` means the window must be emitted as-is. */
+function coldWords(
+  assembler: Assembler,
+  module: MeshModuleGraph,
+  fusion: ColdFusion,
+): number[] | null {
+  const constant = (index: number | undefined): unknown => {
+    if (index === undefined) throw new RangeError('cold fusion is missing a constant');
+    return constantToValue(module.constants[index]);
+  };
+  const slot = (index: number | undefined): number => {
+    if (index === undefined) throw new RangeError('cold fusion is missing a slot');
+    return index;
+  };
+  switch (fusion.template) {
+    case 'load-global-prop': {
+      const name = constant(fusion.nameConstIdx);
+      if (typeof name !== 'string') return null;
+      return [
+        fusion.dst,
+        assembler.constantIndex(name),
+        assembler.constantIndex(constant(fusion.keyConstIdx)),
+      ];
+    }
+    case 'get-prop-const':
+      return [fusion.dst, slot(fusion.src), assembler.constantIndex(constant(fusion.keyConstIdx))];
+    case 'const-add-i32':
+      return [
+        fusion.dst,
+        slot(fusion.src),
+        assembler.constantIndex(constant(fusion.valueConstIdx)),
+      ];
   }
 }
 
@@ -541,6 +600,7 @@ export function compileRegisterModule(
   const plan = buildRegisterPeepholePlan(scopes, {
     fuse: options.fuse ?? true,
     dynamicSuperops: options.dynamicSuperops === true,
+    coldSuperops: options.coldSuperops === true,
     seed,
   });
   const superops = plan.superops;

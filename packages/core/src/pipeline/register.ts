@@ -59,6 +59,8 @@ export interface RegisterPipelineOptions {
   readonly slotPermutation?: boolean;
   /** Record archetype engines for per-engine ISA dispatch (`V2-4c`). */
   readonly engines?: boolean;
+  /** Fold cold semantic templates (`V2-8b-2`). */
+  readonly coldSuperops?: boolean;
   /** Pipeline-owned chaos canopy. */
   readonly chaos?: RegisterPipelineChaos;
   /** Shuffle non-hot node engines to hide archetype roles (`V2-8a`). */
@@ -125,6 +127,7 @@ export function runRegisterPipeline(
     seed,
     fuse: recipe.fuse,
     dynamicSuperops,
+    coldSuperops: options.coldSuperops === true,
     slotPermutation: options.slotPermutation === true,
     engines: options.engines === true,
   };

@@ -3,6 +3,9 @@ import type { BasicBlock, IrOp, IrTerminator } from '../../ir/types.js';
 import {
   DYNAMIC_SUPEROP_BASE,
   MAX_DYNAMIC_SUPEROPS,
+  COLD_SUPEROPS,
+  coldSuperop,
+  type ColdSuperopTemplate,
   type DynamicSuperopArg,
   type DynamicSuperopSpec,
   type DynamicSuperopStep,
@@ -56,12 +59,29 @@ export interface DynamicFusion {
   readonly words: readonly number[];
 }
 
+/** Cold semantic fusion (`V2-8b-2`); `'C'` operands are constant-pool indices. */
+export interface ColdFusion {
+  readonly kind: 'cold';
+  readonly template: ColdSuperopTemplate;
+  readonly id: number;
+  readonly dst: number;
+  /** Slot read for `get-prop-const` (object) and `const-add-i32` (lhs). */
+  readonly src?: number;
+  /** IR constant index of the folded property key. */
+  readonly keyConstIdx?: number;
+  /** IR constant index of the folded global name. */
+  readonly nameConstIdx?: number;
+  /** IR constant index of the folded int32 addend. */
+  readonly valueConstIdx?: number;
+}
+
 export type PeepholeFusion =
   | BranchFusion
   | AddJumpFusion
   | XorUshrFusion
   | RotlFusion
-  | DynamicFusion;
+  | DynamicFusion
+  | ColdFusion;
 
 export interface MatchedSpan {
   readonly blockId: number;
@@ -91,6 +111,8 @@ export interface PeepholeScope {
 export interface PeepholeOptions {
   readonly fuse?: boolean;
   readonly dynamicSuperops?: boolean;
+  /** Fold cold semantic templates (`V2-8b-2`); independent of hot mining. */
+  readonly coldSuperops?: boolean;
   readonly seed?: number;
 }
 
@@ -546,9 +568,107 @@ function trackConst(
   else if ('target' in op && typeof op.target === 'number') constNums.delete(op.target);
 }
 
+interface ColdMatch {
+  readonly length: number;
+  readonly fusion: ColdFusion;
+}
+
+/**
+ * Matches a cold semantic window. Only single-use `CONST`/`LOAD_GLOBAL`
+ * temporaries feed the consumer, and the constant must sit immediately before
+ * it, so folding cannot drop a value another instruction still reads.
+ */
+function matchCold(
+  ops: readonly IrOp[],
+  index: number,
+  limit: number,
+  reads: ReadonlyMap<number, number>,
+): ColdMatch | null {
+  const first = ops[index];
+  if (first === undefined) return null;
+
+  if (first.op === 'CONST' && index + 1 < limit && reads.get(first.dst) === 1) {
+    const next = ops[index + 1]!;
+    if (next.op === 'GET_PROP' && next.key === first.dst && next.obj !== first.dst) {
+      return {
+        length: 2,
+        fusion: {
+          kind: 'cold',
+          template: 'get-prop-const',
+          id: coldSuperop('get-prop-const').id,
+          dst: next.dst,
+          src: next.obj,
+          keyConstIdx: first.constIdx,
+        },
+      };
+    }
+    if (next.op === 'ADD_I32') {
+      const src =
+        next.b === first.dst ? next.a : next.a === first.dst ? next.b : undefined;
+      if (src !== undefined && src !== first.dst) {
+        return {
+          length: 2,
+          fusion: {
+            kind: 'cold',
+            template: 'const-add-i32',
+            id: coldSuperop('const-add-i32').id,
+            dst: next.dst,
+            src,
+            valueConstIdx: first.constIdx,
+          },
+        };
+      }
+    }
+  }
+
+  if (first.op === 'LOAD_GLOBAL' && index + 2 < limit && reads.get(first.dst) === 1) {
+    const key = ops[index + 1]!;
+    const get = ops[index + 2]!;
+    if (
+      key.op === 'CONST' &&
+      get.op === 'GET_PROP' &&
+      first.dst !== key.dst &&
+      get.obj === first.dst &&
+      get.key === key.dst &&
+      reads.get(key.dst) === 1
+    ) {
+      return {
+        length: 3,
+        fusion: {
+          kind: 'cold',
+          template: 'load-global-prop',
+          id: coldSuperop('load-global-prop').id,
+          dst: get.dst,
+          nameConstIdx: first.nameConstIdx,
+          keyConstIdx: key.constIdx,
+        },
+      };
+    }
+  }
+
+  return null;
+}
+
+/** True when a static fusion starts inside the window and would be shadowed. */
+function shadowsStaticFusion(
+  block: PeepholeBlock,
+  start: number,
+  length: number,
+  limit: number,
+  reads: ReadonlyMap<number, number>,
+  constNums: ReadonlyMap<number, number>,
+): boolean {
+  for (let offset = 1; offset < length; offset++) {
+    if (start + offset >= limit) return false;
+    if (matchIntra(block, start + offset, limit, reads, constNums) !== null) return true;
+  }
+  return false;
+}
+
 function draftScope(scope: PeepholeScope, options: PeepholeOptions): ScopeDraft {
   const fuse = options.fuse ?? true;
   const dynamic = options.dynamicSuperops === true;
+  const cold = options.coldSuperops === true;
   const staticSpans: MatchedSpan[] = [];
   const dynamicDrafts: DynamicDraft[] = [];
 
@@ -598,6 +718,34 @@ function draftScope(scope: PeepholeScope, options: PeepholeOptions): ScopeDraft 
         }
       }
 
+      if (cold && block.isHotLoop !== true) {
+        const matched = matchCold(ops, index, staticLimit, scope.reads);
+        if (
+          matched !== null &&
+          !shadowsStaticFusion(
+            block,
+            index,
+            matched.length,
+            staticLimit,
+            scope.reads,
+            constNums,
+          )
+        ) {
+          staticSpans.push({
+            blockId: block.id,
+            start: index,
+            length: matched.length,
+            consumesTerminator: false,
+            fusion: matched.fusion,
+          });
+          for (let offset = 0; offset < matched.length; offset++) {
+            trackConst(ops[index + offset]!, scope.constNumber, constNums);
+          }
+          index += matched.length;
+          continue;
+        }
+      }
+
       trackConst(ops[index]!, scope.constNumber, constNums);
       index += 1;
     }
@@ -632,7 +780,7 @@ function allocateSuperops(
     })
     .slice(0, MAX_DYNAMIC_SUPEROPS);
 
-  const superops = ranked.map((key, index) => {
+  const hot = ranked.map((key, index) => {
     const layout = layouts.get(key)!;
     return {
       id: DYNAMIC_SUPEROP_BASE + index,
@@ -641,8 +789,49 @@ function allocateSuperops(
     };
   });
   const specByKey = new Map<string, DynamicSuperopSpec>();
-  ranked.forEach((key, index) => specByKey.set(key, superops[index]!));
-  return { superops, specByKey };
+  ranked.forEach((key, index) => specByKey.set(key, hot[index]!));
+  return { superops: [...hot, ...coldSpecs(drafts)], specByKey };
+}
+
+function coldSpecs(drafts: readonly ScopeDraft[]): DynamicSuperopSpec[] {
+  const used = new Set<ColdSuperopTemplate>();
+  for (const draft of drafts) {
+    for (const span of draft.staticSpans) {
+      if (span.fusion.kind === 'cold') used.add(span.fusion.template);
+    }
+  }
+  return COLD_SUPEROPS.filter((definition) => used.has(definition.template)).map(
+    (definition) => ({
+      id: definition.id,
+      operands: definition.operands,
+      template: definition.template,
+      steps: coldEffectSteps(definition.template),
+    }),
+  );
+}
+
+/** Read/write effects for the validator; cold arms ignore these steps. */
+function coldEffectSteps(template: ColdSuperopTemplate): readonly DynamicSuperopStep[] {
+  switch (template) {
+    case 'load-global-prop':
+      return [{ op: Op.LOAD_GLOBAL, dst: { kind: 'operand', index: 0 }, inputs: [] }];
+    case 'get-prop-const':
+      return [
+        {
+          op: Op.GET_PROP,
+          dst: { kind: 'operand', index: 0 },
+          inputs: [{ kind: 'operand', index: 1 }],
+        },
+      ];
+    case 'const-add-i32':
+      return [
+        {
+          op: Op.ADD_I32,
+          dst: { kind: 'operand', index: 0 },
+          inputs: [{ kind: 'operand', index: 1 }],
+        },
+      ];
+  }
 }
 
 /** Matches one block, then allocates dynamic ids across every scope. */

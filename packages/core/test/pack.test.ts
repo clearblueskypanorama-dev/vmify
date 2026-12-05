@@ -10,12 +10,15 @@ import { deriveSubSeed, normalizeSeed } from '../src/mutation/seed.js';
 import {
   base64Decode,
   base64Encode,
+  deserializeProgram,
   lzssCompress,
   lzssDecompress,
   packProgram,
+  serializeProgram,
   unpackProgram,
   xorStream,
 } from '../src/pack/index.js';
+import { buildBlindedStringTable, createStringPalette } from '../src/pack/blind.js';
 import type { PipelineRecipe } from '../src/pipeline/presets.js';
 import { runRegisterPipeline } from '../src/pipeline/register.js';
 import type { VmFunction, VmProgram } from '../src/runtime/types.js';
@@ -101,6 +104,17 @@ describe('program serialization', () => {
         expect(unpackProgram(packed)).toEqual(program);
       }
     }
+  });
+
+  it('round-trips constRecord palette strings', () => {
+    const program = programOf('out = "hello" + "世界";');
+    const palette = createStringPalette(buildBlindedStringTable(program, 7).keys());
+    const bytes = serializeProgram(program, { seed: 7, palette });
+    expect(bytes[0]).toBe(6);
+    expect(deserializeProgram(bytes, { palette: palette.chars })).toEqual(program);
+    expect(() => deserializeProgram(bytes)).toThrow(/palette/);
+    const packed = packProgram(program, { seed: 7, palette });
+    expect(unpackProgram(packed, { palette: palette.chars })).toEqual(program);
   });
 
   it('preserves special constants exactly', () => {

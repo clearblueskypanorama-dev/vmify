@@ -70,6 +70,12 @@ export interface MeshProfile {
   readonly decoyRatio: number;
   /** Per-call key/LUT decode (`M4.4`, opt-in). */
   readonly perCallDecode: boolean;
+  /**
+   * Palette-index string records in packed output (`V2-8c`). Requires
+   * `zeroIntrinsicCore`; the decoder resolves indices without
+   * `String.fromCharCode`.
+   */
+  readonly constRecord: boolean;
   /** Lv.2 `new Function` handler synthesis (`M4.5`, opt-in, CSP excluded). */
   readonly runtimeSynthesis: boolean;
   /** Permit an async hop before the first `await` (`M4.5`, opt-in). */
@@ -141,6 +147,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
     decoyRatio: 0,
     perCallDecode: false,
+    constRecord: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -177,6 +184,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
     decoyRatio: 0,
     perCallDecode: false,
+    constRecord: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -213,6 +221,7 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     fiberSliceBudget: DEFAULT_FIBER_SLICE_BUDGET,
     decoyRatio: HARDENED_DECOY_RATIO,
     perCallDecode: false,
+    constRecord: true,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -238,6 +247,7 @@ const BOOLEAN_FIELDS = [
   'asyncMeshHopping',
   'fiberInterleaving',
   'perCallDecode',
+  'constRecord',
   'runtimeSynthesis',
   'allowPreludeHop',
 ] as const;
@@ -302,6 +312,7 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     fiberSliceBudget: base.fiberSliceBudget,
     decoyRatio: base.decoyRatio,
     perCallDecode: base.perCallDecode,
+    constRecord: base.constRecord,
     runtimeSynthesis: base.runtimeSynthesis,
     allowPreludeHop: base.allowPreludeHop,
     tamperResponse: base.tamperResponse,
@@ -385,6 +396,14 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
   }
   if (profile.perCallDecode && !profile.keyBlinding) {
     throw new RangeError('profile.perCallDecode: true requires profile.keyBlinding: true');
+  }
+  if (profile.constRecord) {
+    if (preset !== 'hardened') {
+      throw new RangeError('profile.constRecord: true requires preset "hardened"');
+    }
+    if (!profile.zeroIntrinsicCore) {
+      throw new RangeError('profile.constRecord: true requires profile.zeroIntrinsicCore: true');
+    }
   }
   if (
     (profile.handlerMba || profile.mergedHandlers || profile.operandPermutation) &&

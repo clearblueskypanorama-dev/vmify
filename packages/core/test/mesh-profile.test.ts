@@ -165,6 +165,18 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toBe(true);
   });
 
+  it('enables constRecord only for hardened', () => {
+    expect(MESH_PROFILES.fast.constRecord).toBe(false);
+    expect(MESH_PROFILES.balanced.constRecord).toBe(false);
+    expect(MESH_PROFILES.hardened.constRecord).toBe(true);
+    expect(() => resolveMeshProfile('balanced', { constRecord: true })).toThrow(
+      /constRecord: true requires preset "hardened"/,
+    );
+    expect(() =>
+      resolveMeshProfile('hardened', { constRecord: true, zeroIntrinsicCore: false }),
+    ).toThrow(/constRecord: true requires profile.zeroIntrinsicCore: true/);
+  });
+
   it('enables dynamic superops for balanced and hardened but not fast', () => {
     expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);

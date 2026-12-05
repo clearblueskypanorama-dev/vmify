@@ -50,24 +50,24 @@ function chaosProgram(engines: readonly ChaosEngineId[] = [0, 1, 3]): VmProgram 
   return programOf(3, engines);
 }
 
-describe('packed wire v5', () => {
-  it('always writes version 5', () => {
+describe('packed wire v6', () => {
+  it('always writes version 6', () => {
     const program = programOf(1);
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(5);
+    expect(bytes[0]).toBe(6);
     expect(deserializeProgram(bytes)).toEqual(program);
   });
 
-  it('round-trips the chaos edge table at v5', () => {
+  it('round-trips the chaos edge table at v6', () => {
     const program = chaosProgram();
     const bytes = serializeProgram(program);
-    expect(bytes[0]).toBe(5);
+    expect(bytes[0]).toBe(6);
     const restored = deserializeProgram(bytes);
     expect(restored).toEqual(program);
     expect(restored.functions.some((fn) => fn.chaos !== undefined)).toBe(true);
   });
 
-  it('round-trips combinator-spine hops at v5', () => {
+  it('round-trips combinator-spine hops at v6', () => {
     const program = chaosProgram([3]);
     expect(
       program.functions.some((fn) =>
@@ -78,7 +78,7 @@ describe('packed wire v5', () => {
     expect(restored).toEqual(program);
   });
 
-  it('round-trips invertible-dag hops at v5 without serializing plans', () => {
+  it('round-trips invertible-dag hops at v6 without serializing plans', () => {
     const program = chaosProgram([4]);
     expect(
       program.functions.some((fn) =>
@@ -89,7 +89,7 @@ describe('packed wire v5', () => {
     expect(restored).toEqual(program);
   });
 
-  it('round-trips sealed nodes at v5', () => {
+  it('round-trips sealed nodes at v6', () => {
     const program = sealProgramNodes(chaosProgram());
     const bytes = serializeProgram(program);
     const restored = deserializeProgram(bytes);
@@ -99,9 +99,9 @@ describe('packed wire v5', () => {
     );
   });
 
-  it('rejects pre-v5 payloads', () => {
+  it('rejects pre-v6 payloads', () => {
     const bytes = serializeProgram(chaosProgram());
-    for (const version of [2, 3, 4]) {
+    for (const version of [2, 3, 4, 5]) {
       const legacy = bytes.slice();
       legacy[0] = version;
       expect(() => deserializeProgram(legacy)).toThrow(RangeError);
@@ -110,7 +110,7 @@ describe('packed wire v5', () => {
 
   it('rejects an unknown version', () => {
     const bytes = serializeProgram(chaosProgram());
-    bytes[0] = 6;
+    bytes[0] = 7;
     expect(() => deserializeProgram(bytes)).toThrow(RangeError);
   });
 

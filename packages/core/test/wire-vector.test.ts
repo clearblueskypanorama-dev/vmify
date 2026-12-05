@@ -6,13 +6,13 @@ import { unpackHelper } from '../src/runtime/codegen/unpack.js';
 import type { VmFunction, VmHandler, VmNodeCode, VmProgram } from '../src/runtime/types.js';
 
 /**
- * Fixed v5 wire vector (`docs/IR.md` §4.10). The bytes are pinned so a writer
+ * Fixed v6 wire vector (`docs/IR.md` §4.10). The bytes are pinned so a writer
  * change cannot silently pass through the reference reader, and both readers
  * are checked against the same bytes. Keep this fixture in step with the
  * documented field order and flag bits.
  */
 const WIRE_VECTOR_HEX =
-  '050205020201031f0102030102030c0001020304000000000000008004000000000000f87f' +
+  '060205020201031f0102030102030c0001020304000000000000008004000000000000f87f' +
   '04000000000000f07f04000000000000f0ff040000000000000c4005036180b003620603' +
   '3132330702782b026769020000010502000307000002050905020f0103000201effdb6f5' +
   '0d01090000000100020200070301020302ffffffff0f0001018486880801ff0100000802' +
@@ -247,7 +247,7 @@ function emittedDecoder(): (payload: string, key: number) => EmittedFunction[] {
   ) => EmittedFunction[];
 }
 
-describe('v5 wire vector', () => {
+describe('v6 wire vector', () => {
   it('writes the pinned byte stream', () => {
     expect(Buffer.from(serializeProgram(PROGRAM)).toString('hex')).toBe(WIRE_VECTOR_HEX);
   });

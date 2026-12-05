@@ -77,6 +77,43 @@ describe('0-intrinsic security core (V2-8a)', () => {
     }
   });
 
+  it('decodes packed constRecord palette strings under a hooked fromCharCode', () => {
+    const out = obfuscate(
+      `globalThis.__zero_intrinsic_out = "Error" + " Ű";`,
+      { preset: 'hardened', mode: 'full', seed: 5, packaging: 'packed' },
+    );
+    expect(out.metadata.profile.constRecord).toBe(true);
+    const original = String.fromCharCode;
+    try {
+      String.fromCharCode = (() => {
+        throw new Error('fromCharCode hooked');
+      }) as typeof String.fromCharCode;
+      expect(runFull(out.code)).toBe('Error Ű');
+    } finally {
+      String.fromCharCode = original;
+    }
+  });
+
+  it('decodes packed constRecord per-call strings through the palette', () => {
+    const out = obfuscate(
+      `
+      let text = "";
+      const parts = ["ab", "cd", "ef"];
+      for (let i = 0; i < parts.length; i++) text += parts[i];
+      globalThis.__zero_intrinsic_out = text;
+      `,
+      {
+        preset: 'hardened',
+        mode: 'full',
+        seed: 5,
+        packaging: 'packed',
+        profile: { perCallDecode: true },
+      },
+    );
+    expect(out.metadata.profile.constRecord).toBe(true);
+    expect(runFull(out.code)).toBe('abcdef');
+  });
+
   it('drops hookable built-ins from the hardened security core', () => {
     for (const packaging of ['literal', 'packed'] as const) {
       const out = obfuscate(

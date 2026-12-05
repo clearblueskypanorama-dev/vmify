@@ -1,7 +1,7 @@
 import { deriveSubSeed } from '../mutation/seed.js';
 import type { VmProgram } from '../runtime/types.js';
 import { base64Decode, base64Encode } from './base64.js';
-import type { StringBlindingMode } from './blind.js';
+import type { StringBlindingMode, StringPalette } from './blind.js';
 import { xorStream } from './cipher.js';
 import { lzssCompress, lzssDecompress } from './lzss.js';
 import { deserializeProgram, serializeProgram } from './serialize.js';
@@ -25,6 +25,8 @@ export interface PackOptions {
   compressThreshold?: number;
   /** Mask string constants in the serialized program (`M3.1`). */
   stringBlinding?: StringBlindingMode;
+  /** Palette index records for strings (`V2-8c` constRecord). */
+  palette?: StringPalette;
 }
 
 export function packProgram(program: VmProgram, options: PackOptions = {}): PackedProgram {
@@ -33,6 +35,7 @@ export function packProgram(program: VmProgram, options: PackOptions = {}): Pack
     ...(options.stringBlinding === undefined
       ? {}
       : { stringBlinding: options.stringBlinding }),
+    ...(options.palette === undefined ? {} : { palette: options.palette }),
   });
   const threshold = options.compressThreshold ?? 1024;
   const candidate = serialized.length > threshold ? lzssCompress(serialized) : undefined;
@@ -49,10 +52,21 @@ export function packProgram(program: VmProgram, options: PackOptions = {}): Pack
   };
 }
 
+export interface UnpackProgramOptions {
+  /** Palette chars for `TAG_PALETTE_STRING` records (`V2-8c`). */
+  readonly palette?: string;
+}
+
 /** Reference decoder for tests; the emitted runtime has its own JS copy. */
-export function unpackProgram(packed: PackedProgram): VmProgram {
+export function unpackProgram(
+  packed: PackedProgram,
+  options: UnpackProgramOptions = {},
+): VmProgram {
   const bytes = xorStream(base64Decode(packed.payload), packed.key);
-  return deserializeProgram(packed.compressed ? lzssDecompress(bytes) : bytes);
+  return deserializeProgram(
+    packed.compressed ? lzssDecompress(bytes) : bytes,
+    options.palette === undefined ? {} : { palette: options.palette },
+  );
 }
 
 export { base64Decode, base64Encode } from './base64.js';

@@ -66,23 +66,25 @@ const SIZE_FIXTURES: readonly { name: string; code: string }[] = [
 ];
 
 /**
- * v2 `packed` byte baselines (`V2-6a`). Both `fast` literal and packed run the
- * v2 register pipeline; literal bytes are not pinned, while packed output keeps
- * a deterministic SHA-256 pair tied to the pinned esbuild (lockfile) because the
- * minified text comes from `minifyCode`.
+ * v2 `packed` byte baselines (`V2-6a`, re-pinned for wire v6 in `V2-8c`). Both
+ * `fast` literal and packed run the v2 register pipeline; literal bytes are not
+ * pinned, while packed output keeps a deterministic SHA-256 pair tied to the
+ * pinned esbuild (lockfile) because the minified text comes from `minifyCode`.
+ * The v6 bump changes the serialized version byte; the payload after it is
+ * unchanged.
  */
 const FAST_GOLDEN: Readonly<Record<string, { packed: string; packedMin: string }>> = {
   empty: {
-    packed: '869c573c17e90a496216ce4aa38ce6e96162b51586c2857b62c32dcfc63fbeb5',
-    packedMin: 'ab66b2e9e29f9b763818697ed3e10859c318376ea8597915fb05e80d4ff8a05c',
+    packed: '02e15b2799700aafe499f999028fbbfbc2d41b9ed3305d1a75b2461d88db9dbd',
+    packedMin: '85791bd466bc8c6b6b46142404e280eb878107ab2ba0f3343fd525c524032f4b',
   },
   small: {
-    packed: 'a450e8f990a9bf7c7118ff2d2d4bd863323bb68a0212b34ac9cf80d6c77391d1',
-    packedMin: 'a16d9dc9e7363f9b359db47a7432293b01502c6230ff42d7d8201f635ec90e5e',
+    packed: 'd1b292de07460690984867bd04451764fce767ef0468a506a63989609e0e1274',
+    packedMin: '4cf191a0c668b5b6e094cee22334bfacf0abd387890abf675747c90a626f20ce',
   },
   medium: {
-    packed: '9c871e0f929161cb580cc7d3b6fb63233bd065f3f6868a34ad9c5e01d73cdb31',
-    packedMin: '98203169b56156f35c99297a017d8a7788b449cc05ee693243e4abb7f06304e7',
+    packed: 'fa734e6f75af38e271c2fd7a85758f95c31f9a469106cc8c65c18d51f42adfa1',
+    packedMin: 'ca8eb2a69bbbc28b012adfb67b4e2c80b25cacb08d269e31ae96f696113a9d45',
   },
 };
 
@@ -123,7 +125,7 @@ describe('G-2 size gate: fixed fixtures', () => {
     });
   }
 
-  it('keeps v2 fast output deterministic and the packed baselines byte-identical', () => {
+  it('keeps v2 fast output deterministic and pinned for wire v6', () => {
     for (const fixture of FIXTURES) {
       const compiled = () =>
         obfuscate(fixture.code, {

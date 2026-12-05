@@ -92,6 +92,19 @@ export function maskedPaletteStringBytes(
   return xorStream(palette.encode(value), maskSeed);
 }
 
+/** Masks little-endian palette indices back into a string (`V2-8c`). */
+export function decodePaletteStringBytes(bytes: Uint8Array, palette: string): string {
+  let text = '';
+  for (let index = 0; index + 1 < bytes.length; index += 2) {
+    const unit = bytes[index]! | (bytes[index + 1]! << 8);
+    if (unit >= palette.length) {
+      throw new RangeError('packed palette index is out of range');
+    }
+    text += palette[unit];
+  }
+  return text;
+}
+
 export function encodeStringBytes(value: string, mode: StringBlindingMode): Uint8Array {
   if (mode === 'utf16') {
     const bytes = new Uint8Array(value.length * 2);

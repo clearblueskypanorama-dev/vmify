@@ -11,6 +11,7 @@ import {
   type Packaging,
 } from '../options.js';
 import { packProgram } from '../pack/index.js';
+import { buildBlindedStringTable, createStringPalette } from '../pack/blind.js';
 import { analyzeProgram } from '../runtime/analysis.js';
 import { buildChaosPlans } from '../runtime/chaos/plans.js';
 import { chaosEngineIdFor } from '../runtime/chaos/registry.js';
@@ -181,11 +182,15 @@ export function emitPresetProgram(
   const physical = maps === undefined ? program : remapProgramOpcodes(program, maps);
   const sealed = profile.seal ? sealProgramNodes(physical) : physical;
   const hotEngines = compiled.hotEngines ?? [];
+  const palette = profile.constRecord
+    ? createStringPalette(buildBlindedStringTable(sealed, seed).keys())
+    : undefined;
   const packed =
     packaging === 'packed'
       ? packProgram(sealed, {
           seed,
           ...(stringBlinding === undefined ? {} : { stringBlinding }),
+          ...(palette === undefined ? {} : { palette }),
         })
       : undefined;
   return emitRegisterRuntime(sealed, {
@@ -208,6 +213,7 @@ export function emitPresetProgram(
     ...(maps === undefined ? {} : { maps }),
     ...(packed === undefined ? {} : { packed }),
     ...(stringBlinding === undefined ? {} : { stringBlinding }),
+    ...(palette === undefined ? {} : { palette: palette.chars }),
     ...(chaosPlans === undefined ? {} : { chaosPlans }),
     ...(profile.seal ? { maxResidentNodes: DEFAULT_MAX_RESIDENT_NODES } : {}),
     ...(profile.handlerMba ? { handlerMba: true } : {}),

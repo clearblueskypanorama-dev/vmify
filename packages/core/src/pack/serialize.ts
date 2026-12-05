@@ -7,7 +7,15 @@ import type {
   VmNodeCode,
   VmProgram,
 } from '../runtime/types.js';
-import { buildBlindedStringTable, decodeStringBytes, maskedStringBytes, type StringBlindingMode } from './blind.js';
+import {
+  buildBlindedStringTable,
+  decodePaletteStringBytes,
+  decodeStringBytes,
+  maskedPaletteStringBytes,
+  maskedStringBytes,
+  type StringBlindingMode,
+  type StringPalette,
+} from './blind.js';
 import { ByteReader, ByteWriter } from './bytes.js';
 import { xorStream } from './cipher.js';
 import {
@@ -27,6 +35,7 @@ import {
   TAG_FALSE,
   TAG_NULL,
   TAG_NUMBER,
+  TAG_PALETTE_STRING,
   TAG_REGEXP,
   TAG_STRING,
   TAG_TRUE,
@@ -37,6 +46,8 @@ import {
 interface BlindedWriter {
   readonly table: ReadonlyMap<string, { readonly maskSeed: number }>;
   readonly mode: StringBlindingMode;
+  /** Palette index records (`V2-8c` constRecord). */
+  readonly palette?: StringPalette;
 }
 
 function writeCode(writer: ByteWriter, code: Uint16Array): void {
@@ -107,6 +118,7 @@ function writeConsts(
   consts: readonly unknown[],
   blinded: BlindedWriter | undefined,
 ): void {
+  const palette = blinded?.palette;
   writer.varint(consts.length);
   for (const value of consts) {
     if (value === undefined) {
@@ -122,7 +134,13 @@ function writeConsts(
       writer.float64(value);
     } else if (typeof value === 'string') {
       const entry = blinded?.table.get(value);
-      if (blinded !== undefined && entry !== undefined) {
+      if (palette !== undefined && entry !== undefined) {
+        const bytes = maskedPaletteStringBytes(value, entry.maskSeed, palette);
+        writer.u8(TAG_PALETTE_STRING);
+        writer.u32(entry.maskSeed);
+        writer.varint(bytes.length);
+        for (const byte of bytes) writer.u8(byte);
+      } else if (blinded !== undefined && entry !== undefined) {
         const bytes = maskedStringBytes(value, entry.maskSeed, blinded.mode);
         writer.u8(blinded.mode === 'utf16' ? TAG_BLINDED_STRING : TAG_BLINDED_STRING_WTF8);
         writer.u32(entry.maskSeed);
@@ -145,7 +163,7 @@ function writeConsts(
   }
 }
 
-function readConsts(reader: ByteReader): unknown[] {
+function readConsts(reader: ByteReader, palette: string | undefined): unknown[] {
   const count = reader.varint();
   if (count > reader.remaining) throw new RangeError('packed constants are truncated');
   const consts: unknown[] = [];
@@ -188,6 +206,18 @@ function readConsts(reader: ByteReader): unknown[] {
         consts.push(decodeStringBytes(xorStream(bytes, maskSeed), 'wtf8'));
         break;
       }
+      case TAG_PALETTE_STRING: {
+        if (palette === undefined) {
+          throw new RangeError('packed palette string requires a palette');
+        }
+        const maskSeed = reader.u32();
+        const length = reader.varint();
+        if (length > reader.remaining) throw new RangeError('packed palette string is truncated');
+        const bytes = new Uint8Array(length);
+        for (let index = 0; index < length; index++) bytes[index] = reader.u8();
+        consts.push(decodePaletteStringBytes(xorStream(bytes, maskSeed), palette));
+        break;
+      }
       case TAG_BIGINT:
         consts.push(BigInt(reader.utf16()));
         break;
@@ -220,9 +250,9 @@ function writeNode(writer: ByteWriter, node: VmNodeCode, blinded: BlindedWriter 
   if (node.digest !== undefined) writer.varint(node.digest);
 }
 
-function readNode(reader: ByteReader): VmNodeCode {
+function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
   const code = readCode(reader);
-  const consts = readConsts(reader);
+  const consts = readConsts(reader, palette);
   const blocks = readBlocks(reader) ?? [];
   const handlers = readHandlers(reader) ?? [];
   const flags = reader.u8();
@@ -320,7 +350,7 @@ function writeFunction(
   if (hasChaos) writeChaos(writer, fn.chaos!);
 }
 
-function readFunction(reader: ByteReader): VmFunction {
+function readFunction(reader: ByteReader, palette: string | undefined): VmFunction {
   const slotCount = reader.varint();
   const paramCount = reader.varint();
   const capturedCount = reader.varint();
@@ -343,7 +373,7 @@ function readFunction(reader: ByteReader): VmFunction {
     const count = reader.varint();
     if (count === 0) throw new RangeError('packed mesh function has no nodes');
     const nodes: VmNodeCode[] = [];
-    for (let i = 0; i < count; i++) nodes.push({ ...readNode(reader), nodeId: i });
+    for (let i = 0; i < count; i++) nodes.push({ ...readNode(reader, palette), nodeId: i });
     const entry = nodes[0]!;
     const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
     return {
@@ -358,7 +388,7 @@ function readFunction(reader: ByteReader): VmFunction {
   }
 
   const code = readCode(reader);
-  const consts = readConsts(reader);
+  const consts = readConsts(reader, palette);
   const blocks = readBlocks(reader) ?? [];
   const handlers = readHandlers(reader) ?? [];
   const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
@@ -369,6 +399,13 @@ export interface SerializeOptions {
   readonly seed?: number;
   /** Mask string constants (`M3.1`); omit for plaintext tags. */
   readonly stringBlinding?: StringBlindingMode;
+  /** Palette index records for strings (`V2-8c` constRecord). */
+  readonly palette?: StringPalette;
+}
+
+export interface DeserializeOptions {
+  /** Palette chars used by `TAG_PALETTE_STRING` records (`V2-8c`). */
+  readonly palette?: string;
 }
 
 export function serializeProgram(
@@ -376,11 +413,12 @@ export function serializeProgram(
   options: SerializeOptions = {},
 ): Uint8Array {
   const blinded: BlindedWriter | undefined =
-    options.stringBlinding === undefined
+    options.stringBlinding === undefined && options.palette === undefined
       ? undefined
       : {
           table: buildBlindedStringTable(program, options.seed ?? 0),
-          mode: options.stringBlinding,
+          mode: options.stringBlinding ?? 'utf16',
+          ...(options.palette === undefined ? {} : { palette: options.palette }),
         };
   const writer = new ByteWriter();
   writer.u8(WIRE_VERSION);
@@ -389,7 +427,10 @@ export function serializeProgram(
   return writer.finish();
 }
 
-export function deserializeProgram(bytes: Uint8Array): VmProgram {
+export function deserializeProgram(
+  bytes: Uint8Array,
+  options: DeserializeOptions = {},
+): VmProgram {
   const reader = new ByteReader(bytes);
   const version = reader.u8();
   if (version !== WIRE_VERSION) {
@@ -398,7 +439,7 @@ export function deserializeProgram(bytes: Uint8Array): VmProgram {
   const count = reader.varint();
   if (count > reader.remaining) throw new RangeError('packed function table is truncated');
   const functions: VmFunction[] = [];
-  for (let i = 0; i < count; i++) functions.push(readFunction(reader));
+  for (let i = 0; i < count; i++) functions.push(readFunction(reader, options.palette));
   if (reader.remaining !== 0) throw new RangeError('packed payload has trailing bytes');
   return { functions };
 }

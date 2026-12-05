@@ -14,6 +14,7 @@ import {
   TAG_FALSE,
   TAG_NULL,
   TAG_NUMBER,
+  TAG_PALETTE_STRING,
   TAG_STRING,
   TAG_TRUE,
   TAG_UNDEFINED,
@@ -54,6 +55,8 @@ export interface UnpackOptions {
   readonly zeroIntrinsicCore?: boolean;
   /** Capture `BigInt`/`RegExp` once at boot (`V2-8a` Tier B). */
   readonly captureIntrinsics?: boolean;
+  /** Palette chars for `TAG_PALETTE_STRING` records (`V2-8c`). */
+  readonly palette?: string;
 }
 
 const { id, lit, bin, un, cond, call, prop, index, array, object, assign, ret, throwStmt, ifStmt, whileStmt, forRange, forInf, newExpr } = js;
@@ -83,6 +86,7 @@ export function unpackHelper(
       const increment = (sym: SymId, amount: number): JsStmt =>
         set(id(sym), lit(amount), '+=');
       const zero = options.zeroIntrinsicCore === true;
+      const paletteSym = options.palette === undefined ? undefined : fresh('A');
       const push = (target: SymId, value: JsExpr): JsStmt =>
         zero
           ? set(index(id(target), prop(id(target), 'length')), value)
@@ -111,7 +115,7 @@ export function unpackHelper(
           ? { kind: 'id', sym: ctx.captureIntrinsic(['RegExp']) }
           : global('RegExp');
       const stringDecode =
-        options.stringBlinding === undefined
+        options.stringBlinding === undefined || options.palette !== undefined
           ? undefined
           : ctx.useHelper(
               options.stringBlinding === 'utf16' ? HELPER_UTF16_DECODE : HELPER_WTF8_DECODE,
@@ -136,6 +140,7 @@ export function unpackHelper(
               ...copyInto(src, id(b)),
             ]
           : [decl(src, call(prop(global('Uint8Array'), 'from'), [id(b)]), 'let')]),
+        ...(paletteSym === undefined ? [] : [decl(paletteSym, lit(options.palette!))]),
       ];
 
       if (options.compressed) body.push(...lzss());
@@ -154,7 +159,14 @@ export function unpackHelper(
           rc,
           js.fn(
             [],
-            readConstants(rs, rv, stringDecode, options.stringBlinding, options.perCall === true),
+            readConstants(
+              rs,
+              rv,
+              stringDecode,
+              options.palette === undefined ? options.stringBlinding : undefined,
+              options.perCall === true,
+              paletteSym,
+            ),
             { isArrow: true },
           ),
         ),
@@ -302,6 +314,7 @@ export function unpackHelper(
         decode: SymId | undefined,
         mode: StringBlindingMode | undefined,
         perCall: boolean,
+        palette: SymId | undefined,
       ): JsStmt[] {
         const n = fresh('n');
         const a = fresh('a');
@@ -320,6 +333,12 @@ export function unpackHelper(
           entries.push({
             tag,
             stmts: perCall ? readBlindedPerCall(a, rvSym) : readBlinded(a, rvSym, decode),
+          });
+        }
+        if (palette !== undefined) {
+          entries.push({
+            tag: TAG_PALETTE_STRING,
+            stmts: perCall ? readBlindedPerCall(a, rvSym) : readPalette(a, rvSym, palette),
           });
         }
         entries.push({ tag: TAG_BIGINT, stmts: [push(a, call(bigintRef, [call(id(rsSym))]))] });
@@ -451,6 +470,47 @@ export function unpackHelper(
           ]),
           js.exprStmt(call(id(xor), [id(bb), id(ms), lit(0x6d2b79f5)])),
           push(a, call(id(decode), [id(bb)])),
+        ];
+      }
+
+      function readPalette(a: SymId, rvSym: SymId, palette: SymId): JsStmt[] {
+        const ms = fresh('ms');
+        const bl = fresh('bl');
+        const bb = fresh('bb');
+        const k = fresh('k');
+        const text = fresh('o');
+        return [
+          decl(ms, maskedValue()),
+          increment(p, 4),
+          decl(bl, call(id(rvSym))),
+          decl(bb, newExpr(global('Uint8Array'), [id(bl)])),
+          forRange(k, lit(0), bin('<', id(k), id(bl)), step(k), [
+            set(index(id(bb), id(k)), index(id(src), id(p))),
+            increment(p, 1),
+          ]),
+          js.exprStmt(call(id(xor), [id(bb), id(ms), lit(0x6d2b79f5)])),
+          decl(text, lit(''), 'let'),
+          forRange(
+            k,
+            lit(0),
+            bin('<', bin('+', id(k), lit(1)), id(bl)),
+            assign(id(k), lit(2), '+='),
+            [
+              js.assignStmt(
+                id(text),
+                index(
+                  id(palette),
+                  bin(
+                    '|',
+                    index(id(bb), id(k)),
+                    bin('<<', index(id(bb), bin('+', id(k), lit(1))), lit(8)),
+                  ),
+                ),
+                '+=',
+              ),
+            ],
+          ),
+          push(a, id(text)),
         ];
       }
 

@@ -104,6 +104,8 @@ export interface RegisterEmitOptions {
   readonly packed?: PackedProgram;
   /** Key blinding for literal constants, or the packed decoder mode. */
   readonly stringBlinding?: StringBlindingMode;
+  /** Palette chars for packed `TAG_PALETTE_STRING` records (`V2-8c`). */
+  readonly palette?: string;
   /** Chaos sidecars for engines with build plans (`M3.2b`). */
   readonly chaosPlans?: ReadonlyMap<number, unknown>;
   /** LRU resident-node cap for sealed mesh nodes. */
@@ -518,7 +520,7 @@ export function emitRegisterRuntime(
             'runtime',
             ['_EK', '_PS', '_EP', '_km', '_rv', '_ck', '_xl'],
             (ctx) =>
-              buildPerCallHelper(ctx, perCall, blinded?.palette?.chars),
+              buildPerCallHelper(ctx, perCall, options.palette ?? blinded?.palette?.chars),
           ),
         ]),
     ...(features.hasNodePool
@@ -602,6 +604,7 @@ export function emitRegisterRuntime(
               ? {}
               : { stringBlinding: options.stringBlinding }),
             ...(perCall === undefined ? {} : { perCall: true }),
+            ...(options.palette === undefined ? {} : { palette: options.palette }),
           }),
         );
   const rawPrelude: string[] = hooks.flatMap(

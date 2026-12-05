@@ -1,31 +1,39 @@
-import { applyChaosPatches, planChaosEdges } from '../../mesh/chaos.js';
-import type { EntangleCandidate } from '../../pipeline/entangle.js';
-import type { ChaosEngineId, VmNodeCode } from '../../runtime/types.js';
+import type { MeshFunctionGraph, RegionNode } from '../../graph/types.js';
+import {
+  applyChaosPatches,
+  chooseChaosSequence,
+  planChaosEdges,
+  resolveChaosSequence,
+  type EntangleCandidate,
+} from '../../mesh/chaos.js';
+import { chaosEngineFor } from '../../runtime/chaos/registry.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
+import type { ChaosEngineId, HijackedEdgeOp, VmNodeCode } from '../../runtime/types.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';
 
 /**
- * Chaos Canopy artifact plugin (`V2-4d-1`).
+ * Chaos Canopy feature plugin (`V2-4d-1`, `V2-7.3`).
  *
- * Plans cross-node hops on the compiled mesh and rewrites every accepted
- * `MESH_JUMP` to `CHAOS_JUMP`. Planning is all-or-nothing per function: a failed
- * guard leaves the plain mesh layout untouched. When chaos lands, non-entry
- * nodes lose their plaintext `π` because the final hop already writes slots in
- * the target layout.
+ * The graph stage assigns one deterministic engine sequence per routing edge.
+ * When the last hop supports entanglement, the cold boundary's trailing Int32
+ * ops move from the node block into `hijackedOps` *before* assembly, so every
+ * node is compiled exactly once.
  *
- * `V2-5b` adds the pass-A/pass-B split for cold-boundary entanglement. Pass A
- * records its assignments; the pipeline recompiles without the hijacked ops and
- * runs the plugin again with `attachHijacks` and the forced engine sequences.
+ * The artifact stage synthesizes hop programs from the confirmed target offsets
+ * and slot layouts, rewrites `MESH_JUMP` to `CHAOS_JUMP`, and drops plaintext
+ * `π` from non-entry nodes because the final hop already writes the target
+ * layout.
  */
 
 export const CHAOS_ASSIGNMENTS_METADATA = 'register.chaos.assignments';
+export const CHAOS_FALLBACK_METADATA = 'register.chaos.needsFallback';
 
 export interface ChaosAssignmentRecord {
   readonly fnId: number;
   readonly edgeKey: string;
   readonly blockId: number;
   readonly engines: readonly ChaosEngineId[];
-  /** True when pass B serialized the cold-boundary ops into engine 4. */
+  /** True when the artifact stage serialized the cold-boundary ops into engine 4. */
   readonly hijacked: boolean;
 }
 
@@ -38,12 +46,63 @@ export interface ChaosCanopyOptions {
   readonly plans?: ReadonlyMap<number, unknown>;
   /** Test hook: force one engine sequence instead of the seeded policy. */
   readonly forcedEngines?: readonly ChaosEngineId[];
-  /** Pass A: cold-boundary candidates per function. */
-  readonly candidates?: ReadonlyMap<number, ReadonlyMap<number, EntangleCandidate>>;
-  /** Pass B: replay pass A's engine sequences, keyed by `edgeKey`. */
-  readonly forcedEdgeEngines?: ReadonlyMap<string, readonly ChaosEngineId[]>;
-  /** Pass B: serialize hijacked ops into the engine 4 `prog`. */
-  readonly attachHijacks?: boolean;
+  /** Cold-boundary entanglement pass (`V2-5b`). */
+  readonly boundaryEntanglement?: boolean;
+}
+
+const HIJACK_OPS: ReadonlySet<string> = new Set(['ADD_I32', 'SUB_I32', 'BIT_XOR']);
+
+function inTryRange(node: RegionNode, blockId: number): boolean {
+  for (const entry of node.exceptions) {
+    if (blockId >= entry.tryStartBlock && blockId <= entry.tryEndBlock) return true;
+  }
+  return false;
+}
+
+interface GraphCandidate {
+  readonly candidate: EntangleCandidate;
+  readonly edgeKey: string;
+}
+
+function candidateForBlock(
+  fn: MeshFunctionGraph,
+  node: RegionNode,
+  localBlockId: number,
+): GraphCandidate | null {
+  const block = node.blocks[localBlockId];
+  const blockId = node.sourceBlockIds[localBlockId];
+  if (block === undefined || blockId === undefined) return null;
+  if (block.loopDepth !== 0 || block.isHotLoop) return null;
+  if (inTryRange(node, blockId)) return null;
+
+  const terminator = block.terminator;
+  if (terminator.op !== 'JMP' && terminator.op !== 'MESH_JUMP') return null;
+  const targetNode = fn.nodes.findIndex((entry) =>
+    entry.sourceBlockIds.includes(terminator.targetBlock),
+  );
+  if (targetNode < 0 || targetNode === node.id) return null;
+
+  const selected: { readonly index: number; readonly op: HijackedEdgeOp }[] = [];
+  for (let offset = 0; offset < 2; offset++) {
+    const index = block.ops.length - 1 - offset;
+    const op = block.ops[index];
+    if (op === undefined || !HIJACK_OPS.has(op.op)) break;
+    if (op.op !== 'ADD_I32' && op.op !== 'SUB_I32' && op.op !== 'BIT_XOR') break;
+    selected.push({
+      index,
+      op: { op: op.op, dst: op.dst, a: op.a, b: op.b },
+    });
+  }
+  if (selected.length === 0) return null;
+  selected.reverse();
+  return {
+    candidate: {
+      blockId,
+      opIndices: selected.map((entry) => entry.index),
+      ops: selected.map((entry) => entry.op),
+    },
+    edgeKey: `${String(fn.fnId)}:${String(node.id)}:g${String(blockId)}`,
+  };
 }
 
 function stripLayout(node: VmNodeCode): VmNodeCode {
@@ -53,8 +112,69 @@ function stripLayout(node: VmNodeCode): VmNodeCode {
 }
 
 export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<ChaosCanopyOptions> {
+  const candidatesByFunction = new Map<number, ReadonlyMap<number, EntangleCandidate>>();
+  const forcedEdgeEngines = new Map<string, readonly ChaosEngineId[]>();
+
   return {
     id: 'chaos-canopy',
+    transformGraph(graph) {
+      candidatesByFunction.clear();
+      forcedEdgeEngines.clear();
+      if (options.boundaryEntanglement !== true) return graph;
+
+      const functions = graph.functions.map((fn) => {
+        if (fn.nodes.length <= 1) return fn;
+        const candidates = new Map<number, EntangleCandidate>();
+        let changed = false;
+
+        const nodes = fn.nodes.map((node) => {
+          if (node.blocks.length === 0) return node;
+          let nodeChanged = false;
+          const blocks = node.blocks.map((block, local) => {
+            const found = candidateForBlock(fn, node, local);
+            if (found === null) return block;
+            const sequence = chooseChaosSequence(
+              options.seed,
+              found.edgeKey,
+              options.maxHops,
+              options.engines,
+              options.forcedEngines,
+            );
+            if (sequence === null) return block;
+            const resolved = resolveChaosSequence(
+              sequence,
+              fn.localCount,
+              options.engines,
+              options.plans,
+            );
+            if (resolved === null) return block;
+            const last = resolved[resolved.length - 1];
+            if (
+              last === undefined ||
+              chaosEngineFor(last)?.capabilities.supportsEntanglement !== true
+            ) {
+              return block;
+            }
+            forcedEdgeEngines.set(found.edgeKey, resolved);
+            candidates.set(found.candidate.blockId, found.candidate);
+            nodeChanged = true;
+            return {
+              ...block,
+              ops: block.ops.filter((_op, index) => !found.candidate.opIndices.includes(index)),
+            };
+          });
+          if (!nodeChanged) return node;
+          changed = true;
+          return { ...node, blocks };
+        });
+
+        if (!changed) return fn;
+        candidatesByFunction.set(fn.fnId, candidates);
+        return { ...fn, nodes };
+      });
+
+      return { ...graph, functions };
+    },
     createRuntimeHooks(_options, artifact) {
       const program = artifact.program;
       if (program === undefined) return {};
@@ -72,11 +192,12 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
       const program = artifact.program;
       if (program === undefined) return artifact;
       const assignments: ChaosAssignmentRecord[] = [];
+      const failedFunctions = new Set<number>();
       const functions = program.functions.map((fn, fnId) => {
         if (fn.nodes === undefined || fn.nodes.length === 0) return fn;
         const graphFn = ctx.module.functions[fnId];
         const blockIds = graphFn?.nodes.map((node) => node.sourceBlockIds);
-        const candidates = options.candidates?.get(fnId);
+        const candidates = candidatesByFunction.get(fnId);
         const plan = planChaosEdges(fn.nodes, {
           seed: options.seed,
           functionId: fnId,
@@ -92,12 +213,13 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
             ? {}
             : { forcedEngines: options.forcedEngines }),
           ...(candidates === undefined ? {} : { hijackCandidates: candidates }),
-          ...(options.forcedEdgeEngines === undefined
-            ? {}
-            : { forcedEdgeEngines: options.forcedEdgeEngines }),
-          ...(options.attachHijacks === true ? { attachHijacks: true } : {}),
+          ...(forcedEdgeEngines.size === 0 ? {} : { forcedEdgeEngines }),
+          attachHijacks: true,
         });
-        if (plan === null) return fn;
+        if (plan === null) {
+          if (candidates !== undefined) failedFunctions.add(fnId);
+          return fn;
+        }
         for (const assignment of plan.assignments) {
           assignments.push({
             fnId,
@@ -108,9 +230,7 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
           });
         }
         const patched = applyChaosPatches(fn.nodes, plan.patches);
-        const nodes = patched.map((node, index) =>
-          index === 0 ? node : stripLayout(node),
-        );
+        const nodes = patched.map((node, index) => (index === 0 ? node : stripLayout(node)));
         return {
           ...fn,
           code: nodes[0]!.code,
@@ -123,6 +243,7 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
       });
       const metadata = new Map(artifact.metadata);
       metadata.set(CHAOS_ASSIGNMENTS_METADATA, assignments);
+      if (failedFunctions.size > 0) metadata.set(CHAOS_FALLBACK_METADATA, true);
       return { ...artifact, program: { ...program, functions }, metadata };
     },
   };

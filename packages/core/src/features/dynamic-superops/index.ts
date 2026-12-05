@@ -12,6 +12,7 @@ export const DYNAMIC_SUPEROPS_METADATA = 'register.dynamicSuperops';
 export function dynamicSuperopsPlugin(): FeaturePlugin<void> {
   return {
     id: 'register-dynamic-superops',
+    runAfter: ['chaos-canopy'],
     transformGraph(graph) {
       const metadata = new Map(graph.metadata);
       metadata.set(DYNAMIC_SUPEROPS_METADATA, true);

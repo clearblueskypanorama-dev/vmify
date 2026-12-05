@@ -5,7 +5,6 @@ import { deriveSubSeed } from '../mutation/seed.js';
 import { layoutOrder } from '../runtime/chaos/index.js';
 import { chaosEngineFor, nextChaosEngine } from '../runtime/chaos/registry.js';
 import type { ChaosEngineId, HijackedEdgeOp, VmChaosEdge, VmNodeCode } from '../runtime/types.js';
-import type { EntangleCandidate } from '../pipeline/entangle.js';
 import { makePermutation } from './permute.js';
 
 /**
@@ -18,6 +17,14 @@ import { makePermutation } from './permute.js';
  */
 
 export const DEFAULT_CHAOS_BUDGET_BYTES = 4096;
+
+/** Cold-boundary ops an entanglement-capable final hop absorbs (`V2-5b`). */
+export interface EntangleCandidate {
+  readonly blockId: number;
+  readonly opIndices: readonly number[];
+  /** Logical slots; the edge planner maps them through the target `π_B`. */
+  readonly ops: readonly HijackedEdgeOp[];
+}
 
 export interface ChaosRemovedOp {
   readonly blockId: number;
@@ -176,18 +183,22 @@ function resolveEngine(
   return undefined;
 }
 
-function engineSequence(
-  options: ChaosPlannerOptions,
-  edgeId: number,
+/**
+ * Seeded engine sequence for one routing site (`V2-7.3`). Both the graph stage
+ * and the artifact stage call this with the same `edgeKey`, so a hijack decision
+ * made before assembly matches the hops emitted afterwards.
+ */
+export function chooseChaosSequence(
+  seed: number,
   edgeKey: string,
+  maxHops: 1 | 3,
+  enabledEngines?: readonly ChaosEngineId[],
+  forcedEngines?: readonly ChaosEngineId[],
 ): ChaosEngineId[] | null {
-  const forced = options.forcedEdgeEngines?.get(edgeKey);
-  if (forced !== undefined) return [...forced];
-  if (options.forcedEdgeEngines !== undefined) return null;
-  if (options.forcedEngines !== undefined) return [...options.forcedEngines];
-  const prng = createSeededPrng(deriveSubSeed(options.seed, `chaos-hops:${String(options.functionId)}:${String(edgeId)}`));
-  const hopCount = options.maxHops === 1 ? 1 : 1 + prng.nextInt(options.maxHops);
-  if (options.enabledEngines === undefined) {
+  if (forcedEngines !== undefined) return [...forcedEngines];
+  const prng = createSeededPrng(deriveSubSeed(seed, `chaos-hops:${edgeKey}`));
+  const hopCount = maxHops === 1 ? 1 : 1 + prng.nextInt(maxHops);
+  if (enabledEngines === undefined) {
     const engines: ChaosEngineId[] = [pickLegacyFirstEngine(prng)];
     for (let hop = 1; hop < hopCount; hop++) {
       engines.push(hop === hopCount - 1 ? 2 : pickLegacyMiddleEngine(prng));
@@ -196,11 +207,39 @@ function engineSequence(
   }
   const engines: ChaosEngineId[] = [];
   for (let hop = 0; hop < hopCount; hop++) {
-    const picked = pickPooledEngine(prng, options.enabledEngines, hop === 0);
+    const picked = pickPooledEngine(prng, enabledEngines, hop === 0);
     if (picked === null) return null;
     engines.push(picked);
   }
   return engines;
+}
+
+/** Resolves fallback links and per-engine plan requirements for a sequence. */
+export function resolveChaosSequence(
+  sequence: readonly ChaosEngineId[],
+  slotCount: number,
+  enabledEngines: readonly ChaosEngineId[] | undefined,
+  plans: ReadonlyMap<number, unknown> | undefined,
+): ChaosEngineId[] | null {
+  const resolved: ChaosEngineId[] = [];
+  for (const engine of sequence) {
+    const next = resolveEngine(engine, slotCount, enabledEngines, plans);
+    if (next === undefined) return null;
+    resolved.push(next);
+  }
+  return resolved;
+}
+
+function engineSequence(options: ChaosPlannerOptions, edgeKey: string): ChaosEngineId[] | null {
+  const forced = options.forcedEdgeEngines?.get(edgeKey);
+  if (forced !== undefined) return [...forced];
+  return chooseChaosSequence(
+    options.seed,
+    edgeKey,
+    options.maxHops,
+    options.enabledEngines,
+    options.forcedEngines,
+  );
 }
 
 function resolveHijackOps(
@@ -231,7 +270,7 @@ function buildPlan(
 
   for (let edgeId = 0; edgeId < sites.length; edgeId++) {
     const site = sites[edgeId]!;
-    const engines = engineSequence(options, edgeId, site.edgeKey);
+    const engines = engineSequence(options, site.edgeKey);
     if (engines === null || engines.length === 0) return null;
     const salt16 = deriveSubSeed(
       options.seed,

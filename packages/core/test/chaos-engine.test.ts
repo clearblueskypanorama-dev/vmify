@@ -103,6 +103,23 @@ describe('chaos hop round trip', () => {
     }
   });
 
+  it('derives the 2-lane key from the route and hop key', () => {
+    for (const engine of ENGINES) {
+      const plan = planFor(engine);
+      const hop = synthesizeChaosHop(engine, 8, undefined, undefined, 0x12345678, 1, 7, plan);
+      const result = runChaosHop(
+        engine,
+        makeSlots(8),
+        hop.ticket,
+        1,
+        hop.prog,
+        plan,
+        0xdeadbeef,
+      );
+      expect(result.key32).toBe((result.out32 ^ 0xdeadbeef) >>> 0);
+    }
+  });
+
   it('never throws on a tampered program', () => {
     for (const engine of ENGINES) {
       const plan = planFor(engine);

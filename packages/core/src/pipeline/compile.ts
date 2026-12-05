@@ -4,6 +4,7 @@ import { buildEngineMaps } from '../isa/maps.js';
 import { remapProgramOpcodes } from '../isa/remap.js';
 import { resolveMeshProfile, type MeshProfile } from '../mesh/profile.js';
 import { resolveEngineCount } from '../mesh/engines.js';
+import { applyRolling } from '../mesh/rolling.js';
 import { deriveSubSeed } from '../mutation/seed.js';
 import {
   DEFAULT_MAX_CALL_DEPTH,
@@ -63,6 +64,8 @@ export interface CompiledPresetModule {
   readonly hooks: readonly RuntimeHooks[];
   /** Engines that own a hot node (`V2-8b-3b`); empty for frozen presets. */
   readonly hotEngines?: readonly number[];
+  /** Per-function hot-node flags aligned with `program` (`V2-8c`). */
+  readonly hotNodes?: readonly (readonly boolean[])[];
   /** Engine pool size actually used (`V2-8b-3b`). */
   readonly engineCount?: number;
 }
@@ -147,6 +150,7 @@ export function compilePresetModule(
             engines: profile.chaos.engines.map((name) => chaosEngineIdFor(name)),
             budgetBytes: profile.chaos.budgetBytes,
             boundaryEntanglement: profile.chaos.boundaryEntanglement,
+            rollingFetch: profile.rollingFetch && profile.entangledCanopy,
             plans: chaosPlans,
           },
         }
@@ -159,6 +163,7 @@ export function compilePresetModule(
     recipe,
     hooks: compiled.hooks,
     hotEngines: compiled.hotEngines,
+    hotNodes: compiled.graph.functions.map((fn) => fn.nodes.map((node) => node.isHot)),
     engineCount,
   };
 }
@@ -179,9 +184,16 @@ export function emitPresetProgram(
         mergedHandlers: profile.mergedHandlers,
       })
     : undefined;
-  const physical = maps === undefined ? program : remapProgramOpcodes(program, maps);
-  const sealed = profile.seal ? sealProgramNodes(physical) : physical;
   const hotEngines = compiled.hotEngines ?? [];
+  const rolled = applyRolling(program, {
+    seed,
+    enabled: profile.rollingFetch && profile.entangledCanopy,
+    hotEngines,
+    ...(compiled.hotNodes === undefined ? {} : { hotNodes: compiled.hotNodes }),
+    ...(program.superops === undefined ? {} : { superops: program.superops }),
+  });
+  const physical = maps === undefined ? rolled : remapProgramOpcodes(rolled, maps, { seed });
+  const sealed = profile.seal ? sealProgramNodes(physical) : physical;
   const palette = profile.constRecord
     ? createStringPalette(buildBlindedStringTable(sealed, seed).keys())
     : undefined;

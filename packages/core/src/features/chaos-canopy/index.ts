@@ -8,6 +8,7 @@ import {
 } from '../../mesh/chaos.js';
 import { chaosEngineFor } from '../../runtime/chaos/registry.js';
 import { collectChaosEngineIds, emitChaosSupport } from '../../runtime/codegen/chaos.js';
+import { HELPER_IMUL32 } from '../../codec/runtime-helpers.js';
 import type { ChaosEngineId, HijackedEdgeOp, VmNodeCode } from '../../runtime/types.js';
 import type { FeaturePlugin } from '../../pipeline/types.js';
 
@@ -48,6 +49,8 @@ export interface ChaosCanopyOptions {
   readonly forcedEngines?: readonly ChaosEngineId[];
   /** Cold-boundary entanglement pass (`V2-5b`). */
   readonly boundaryEntanglement?: boolean;
+  /** Emit the 2-lane chaos key output (`V2-8c`). */
+  readonly rollingFetch?: boolean;
 }
 
 const HIJACK_OPS: ReadonlySet<string> = new Set(['ADD_I32', 'SUB_I32', 'BIT_XOR']);
@@ -181,11 +184,16 @@ export function chaosCanopyPlugin(options: ChaosCanopyOptions): FeaturePlugin<Ch
       const engines = collectChaosEngineIds(program);
       if (engines.length === 0) return {};
       return {
-        emitRawRuntimeSupport: () =>
-          emitChaosSupport(engines, {
+        emitRawRuntimeSupport: (ctx) => {
+          const withKey = options.rollingFetch === true;
+          const imul = withKey ? ctx.symbolName(ctx.useHelper(HELPER_IMUL32)) : undefined;
+          return emitChaosSupport(engines, {
             seed: options.seed,
             ...(options.plans === undefined ? {} : { plans: options.plans }),
-          }),
+            ...(withKey ? { withKey: true } : {}),
+            ...(imul === undefined ? {} : { imul }),
+          });
+        },
       };
     },
     transformArtifact(artifact, _options, ctx) {

@@ -59,6 +59,8 @@ const QUEUE_CAPTURED =
 export interface ChaosRunResult {
   readonly slots: SlotFile;
   readonly out32: number;
+  /** 2-lane key output (`V2-8c`); present when the hop carries a root key. */
+  readonly key32?: number;
 }
 
 export interface ChaosSynthesis {
@@ -292,8 +294,12 @@ export function runChaosHop(
   salt: number,
   prog: Uint8Array,
   plan?: unknown,
+  key?: number,
 ): ChaosRunResult {
-  return runChaosEngine(engine, slots, deriveS0(ticket, salt), prog, plan);
+  const result = runChaosEngine(engine, slots, deriveS0(ticket, salt), prog, plan);
+  return key === undefined
+    ? result
+    : { ...result, key32: (result.out32 ^ key) >>> 0 };
 }
 
 /**

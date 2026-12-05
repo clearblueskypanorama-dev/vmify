@@ -18,6 +18,8 @@ export interface ProgramFeatures {
   readonly hasPermutation: boolean;
   readonly needsSlotRemap: boolean;
   readonly hasIntegrity: boolean;
+  /** Cold-node Rolling Fetch masks (`V2-8c`). */
+  readonly hasRolling: boolean;
   readonly needsClass: boolean;
   readonly needsClosures: boolean;
   readonly needsArgs: boolean;
@@ -61,6 +63,7 @@ export function analyzeProgramFeatures(
   );
   const needsSlotRemap = hasPermutation && (used.has(Op.MESH_JUMP) || hasCrossCatch);
   const hasIntegrity = nodesOf().some((node) => node.digest !== undefined);
+  const hasRolling = nodesOf().some((node) => node.rolling === true);
   const needsClass = hasAny(used, [
     Op.MAKE_CLASS,
     Op.GET_SUPER,
@@ -100,6 +103,7 @@ export function analyzeProgramFeatures(
     hasPermutation,
     needsSlotRemap,
     hasIntegrity,
+    hasRolling,
     needsClass,
     needsClosures,
     needsArgs,

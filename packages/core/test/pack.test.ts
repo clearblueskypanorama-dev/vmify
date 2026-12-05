@@ -117,6 +117,32 @@ describe('program serialization', () => {
     expect(unpackProgram(packed, { palette: palette.chars })).toEqual(program);
   });
 
+  it('round-trips root keys and 2-lane hop keys', () => {
+    const fn: VmFunction = {
+      code: Uint16Array.from([Op.RET, 0]),
+      consts: [],
+      slotCount: 1,
+      paramCount: 0,
+      capturedSlots: [],
+      rootKey: 0x12345678,
+      chaos: [
+        {
+          hops: [
+            {
+              engine: 0,
+              ticket: 7,
+              prog: Uint8Array.from([1, 2, 3]),
+              key: 0xdeadbeef,
+            },
+          ],
+        },
+      ],
+    };
+    const restored = unpackProgram(packProgram({ functions: [fn] }, { seed: 1 }));
+    expect(restored.functions[0]!.rootKey).toBe(0x12345678);
+    expect(restored.functions[0]!.chaos?.[0]?.hops[0]?.key).toBe(0xdeadbeef);
+  });
+
   it('preserves special constants exactly', () => {
     const fn: VmFunction = {
       code: Uint16Array.from([Op.RET, 0]),

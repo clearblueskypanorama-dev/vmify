@@ -64,6 +64,8 @@ export interface RuntimeBuildContext {
   /** Convenience wrapper for a single-function helper. */
   useHelper(def: RuntimeHelperDef): SymId;
   subSeed(namespace: string): number;
+  /** Printed arena name for a symbol (raw-support emitters, `V2-8c`). */
+  symbolName(sym: SymId): string;
   readConst: ReadConst;
   emitInt32Binary: EmitInt32Binary;
 }
@@ -239,6 +241,9 @@ export function createRuntimeBuildSession(options: RuntimeBuildOptions = {}): Ru
     },
     subSeed(namespace: string): number {
       return deriveSubSeed(options.seed ?? 0, namespace);
+    },
+    symbolName(sym: SymId): string {
+      return arena.nameOf(sym);
     },
     readConst,
     emitInt32Binary,

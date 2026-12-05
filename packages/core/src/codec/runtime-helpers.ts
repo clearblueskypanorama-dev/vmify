@@ -1583,6 +1583,8 @@ export interface NodePoolHelperOptions {
   readonly maxResidentNodes: number;
   /** Program table symbol; pool entries live off `P[id].n`. */
   readonly P: SymId;
+  /** Fold 2-lane hop keys into the unseal chain (`V2-8c`). */
+  readonly rolling?: boolean;
 }
 
 /**
@@ -1650,17 +1652,37 @@ export function buildNodePoolHelper(
               decl(hp, index(id(ed), id(j))),
               A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(0))])),
               A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(1))])),
-              A('=', id(pd), call(id(mx), [id(pd), prop(index(id(hp), lit(2)), 'length')])),
+              ...(options.rolling === true
+                ? [
+                    ifStmt(bin('>', prop(id(hp), 'length'), lit(3)), [
+                      A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(3))])),
+                    ]),
+                  ]
+                : []),
+              A('=', id(pd), call(id(mx), [
+                id(pd),
+                prop(index(id(hp), lit(2)), 'length'),
+              ])),
               forRange(
                 b,
                 lit(0),
-                bin('<', id(b), prop(index(id(hp), lit(2)), 'length')),
+                bin(
+                  '<',
+                  id(b),
+                  prop(index(id(hp), lit(2)), 'length'),
+                ),
                 increment(b),
                 [
                   A(
                     '=',
                     id(pd),
-                    call(id(mx), [id(pd), index(index(id(hp), lit(2)), id(b))]),
+                    call(id(mx), [
+                      id(pd),
+                      index(
+                        index(id(hp), lit(2)),
+                        id(b),
+                      ),
+                    ]),
                   ),
                 ],
               ),
@@ -1936,10 +1958,36 @@ function buildFlatNodePoolHelper(
               decl(hp, index(id(ed), id(j))),
               A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(0))])),
               A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(1))])),
-              A('=', id(pd), call(id(mx), [id(pd), prop(index(id(hp), lit(2)), 'length')])),
-              forRange(b, lit(0), bin('<', id(b), prop(index(id(hp), lit(2)), 'length')), increment(b), [
-                A('=', id(pd), call(id(mx), [id(pd), index(index(id(hp), lit(2)), id(b))])),
-              ]),
+              ...(options.rolling === true
+                ? [
+                    ifStmt(bin('>', prop(id(hp), 'length'), lit(3)), [
+                      A('=', id(pd), call(id(mx), [id(pd), index(id(hp), lit(3))])),
+                    ]),
+                  ]
+                : []),
+              A('=', id(pd), call(id(mx), [
+                id(pd),
+                prop(index(id(hp), lit(2)), 'length'),
+              ])),
+              forRange(
+                b,
+                lit(0),
+                bin(
+                  '<',
+                  id(b),
+                  prop(index(id(hp), lit(2)), 'length'),
+                ),
+                increment(b),
+                [
+                  A('=', id(pd), call(id(mx), [
+                    id(pd),
+                    index(
+                      index(id(hp), lit(2)),
+                      id(b),
+                    ),
+                  ])),
+                ],
+              ),
             ]),
           ]),
         ]),
@@ -2040,6 +2088,8 @@ export interface IntegrityHelperOptions {
   readonly tamper: 'passive' | 'degrade' | 'trap';
   /** Program table symbol. */
   readonly P: SymId;
+  /** Fold 2-lane hop keys into the chain (`V2-8c`). */
+  readonly rolling?: boolean;
 }
 
 /**
@@ -2093,13 +2143,35 @@ export function buildIntegrityHelper(
             decl(hp, index(id(ed), id(j))),
             A('=', id(h), call(id(mx), [id(h), index(id(hp), lit(0))])),
             A('=', id(h), call(id(mx), [id(h), index(id(hp), lit(1))])),
-            A('=', id(h), call(id(mx), [id(h), prop(index(id(hp), lit(2)), 'length')])),
+            ...(options.rolling === true
+              ? [
+                  ifStmt(bin('>', prop(id(hp), 'length'), lit(3)), [
+                    A('=', id(h), call(id(mx), [id(h), index(id(hp), lit(3))])),
+                  ]),
+                ]
+              : []),
+            A('=', id(h), call(id(mx), [
+              id(h),
+              prop(index(id(hp), lit(2)), 'length'),
+            ])),
             forRange(
               b,
               lit(0),
-              bin('<', id(b), prop(index(id(hp), lit(2)), 'length')),
+              bin(
+                '<',
+                id(b),
+                prop(index(id(hp), lit(2)), 'length'),
+              ),
               increment(b),
-              [A('=', id(h), call(id(mx), [id(h), index(index(id(hp), lit(2)), id(b))]))],
+              [
+                A('=', id(h), call(id(mx), [
+                  id(h),
+                  index(
+                    index(id(hp), lit(2)),
+                    id(b),
+                  ),
+                ])),
+              ],
             ),
           ]),
         ]),

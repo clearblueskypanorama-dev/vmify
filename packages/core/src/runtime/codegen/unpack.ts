@@ -4,9 +4,11 @@ import {
   FLAG_CHAOS,
   FLAG_ENGINE,
   FLAG_NODES,
+  FLAG_ROOT_KEY,
   NODE_FLAG_DIGEST,
   NODE_FLAG_ENGINE,
   NODE_FLAG_PERMUTATION,
+  NODE_FLAG_ROLLING,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
   TAG_BLINDED_STRING,
@@ -51,6 +53,8 @@ export interface UnpackOptions {
   readonly nodePool?: boolean;
   readonly stringBlinding?: StringBlindingMode;
   readonly perCall?: boolean;
+  /** Read `fn.rk` and `NODE_FLAG_ROLLING` (`V2-8c`); keeps frozen bundles lean. */
+  readonly rolling?: boolean;
   /** Pure-JS byte/float decoding for the security core (`V2-8a`). */
   readonly zeroIntrinsicCore?: boolean;
   /** Capture `BigInt`/`RegExp` once at boot (`V2-8a` Tier B). */
@@ -183,18 +187,41 @@ export function unpackHelper(
 
       const rn = fresh('rn');
       body.push(
-        decl(rn, js.fn([], readNode(rv, rc, rcode, rb, rh, options.nodePool === true), { isArrow: true })),
+        decl(rn, js.fn([], readNode(rv, rc, rcode, rb, rh, options.nodePool === true, options.rolling === true), { isArrow: true })),
       );
 
       let rq: SymId | undefined;
+      let rqKey: SymId | undefined;
       if (options.chaos === true) {
         rq = fresh('rq');
-        body.push(decl(rq, js.fn([], readChaos(rv), { isArrow: true })));
+        body.push(decl(rq, js.fn([], readChaos(rv, false), { isArrow: true })));
+        if (options.rolling === true) {
+          rqKey = fresh('rqk');
+          body.push(decl(rqKey, js.fn([], readChaos(rv, true), { isArrow: true })));
+        }
       }
 
       const rf = fresh('rf');
       body.push(
-        decl(rf, js.fn([], readFunction(rv, rc, rcode, rb, rh, rn, rq, options.chaos === true), { isArrow: true })),
+        decl(
+          rf,
+          js.fn(
+            [],
+            readFunction(
+              rv,
+              rc,
+              rcode,
+              rb,
+              rh,
+              rn,
+              rq,
+              rqKey,
+              options.chaos === true,
+              options.rolling === true,
+            ),
+            { isArrow: true },
+          ),
+        ),
       );
 
       const fc = fresh('fc');
@@ -613,6 +640,7 @@ export function unpackHelper(
         rbSym: SymId,
         rhSym: SymId,
         nodePool: boolean,
+        rolling: boolean,
       ): JsStmt[] {
         const o = fresh('o');
         const block = fresh('blk');
@@ -647,6 +675,13 @@ export function unpackHelper(
             set(prop(id(o), 'd'), call(id(rvSym))),
           ]),
         ];
+        if (rolling) {
+          stmts.push(
+            ifStmt(bin('&', id(f), lit(NODE_FLAG_ROLLING)), [
+              set(prop(id(o), 'r'), lit(1)),
+            ]),
+          );
+        }
         if (nodePool) {
           stmts.push(
             ifStmt(bin('&', id(f), lit(NODE_FLAG_SEALED)), [
@@ -658,7 +693,7 @@ export function unpackHelper(
         return stmts;
       }
 
-      function readChaos(rvSym: SymId): JsStmt[] {
+      function readChaos(rvSym: SymId, withKeys: boolean): JsStmt[] {
         const ec = fresh('ec');
         const a = fresh('a');
         const i = fresh('i');
@@ -667,6 +702,7 @@ export function unpackHelper(
         const j = fresh('j');
         const en = fresh('en');
         const tk = fresh('tk');
+        const ky = withKeys ? fresh('ky') : undefined;
         const pn = fresh('pn');
         const pg = fresh('pg');
         const k = fresh('k');
@@ -680,13 +716,21 @@ export function unpackHelper(
               decl(en, index(id(src), id(p))),
               increment(p, 1),
               decl(tk, call(id(rvSym))),
+              ...(ky === undefined ? [] : [decl(ky, call(id(rvSym)))]),
               decl(pn, call(id(rvSym))),
               decl(pg, newExpr(global('Uint8Array'), [id(pn)])),
               forRange(k, lit(0), bin('<', id(k), id(pn)), step(k), [
                 set(index(id(pg), id(k)), index(id(src), id(p))),
                 increment(p, 1),
               ]),
-              push(e, array([id(en), id(tk), id(pg)])),
+              push(
+                e,
+                array(
+                  ky === undefined
+                    ? [id(en), id(tk), id(pg)]
+                    : [id(en), id(tk), id(pg), id(ky)],
+                ),
+              ),
             ]),
             push(a, id(e)),
           ]),
@@ -702,7 +746,9 @@ export function unpackHelper(
         rhSym: SymId,
         rnSym: SymId,
         rqSym: SymId | undefined,
+        rqKeySym: SymId | undefined,
         chaos: boolean,
+        rolling: boolean,
       ): JsStmt[] {
         const s2 = fresh('s');
         const pa = fresh('pa');
@@ -731,6 +777,13 @@ export function unpackHelper(
           ])),
           ifStmt(prop(id(u), 'length'), [set(prop(id(o), 'u'), id(u))]),
           ifStmt(bin('&', id(fl), lit(FLAG_ENGINE)), [set(prop(id(o), 'e'), call(id(rvSym)))]),
+          ...(rolling
+            ? [
+                ifStmt(bin('&', id(fl), lit(FLAG_ROOT_KEY)), [
+                  set(prop(id(o), 'rk'), call(id(rvSym))),
+                ]),
+              ]
+            : []),
           ifStmt(
             bin('&', id(fl), lit(FLAG_NODES)),
             [
@@ -757,7 +810,25 @@ export function unpackHelper(
         ];
         if (chaos && rqSym !== undefined) {
           stmts.push(
-            ifStmt(bin('&', id(fl), lit(FLAG_CHAOS)), [set(prop(id(o), 'x'), call(id(rqSym)))]),
+            ifStmt(bin('&', id(fl), lit(FLAG_CHAOS)), [
+              set(
+                prop(id(o), 'x'),
+                call(
+                  rqKeySym === undefined
+                    ? id(rqSym)
+                    : cond(
+                        bin(
+                          '!==',
+                          bin('&', id(fl), lit(FLAG_ROOT_KEY)),
+                          lit(0),
+                        ),
+                        id(rqKeySym),
+                        id(rqSym),
+                      ),
+                  [],
+                ),
+              ),
+            ]),
           );
         }
         stmts.push(ret(id(o)));

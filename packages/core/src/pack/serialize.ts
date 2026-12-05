@@ -25,9 +25,11 @@ import {
   FLAG_ENGINE,
   FLAG_ISA,
   FLAG_NODES,
+  FLAG_ROOT_KEY,
   NODE_FLAG_DIGEST,
   NODE_FLAG_ENGINE,
   NODE_FLAG_PERMUTATION,
+  NODE_FLAG_ROLLING,
   NODE_FLAG_SEALED,
   TAG_BIGINT,
   TAG_BLINDED_STRING,
@@ -241,6 +243,7 @@ function writeNode(writer: ByteWriter, node: VmNodeCode, blinded: BlindedWriter 
   if (node.permutation !== undefined) flags |= NODE_FLAG_PERMUTATION;
   if (node.digest !== undefined) flags |= NODE_FLAG_DIGEST;
   if (node.sealed === true) flags |= NODE_FLAG_SEALED;
+  if (node.rolling === true) flags |= NODE_FLAG_ROLLING;
   writer.u8(flags);
   if (node.engine !== undefined) writer.varint(node.engine);
   if (node.permutation !== undefined) {
@@ -275,23 +278,29 @@ function readNode(reader: ByteReader, palette: string | undefined): VmNodeCode {
     ...(permutation === undefined ? {} : { permutation }),
     ...(digest === undefined ? {} : { digest }),
     ...((flags & NODE_FLAG_SEALED) === 0 ? {} : { sealed: true }),
+    ...((flags & NODE_FLAG_ROLLING) === 0 ? {} : { rolling: true }),
   };
 }
 
-function writeChaos(writer: ByteWriter, chaos: readonly VmChaosEdge[]): void {
+function writeChaos(
+  writer: ByteWriter,
+  chaos: readonly VmChaosEdge[],
+  withKeys: boolean,
+): void {
   writer.varint(chaos.length);
   for (const edge of chaos) {
     writer.varint(edge.hops.length);
     for (const hop of edge.hops) {
       writer.u8(hop.engine);
       writer.varint(hop.ticket);
+      if (withKeys) writer.varint(hop.key ?? 0);
       writer.varint(hop.prog.length);
       for (const byte of hop.prog) writer.u8(byte);
     }
   }
 }
 
-function readChaos(reader: ByteReader): VmChaosEdge[] {
+function readChaos(reader: ByteReader, withKeys: boolean): VmChaosEdge[] {
   const edgeCount = reader.varint();
   if (edgeCount > reader.remaining) throw new RangeError('packed chaos table is truncated');
   const edges: VmChaosEdge[] = [];
@@ -305,11 +314,12 @@ function readChaos(reader: ByteReader): VmChaosEdge[] {
         throw new RangeError(`packed chaos engine ${String(engine)} is not supported`);
       }
       const ticket = reader.varint();
+      const key = withKeys ? reader.varint() : undefined;
       const length = reader.varint();
       if (length > reader.remaining) throw new RangeError('packed chaos program is truncated');
       const prog = new Uint8Array(length);
       for (let k = 0; k < length; k++) prog[k] = reader.u8();
-      hops.push({ engine, ticket, prog });
+      hops.push({ engine, ticket, ...(key === undefined ? {} : { key }), prog });
     }
     edges.push({ hops });
   }
@@ -335,8 +345,10 @@ function writeFunction(
   if (fn.engine !== undefined) flags |= FLAG_ENGINE;
   if (hasChaos) flags |= FLAG_CHAOS;
   if (fn.physical === true) flags |= FLAG_ISA;
+  if (fn.rootKey !== undefined) flags |= FLAG_ROOT_KEY;
   writer.u8(flags);
   if (fn.engine !== undefined) writer.varint(fn.engine);
+  if (fn.rootKey !== undefined) writer.varint(fn.rootKey);
 
   if (hasNodes) {
     writer.varint(fn.nodes!.length);
@@ -347,7 +359,7 @@ function writeFunction(
     writeBlocks(writer, fn.blocks);
     writeHandlers(writer, fn.handlers);
   }
-  if (hasChaos) writeChaos(writer, fn.chaos!);
+  if (hasChaos) writeChaos(writer, fn.chaos!, fn.rootKey !== undefined);
 }
 
 function readFunction(reader: ByteReader, palette: string | undefined): VmFunction {
@@ -366,6 +378,7 @@ function readFunction(reader: ByteReader, palette: string | undefined): VmFuncti
     isAsync: (flags & FLAG_ASYNC) !== 0,
     isArrow: (flags & FLAG_ARROW) !== 0,
     ...((flags & FLAG_ENGINE) !== 0 ? { engine: reader.varint() } : {}),
+    ...((flags & FLAG_ROOT_KEY) !== 0 ? { rootKey: reader.varint() } : {}),
     ...((flags & FLAG_ISA) !== 0 ? { physical: true } : {}),
   };
 
@@ -375,7 +388,7 @@ function readFunction(reader: ByteReader, palette: string | undefined): VmFuncti
     const nodes: VmNodeCode[] = [];
     for (let i = 0; i < count; i++) nodes.push({ ...readNode(reader, palette), nodeId: i });
     const entry = nodes[0]!;
-    const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
+    const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader, (flags & FLAG_ROOT_KEY) !== 0) : undefined;
     return {
       ...shared,
       code: entry.code,
@@ -391,7 +404,7 @@ function readFunction(reader: ByteReader, palette: string | undefined): VmFuncti
   const consts = readConsts(reader, palette);
   const blocks = readBlocks(reader) ?? [];
   const handlers = readHandlers(reader) ?? [];
-  const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader) : undefined;
+  const chaos = (flags & FLAG_CHAOS) !== 0 ? readChaos(reader, (flags & FLAG_ROOT_KEY) !== 0) : undefined;
   return { ...shared, code, consts, blocks, handlers, ...(chaos === undefined ? {} : { chaos }) };
 }
 

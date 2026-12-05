@@ -358,7 +358,7 @@ function buildPlan(
         }))
       : undefined;
 
-    edges.push({ hops });
+    edges.push({ hops, targetRoute: targetOut32 });
     patches.push({ node: site.node, pc: site.pc, edgeId, salt16 });
     assignments.push({
       edgeKey: site.edgeKey,

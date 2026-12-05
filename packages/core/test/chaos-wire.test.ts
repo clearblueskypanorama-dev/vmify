@@ -50,12 +50,24 @@ function chaosProgram(engines: readonly ChaosEngineId[] = [0, 1, 3]): VmProgram 
   return programOf(3, engines);
 }
 
+/** `targetRoute` is build-only metadata; the wire round-trip omits it. */
+function wireView(program: VmProgram): VmProgram {
+  return {
+    ...program,
+    functions: program.functions.map((fn) =>
+      fn.chaos === undefined
+        ? fn
+        : { ...fn, chaos: fn.chaos.map((edge) => ({ hops: edge.hops })) },
+    ),
+  };
+}
+
 describe('packed wire v6', () => {
   it('always writes version 6', () => {
     const program = programOf(1);
     const bytes = serializeProgram(program);
     expect(bytes[0]).toBe(6);
-    expect(deserializeProgram(bytes)).toEqual(program);
+    expect(deserializeProgram(bytes)).toEqual(wireView(program));
   });
 
   it('round-trips the chaos edge table at v6', () => {
@@ -63,7 +75,7 @@ describe('packed wire v6', () => {
     const bytes = serializeProgram(program);
     expect(bytes[0]).toBe(6);
     const restored = deserializeProgram(bytes);
-    expect(restored).toEqual(program);
+    expect(restored).toEqual(wireView(program));
     expect(restored.functions.some((fn) => fn.chaos !== undefined)).toBe(true);
   });
 
@@ -75,7 +87,7 @@ describe('packed wire v6', () => {
       ),
     ).toBe(true);
     const restored = deserializeProgram(serializeProgram(program));
-    expect(restored).toEqual(program);
+    expect(restored).toEqual(wireView(program));
   });
 
   it('round-trips invertible-dag hops at v6 without serializing plans', () => {
@@ -86,14 +98,14 @@ describe('packed wire v6', () => {
       ),
     ).toBe(true);
     const restored = deserializeProgram(serializeProgram(program));
-    expect(restored).toEqual(program);
+    expect(restored).toEqual(wireView(program));
   });
 
   it('round-trips sealed nodes at v6', () => {
     const program = sealProgramNodes(chaosProgram());
     const bytes = serializeProgram(program);
     const restored = deserializeProgram(bytes);
-    expect(restored).toEqual(program);
+    expect(restored).toEqual(wireView(program));
     expect(restored.functions.some((fn) => fn.nodes?.some((node) => node.sealed === true))).toBe(
       true,
     );

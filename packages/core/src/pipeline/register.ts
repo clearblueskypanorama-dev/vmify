@@ -48,6 +48,8 @@ export interface RegisterPipelineChaos {
   readonly plans?: ReadonlyMap<number, unknown>;
   /** Cold-boundary hijack pass (`V2-5b`). */
   readonly boundaryEntanglement?: boolean;
+  /** Emit the 2-lane key output for Rolling Fetch (`V2-8c`). */
+  readonly rollingFetch?: boolean;
 }
 
 export interface RegisterPipelineOptions {

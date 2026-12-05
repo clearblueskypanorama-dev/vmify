@@ -19,6 +19,8 @@ export interface NativeArmEnvironment {
   readonly s: SymId;
   readonly tv: SymId;
   readonly pc: SymId;
+  /** Decoded opcode for the current instruction (`V2-8c` rolling fetch). */
+  readonly op?: JsExpr;
   readonly fs: SymId;
   readonly ctx: SymId;
   readonly ex: SymId;
@@ -351,6 +353,9 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       );
     }
     mesh.assign(prop(id(env.f), 'nd'), id(target));
+    if (env.features.hasRolling) {
+      mesh.assign(prop(id(env.f), 'r'), bin('|', prop(id(node), 'r'), lit(0)));
+    }
     if (env.features.hasEngines) {
       mesh.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
     }
@@ -392,6 +397,8 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
     const node = chaos.local();
     const previous = chaos.local();
     const i = chaos.local();
+    const key = env.features.hasRolling ? chaos.local() : undefined;
+    if (key !== undefined) chaos.declare(key, lit(0), 'let');
     chaos.declare(edge, index(prop(functionExpr, 'x'), index(id(env.c), bin('+', id(env.pc), lit(1)))));
     chaos.declare(salt, bin('>>>', index(id(env.c), bin('+', id(env.pc), lit(2))), lit(0)));
     chaos.declare(slots, id(env.s), 'let');
@@ -404,9 +411,11 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
         index(id(hop), lit(1)),
         id(route),
         index(id(hop), lit(2)),
+        ...(key === undefined ? [] : [index(id(hop), lit(3))]),
       ])),
       expr(assign(id(slots), prop(id(result), 's'))),
       expr(assign(id(route), prop(id(result), 'o'))),
+      ...(key === undefined ? [] : [expr(assign(id(key), prop(id(result), 'k')))]),
     ]));
     chaos.declare(
       target,
@@ -429,6 +438,10 @@ function emitControlFlow(add: (opcode: number, body: readonly JsStmt[]) => void,
       );
     }
     chaos.assign(prop(id(env.f), 'nd'), id(target));
+    if (key !== undefined) {
+      chaos.assign(prop(id(env.f), 'dk'), id(key));
+      chaos.assign(prop(id(env.f), 'r'), bin('|', prop(id(node), 'r'), lit(0)));
+    }
     if (env.features.hasEngines) {
       chaos.assign(prop(id(env.f), 'en'), bin('|', prop(id(node), 'e'), lit(0)));
     }

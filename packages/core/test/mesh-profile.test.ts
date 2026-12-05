@@ -177,6 +177,27 @@ describe('MeshProfile validation (M3.0)', () => {
     ).toThrow(/constRecord: true requires profile.zeroIntrinsicCore: true/);
   });
 
+  it('enables entangled canopy and rolling fetch only for hardened', () => {
+    expect(MESH_PROFILES.fast.entangledCanopy).toBe(false);
+    expect(MESH_PROFILES.balanced.entangledCanopy).toBe(false);
+    expect(MESH_PROFILES.hardened.entangledCanopy).toBe(true);
+    expect(MESH_PROFILES.fast.rollingFetch).toBe(false);
+    expect(MESH_PROFILES.balanced.rollingFetch).toBe(false);
+    expect(MESH_PROFILES.hardened.rollingFetch).toBe(true);
+    expect(() => resolveMeshProfile('balanced', { entangledCanopy: true })).toThrow(
+      /entangledCanopy: true requires preset "hardened"/,
+    );
+    expect(() =>
+      resolveMeshProfile('hardened', {
+        rollingFetch: true,
+        chaos: { enabled: false },
+      }),
+    ).toThrow(/rollingFetch: true requires profile\.chaos\.enabled/);
+    expect(() => resolveMeshProfile('hardened', { rollingFetch: true, seal: false })).toThrow(
+      /rollingFetch: true requires profile\.seal/,
+    );
+  });
+
   it('enables dynamic superops for balanced and hardened but not fast', () => {
     expect(MESH_PROFILES.fast.dynamicSuperops).toBe(false);
     expect(MESH_PROFILES.balanced.dynamicSuperops).toBe(true);

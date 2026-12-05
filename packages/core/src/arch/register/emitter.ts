@@ -52,6 +52,7 @@ import {
   buildPerCallHelper,
   buildSynthesisHelper,
   buildTdzHelper,
+  HELPER_IMUL32,
   type RuntimeHelperBuild,
 } from '../../codec/runtime-helpers.js';
 import {
@@ -309,6 +310,7 @@ function nodeExpr(node: VmNodeCode, emitConst: ConstEmitter): JsExpr {
   if (node.engine !== undefined) props.push({ key: 'e', value: lit(node.engine) });
   if (node.digest !== undefined) props.push({ key: 'd', value: lit(node.digest) });
   if (node.sealed === true) props.push({ key: 'l', value: lit(1) });
+  if (node.rolling === true) props.push({ key: 'r', value: lit(1) });
   if (node.blocks.length > 0) props.push({ key: 'b', value: blockArray(node.blocks) });
   if (node.handlers.length > 0) props.push({ key: 'h', value: handlerArray(node.handlers) });
   return object(props);
@@ -356,6 +358,7 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
                 newExpr(global('Uint8Array'), [
                   array(Array.from(hop.prog).map((byte) => lit(byte))),
                 ]),
+                ...(hop.key === undefined ? [] : [lit(hop.key)]),
               ]),
             ),
           ),
@@ -366,6 +369,7 @@ function functionExpr(entry: VmFunction, emitConst: ConstEmitter): JsExpr {
   if (entry.isAsync === true) props.push({ key: 'a', value: lit(1) });
   if (entry.isArrow === true) props.push({ key: 'w', value: lit(1) });
   if (entry.engine !== undefined) props.push({ key: 'e', value: lit(entry.engine) });
+  if (entry.rootKey !== undefined) props.push({ key: 'rk', value: lit(entry.rootKey) });
   return object(props);
 }
 
@@ -382,6 +386,12 @@ export function emitRegisterRuntime(
   }
   const used = options.analysis?.usedOpcodes ?? collectUsedOpcodes(program);
   const features = analyzeProgramFeatures(program, used);
+  const rollingEngines = new Set<number>();
+  for (const fn of program.functions) {
+    for (const node of fn.nodes ?? []) {
+      if (node.rolling === true) rollingEngines.add(node.engine ?? fn.engine ?? 0);
+    }
+  }
 
   const seed = options.seed ?? 0;
   const hooks = options.hooks ?? [];
@@ -391,6 +401,7 @@ export function emitRegisterRuntime(
   });
   const arena = session.arena;
   const buildContext = session.context;
+  const imulSym = features.hasRolling ? buildContext.useHelper(HELPER_IMUL32) : undefined;
   const fresh = (): SymId => buildContext.freshSym();
   const fnName = options.runtimeFnName ?? '__vmify_run';
   const maxDepth = options.maxCallDepth ?? 12000;
@@ -533,6 +544,7 @@ export function emitRegisterRuntime(
               buildNodePoolHelper(ctx, {
                 maxResidentNodes: options.maxResidentNodes ?? DEFAULT_MAX_RESIDENT_NODES,
                 P,
+                ...(features.hasRolling ? { rolling: true } : {}),
               }),
           ),
         ]
@@ -548,6 +560,7 @@ export function emitRegisterRuntime(
                 hasChaos: features.hasChaos,
                 tamper: options.tamper ?? 'passive',
                 P,
+                ...(features.hasRolling ? { rolling: true } : {}),
               }),
           ),
         ]
@@ -605,6 +618,7 @@ export function emitRegisterRuntime(
               : { stringBlinding: options.stringBlinding }),
             ...(perCall === undefined ? {} : { perCall: true }),
             ...(options.palette === undefined ? {} : { palette: options.palette }),
+            ...(features.hasRolling ? { rolling: true } : {}),
           }),
         );
   const rawPrelude: string[] = hooks.flatMap(
@@ -616,6 +630,8 @@ export function emitRegisterRuntime(
       ...emitChaosSupport(collectChaosEngineIds(program), {
         seed,
         ...(options.chaosPlans === undefined ? {} : { plans: options.chaosPlans }),
+        ...(features.hasRolling ? { withKey: true } : {}),
+        ...(imulSym === undefined ? {} : { imul: session.arena.nameOf(imulSym) }),
       }),
     );
   }
@@ -714,6 +730,12 @@ export function emitRegisterRuntime(
       { key: 'cc', value: bin('||', id(mfCc), lit(null)) },
       { key: 'sc', value: lit(false) },
       ...(features.hasMesh ? [{ key: 'nd', value: lit(0) }] : []),
+      ...(features.hasRolling
+        ? [
+            { key: 'dk', value: bin('|', prop(id(mfFn), 'rk'), lit(0)) },
+            { key: 'r', value: bin('|', prop(id(mfNode), 'r'), lit(0)) },
+          ]
+        : []),
       ...(features.hasEngines
         ? [{ key: 'en', value: bin('|', prop(id(mfNode), 'e'), lit(0)) }]
         : []),
@@ -858,6 +880,27 @@ export function emitRegisterRuntime(
           buildContext,
         ) ?? [],
     );
+  const rollingOpExpr = (): JsExpr => {
+    const plain = index(id(drCode), id(drPc));
+    if (imulSym === undefined) return plain;
+    const mask = bin(
+      '>>>',
+      call(id(imulSym), [
+        bin(
+          '^',
+          prop(id(drFrame), 'dk'),
+          call(id(imulSym), [id(drPc), lit(0x9e37)]),
+        ),
+        lit(-2048144789),
+      ]),
+      lit(24),
+    );
+    return cond(
+      prop(id(drFrame), 'r'),
+      bin('&', bin('^', plain, mask), lit(255)),
+      plain,
+    );
+  };
   const armEnv: NativeArmEnvironment = {
     f: drFrame,
     c: drCode,
@@ -943,6 +986,8 @@ export function emitRegisterRuntime(
     }[] = [];
     const merged = new Set<number>();
     if (options.mergedHandlers === true && engine !== undefined && engine <= 2) {
+      const mergeEnv =
+        rollingEngines.has(engine) ? { ...armEnv, op: rawDiscExpr() } : armEnv;
       const groups = selectMergeGroups(
         entries.map(([opcode]) => opcode),
         deriveSubSeed(seed, `merge-engine:${String(engine)}`),
@@ -951,7 +996,7 @@ export function emitRegisterRuntime(
         cases.push({
           tests: group.map((opcode) => lit(labelOf(opcode))),
           body: [
-            ...rewrite(buildMergedArm(group, armEnv, labelOf), group[0]!),
+            ...rewrite(buildMergedArm(group, mergeEnv, labelOf), group[0]!),
             breakStmt,
           ],
         });
@@ -980,6 +1025,11 @@ export function emitRegisterRuntime(
       seed,
     });
   const dispatchHoisted: JsStmt[] = [];
+  const rawDiscExpr = (): JsExpr => rollingOpExpr();
+  const discExpr = (engine?: number): JsExpr =>
+    engine !== undefined && !rollingEngines.has(engine)
+      ? index(id(drCode), id(drPc))
+      : rawDiscExpr();
   const buildDispatch = (
     logical: ReadonlySet<number>,
     engine: number | undefined,
@@ -1010,7 +1060,7 @@ export function emitRegisterRuntime(
     sliced
       ? undefined
       : engineSets === undefined
-        ? buildDispatch(used, undefined, index(id(drCode), id(drPc)))
+        ? buildDispatch(used, undefined, discExpr())
         : {
             kind: 'switch',
             disc: bin('|', prop(id(drFrame), 'en'), lit(0)),
@@ -1020,7 +1070,7 @@ export function emitRegisterRuntime(
                 buildDispatch(
                   engineSets.get(engine) ?? used,
                   engine,
-                  index(id(drCode), id(drPc)),
+                  discExpr(engine),
                 ),
                 breakStmt,
               ],
@@ -1086,6 +1136,14 @@ export function emitRegisterRuntime(
               ]
             : []),
           expr(assign(handlerNode, id(drCatchNode))),
+          ...(features.hasRolling
+            ? [
+                expr(assign(
+                  prop(id(drFrame), 'r'),
+                  bin('|', prop(id(drCatchNodeCode), 'r'), lit(0)),
+                )),
+              ]
+            : []),
           ...(features.hasEngines
             ? [
                 expr(assign(
@@ -1219,7 +1277,7 @@ export function emitRegisterRuntime(
               buildDispatch(
                 engineSets.get(engine) ?? used,
                 engine,
-                index(id(drCode), id(drPc)),
+                discExpr(engine),
               ),
             ]),
           ]),
@@ -1241,11 +1299,13 @@ export function emitRegisterRuntime(
           tryStmt(
             [
               ...pendingThrow,
-              forInf([...(drFiberLeft === undefined
-                ? []
-                : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
-              ...countInstruction,
-              switchStmt]),
+              forInf([
+                ...(drFiberLeft === undefined
+                  ? []
+                  : [expr(assign(id(drFiberLeft), bin('-', id(drFiberLeft), lit(1))))]),
+                ...countInstruction,
+                switchStmt,
+              ]),
             ],
             drError,
             [forInf(handlerSearch)],

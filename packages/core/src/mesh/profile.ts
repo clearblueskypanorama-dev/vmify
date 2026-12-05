@@ -76,6 +76,10 @@ export interface MeshProfile {
    * `String.fromCharCode`.
    */
   readonly constRecord: boolean;
+  /** 2-lane chaos key output (`V2-8c`); hardened only. */
+  readonly entangledCanopy: boolean;
+  /** Mask cold-node opcodes with the chaos-derived root key (`V2-8c`). */
+  readonly rollingFetch: boolean;
   /** Lv.2 `new Function` handler synthesis (`M4.5`, opt-in, CSP excluded). */
   readonly runtimeSynthesis: boolean;
   /** Permit an async hop before the first `await` (`M4.5`, opt-in). */
@@ -148,6 +152,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     decoyRatio: 0,
     perCallDecode: false,
     constRecord: false,
+    entangledCanopy: false,
+    rollingFetch: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -185,6 +191,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     decoyRatio: 0,
     perCallDecode: false,
     constRecord: false,
+    entangledCanopy: false,
+    rollingFetch: false,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -222,6 +230,8 @@ export const MESH_PROFILES: Readonly<Record<ObfuscatePreset, MeshProfile>> = {
     decoyRatio: HARDENED_DECOY_RATIO,
     perCallDecode: false,
     constRecord: true,
+    entangledCanopy: true,
+    rollingFetch: true,
     runtimeSynthesis: false,
     allowPreludeHop: false,
     tamperResponse: 'passive',
@@ -248,6 +258,8 @@ const BOOLEAN_FIELDS = [
   'fiberInterleaving',
   'perCallDecode',
   'constRecord',
+  'entangledCanopy',
+  'rollingFetch',
   'runtimeSynthesis',
   'allowPreludeHop',
 ] as const;
@@ -313,6 +325,8 @@ function mergeProfile(base: MeshProfile, override: MeshProfileOverride | undefin
     decoyRatio: base.decoyRatio,
     perCallDecode: base.perCallDecode,
     constRecord: base.constRecord,
+    entangledCanopy: base.entangledCanopy,
+    rollingFetch: base.rollingFetch,
     runtimeSynthesis: base.runtimeSynthesis,
     allowPreludeHop: base.allowPreludeHop,
     tamperResponse: base.tamperResponse,
@@ -403,6 +417,23 @@ function validateProfile(profile: MeshProfile, preset: ObfuscatePreset): void {
     }
     if (!profile.zeroIntrinsicCore) {
       throw new RangeError('profile.constRecord: true requires profile.zeroIntrinsicCore: true');
+    }
+  }
+  if (profile.entangledCanopy && preset !== 'hardened') {
+    throw new RangeError('profile.entangledCanopy: true requires preset "hardened"');
+  }
+  if (profile.rollingFetch) {
+    if (preset !== 'hardened') {
+      throw new RangeError('profile.rollingFetch: true requires preset "hardened"');
+    }
+    if (!profile.chaos.enabled) {
+      throw new RangeError('profile.rollingFetch: true requires profile.chaos.enabled: true');
+    }
+    if (!profile.seal) {
+      throw new RangeError('profile.rollingFetch: true requires profile.seal: true');
+    }
+    if (!profile.entangledCanopy) {
+      throw new RangeError('profile.rollingFetch: true requires profile.entangledCanopy: true');
     }
   }
   if (

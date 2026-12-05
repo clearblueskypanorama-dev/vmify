@@ -42,6 +42,7 @@ export function digestChaos(
     for (const hop of edge.hops) {
       hash = digestMix(hash, hop.engine);
       hash = digestMix(hash, hop.ticket);
+      if (hop.key !== undefined) hash = digestMix(hash, hop.key);
       hash = digestMix(hash, hop.prog.length);
       for (const byte of hop.prog) hash = digestMix(hash, byte);
     }

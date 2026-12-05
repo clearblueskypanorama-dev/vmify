@@ -41,11 +41,15 @@ export interface VmChaosHop {
   readonly ticket: number;
   /** Engine-specific micro program. */
   readonly prog: Uint8Array;
+  /** Root-key ticket for the 2-lane output (`V2-8c`); absent for frozen presets. */
+  readonly key?: number;
 }
 
 /** Hops crossed for one `CHAOS_JUMP` site, in execution order. */
 export interface VmChaosEdge {
   readonly hops: readonly VmChaosHop[];
+  /** Build-only final `(targetNode << 16) | targetPc`; never serialized. */
+  readonly targetRoute?: number;
 }
 
 /**
@@ -70,6 +74,8 @@ export interface VmNodeCode {
   readonly digest?: number;
   /** True when `code` is stored sealed and must be unsealed on spawn (`M2.4`). */
   readonly sealed?: boolean;
+  /** Cold-node Rolling Fetch mask (`V2-8c`). */
+  readonly rolling?: boolean;
 }
 
 export interface VmFunction {
@@ -92,6 +98,11 @@ export interface VmFunction {
   nodes?: readonly VmNodeCode[];
   /** Archetype engine id for a single-node function (mesh nodes carry their own). */
   engine?: number;
+  /**
+   * Root-key ticket (`V2-8c`): `R_0` in c-2, replaced by
+   * `R_0 ^ H_full_expected` when Silent Poisoning lands in c-3.
+   */
+  rootKey?: number;
   /**
    * Per-cross-edge chaos hops (`M2.3`). Present only when the preset enables
    * Chaos Canopy; each entry is addressed by `CHAOS_JUMP(edgeId, salt16)`.

@@ -229,7 +229,9 @@ export function buildMergedArm(
   const syms = new Map<number, JsExpr>();
   const p = env.fresh();
   const d = env.fresh();
-  const stmts: JsStmt[] = [decl(p, index(id(env.c), id(env.pc)))];
+  const stmts: JsStmt[] = [
+    decl(p, env.op ?? index(id(env.c), id(env.pc))),
+  ];
   const register = (sym: SymId, init: JsExpr): void => {
     stmts.push(decl(sym, init));
   };
